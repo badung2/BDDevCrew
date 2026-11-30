@@ -1255,7 +1255,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
           </div>
         </div>
       )}
-      <SubagentPanel key={sessionId} messages={messages} connected={subagentsConnected} />
+
       {/* 중앙 채팅 스크롤 영역 */}
       <div
         ref={scrollRef}
@@ -1785,6 +1785,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                 : 'var(--shadow-composer)',
             }}
           >
+            <SubagentPanel key={sessionId} messages={messages} connected={subagentsConnected} />
             {/* `@` 워크스페이스 파일·폴더 멘션 자동완성 팝오버 */}
             {mentionMenuOpen && (
               <div
@@ -2034,7 +2035,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                 }
               }}
               placeholder={
-                cfg.sendKey === 'cmd-enter'
+                hostId !== 'mobile-remote' && cfg.sendKey === 'cmd-enter'
                   ? '무엇이든 물어보세요, @로 멘션, /로 작업 실행 · Cmd+Enter 전송'
                   : '무엇이든 물어보세요, @로 멘션, /로 작업 실행'
               }

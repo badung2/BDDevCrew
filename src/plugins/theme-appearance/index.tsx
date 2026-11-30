@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Blocks, Palette, Search, Settings, X } from 'lucide-react';
+import { ArrowLeft, Blocks, ChevronRight, Palette, Search, Settings, X } from 'lucide-react';
 import { create } from 'zustand';
 import {
   BUILTIN_PLUGIN_IDS,
@@ -36,13 +36,13 @@ interface SettingsModalState {
   activeSectionKey: string | null;
   openModal: (sectionKey?: string) => void;
   closeModal: () => void;
-  setActiveSectionKey: (key: string) => void;
+  setActiveSectionKey: (key: string | null) => void;
 }
 
 export const useDynamicSettingsModalStore = create<SettingsModalState>((set) => ({
   open: getDeskKernelBridge()?.env.showHostSettings === true,
   activeSectionKey: null,
-  openModal: (sectionKey) => set((s) => ({ open: true, activeSectionKey: sectionKey ?? s.activeSectionKey })),
+  openModal: (sectionKey) => set((s) => ({ open: true, activeSectionKey: sectionKey ?? (getDeskKernelBridge()?.env.workspaceHostId === 'mobile-remote' ? null : s.activeSectionKey) })),
   closeModal: () => set({ open: false }),
   setActiveSectionKey: (activeSectionKey) => set({ activeSectionKey }),
 }));
@@ -118,6 +118,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
 
 function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
   return function DynamicSettingsModal() {
+    const mobile = getDeskKernelBridge()?.env.workspaceHostId === 'mobile-remote';
     const open = useDynamicSettingsModalStore((s) => s.open);
     const activeSectionKey = useDynamicSettingsModalStore((s) => s.activeSectionKey);
     const closeModal = useDynamicSettingsModalStore((s) => s.closeModal);
@@ -201,6 +202,8 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
       return () => window.removeEventListener('keydown', onKey);
     }, [closeModal, open]);
 
+    useEffect(() => { if (!open) setQuery(''); }, [open]);
+
     if (!open) return null;
 
     const updatePluginCfg = async (pluginId: string, patch: Record<string, unknown>) => {
@@ -216,6 +219,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
       }
     };
 
+    const mobileDetail = mobile && activeSectionKey !== null;
     const groupedNav = new Map<string, typeof sections>();
     for (const sec of sections) {
       const g = sec.contrib.group || '기타';
@@ -228,14 +232,15 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6"
+        className={`fixed inset-0 z-50 flex items-center justify-center ${mobile ? '' : 'p-2 sm:p-6'}`}
         style={{ background: 'rgba(10, 12, 16, 0.42)', backdropFilter: 'blur(4px)' }}
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) closeModal();
         }}
       >
         <div
-          className="w-full max-w-[920px] h-[min(720px,92dvh)] sm:h-[min(720px,88vh)] rounded-2xl border flex flex-col md:flex-row overflow-hidden"
+          role="dialog" aria-modal="true" aria-label="설정"
+          className={mobile ? 'w-full h-full flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]' : 'w-full max-w-[920px] h-[min(720px,92dvh)] sm:h-[min(720px,88vh)] rounded-2xl border flex flex-col md:flex-row overflow-hidden'}
           style={{
             background: 'var(--bg)',
             borderColor: 'var(--border-strong)',
@@ -245,9 +250,10 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
         >
           {/* 좌측: 통합 검색 + 동적 플러그인 설정 네비게이션 */}
           <aside
-            className="w-full max-h-[34%] shrink-0 border-b flex flex-col p-2.5 sm:p-3 gap-2 md:w-[236px] md:max-h-none md:border-r md:border-b-0"
+            className={mobile ? (mobileDetail ? 'hidden' : `flex flex-col gap-3 px-4 py-3 min-h-0 ${qLower ? 'shrink-0' : 'flex-1'}`) : 'w-full max-h-[34%] shrink-0 border-b flex flex-col p-2.5 sm:p-3 gap-2 md:w-[236px] md:max-h-none md:border-r md:border-b-0'}
             style={{ background: 'var(--sidebar)', borderColor: 'var(--border)' }}
           >
+            {mobile && <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">설정</h2><button type="button" aria-label="설정 닫기" onClick={closeModal} className="grid size-11 place-items-center"><X size={20} /></button></div>}
             <div
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[12px]"
               style={{ background: 'var(--card)', borderColor: 'var(--border)' }}
@@ -258,7 +264,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="설정 검색 (⌘F)..."
+                aria-label="설정 검색" placeholder={mobile ? '설정 검색' : '설정 검색 (⌘F)...'}
                 className="flex-1 min-w-0 bg-transparent outline-none text-[12px]"
                 style={{ color: 'var(--fg)' }}
               />
@@ -273,7 +279,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
               )}
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto scroll-thin space-y-3">
+            <div className={mobile && qLower ? 'hidden' : 'flex-1 min-h-0 overflow-y-auto scroll-thin space-y-3'}>
               {Array.from(groupedNav.entries()).map(([groupLabel, items]) => (
                 <div key={groupLabel} className="space-y-0.5">
                   <div className="px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>
@@ -290,7 +296,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
                           setQuery('');
                           setActiveSectionKey(item.key);
                         }}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] text-left cursor-pointer transition-colors hover:bg-[var(--surface-active)]"
+                        className={`w-full flex items-center gap-2 px-2.5 rounded-lg text-left cursor-pointer hover:bg-[var(--surface-active)] ${mobile ? 'min-h-12 text-sm bg-[var(--card)]' : 'py-1.5 text-[12.5px]'}`}
                         style={{
                           background: isActive ? 'var(--surface-active)' : undefined,
                           color: isActive ? 'var(--fg)' : 'var(--fg-soft)',
@@ -298,7 +304,8 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
                         }}
                       >
                         <Icon size={14} />
-                        <span className="truncate">{item.contrib.title}</span>
+                        <span className="min-w-0 flex-1 truncate">{item.contrib.title}</span>
+                        {mobile && <ChevronRight size={16} aria-hidden="true" />}
                       </button>
                     );
                   })}
@@ -306,7 +313,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
               ))}
             </div>
 
-            <div className="pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+            {!mobile && <div className="pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
               <button
                 type="button"
                 onClick={() => {
@@ -321,16 +328,17 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
                 <Blocks size={14} />
                 <span className="truncate">Plugin Studio 열기 →</span>
               </button>
-            </div>
+            </div>}
           </aside>
 
           {/* 우측: 검색 결과 또는 선택된 플러그인 설정 본문 */}
-          <div className="flex-1 min-w-0 flex flex-col">
+          <div className={mobile && !mobileDetail && !qLower ? 'hidden' : 'flex-1 min-h-0 min-w-0 flex flex-col'}>
             <div
               className="min-h-12 py-2 shrink-0 px-4 sm:px-5 border-b flex items-center justify-between gap-2"
               style={{ borderColor: 'var(--border)' }}
             >
-              <div>
+              {mobileDetail && <button type="button" aria-label="설정 목록으로" onClick={() => setActiveSectionKey(null)} className="grid size-11 shrink-0 place-items-center"><ArrowLeft size={20} /></button>}
+              <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-semibold">
                   {qLower ? `검색 결과 (${searchResults.length})` : selected?.contrib.title || '설정'}
                 </div>
@@ -341,7 +349,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <DaemonHostPicker invoke={ctx.rpc.invoke} />
+                {!mobile && <DaemonHostPicker invoke={ctx.rpc.invoke} />}
               <button
                 type="button"
                 onClick={closeModal}

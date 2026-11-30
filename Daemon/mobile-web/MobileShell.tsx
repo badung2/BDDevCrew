@@ -45,13 +45,14 @@ import { useChatSessionStore, type ChatTabState } from '../../src/plugins/pane-c
 import { PROJECT_FILES_PANE } from '../../src/plugins/pane-project-files';
 import { SessionCliIcon } from '../../src/plugins/sidebar-workspace/SessionCliIcon';
 import { useContextMenuStore } from '../../src/store/contextMenuStore';
+import { useDynamicSettingsModalStore } from '../../src/plugins/theme-appearance';
 import { workspaceTabTitle } from '../../src/workspaceTitle';
 import type { MobileBridgeHandle, MobileConnectionSnapshot } from './webDeskKernel';
 
 export const ALL_MOBILE_PLUGINS: readonly BuiltinPluginPackage[] = [
   ...AGENT_CLIENT_PLUGINS,
   ...SHELL_CLIENT_PLUGINS,
-  ...VISUAL_CLIENT_PLUGINS,
+  ...VISUAL_CLIENT_PLUGINS.filter(({ manifest }) => manifest.id !== 'plugin-studio'),
 ];
 
 type SheetKind = 'none' | 'more' | 'new-tab' | 'tab-actions';
@@ -127,6 +128,38 @@ export const MobileShell: React.FC<{
   const [signingOut, setSigningOut] = useState(false);
   const [renaming, setRenaming] = useState<{ groupId: string; tabId: string; title: string } | null>(null);
 
+  useEffect(() => {
+    if (!matchMedia('(display-mode: standalone)').matches && !(('standalone' in navigator) && navigator.standalone)) return;
+    const arm = (event: Event) => {
+      if (!event.isTrusted || history.state?.crewBack === 'guard') return;
+      history.replaceState({ ...history.state, crewBack: 'base' }, '');
+      history.pushState({ ...history.state, crewBack: 'guard' }, '');
+    };
+    const back = (event: PopStateEvent) => {
+      if (event.state?.crewBack !== 'base') return;
+      history.pushState({ ...history.state, crewBack: 'guard' }, '');
+      const settings = useDynamicSettingsModalStore.getState();
+      if (settings.open) {
+        if (settings.activeSectionKey !== null) settings.setActiveSectionKey(null);
+        else settings.closeModal();
+        return;
+      }
+      useContextMenuStore.getState().closeMenu();
+      setRenaming(null);
+      setSheet('none');
+      setRightOpen(false);
+      setLeftOpen(false);
+    };
+    document.addEventListener('click', arm, true);
+    document.addEventListener('touchend', arm, { passive: true });
+    window.addEventListener('popstate', back);
+    return () => {
+      document.removeEventListener('click', arm, true);
+      document.removeEventListener('touchend', arm);
+      window.removeEventListener('popstate', back);
+    };
+  }, []);
+
   const bootPhase = useLayoutStore((s) => s.bootPhase);
   const groups = useLayoutStore((s) => s.groups);
   const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
@@ -144,20 +177,6 @@ export const MobileShell: React.FC<{
   const toasts = useIntrospectionStore((s) => s.toasts);
   const dismissToast = useIntrospectionStore((s) => s.dismissToast);
   const pushToast = useIntrospectionStore((s) => s.pushToast);
-  const chatPluginCfg = useIntrospectionStore(
-    (s) => s.snapshot?.plugins.find((p) => p.id === BUILTIN_PLUGIN_IDS.PANE_CHAT)?.currentConfig
-  );
-  const mobileA2uiEnabled = Boolean(chatPluginCfg?.a2uiEnabled);
-  const mobileTranslateThinking = Boolean(chatPluginCfg?.translateThinking);
-  const toggleMobileChatCfg = (key: 'a2uiEnabled' | 'translateThinking') => {
-    const nextVal = !(key === 'a2uiEnabled' ? mobileA2uiEnabled : mobileTranslateThinking);
-    void handle.bridge.introspection.sendCommand({
-      type: 'plugin:update-config',
-      pluginId: BUILTIN_PLUGIN_IDS.PANE_CHAT,
-      patch: { [key]: nextVal },
-    });
-  };
-
   const runningSessions = useChatSessionStore((s) => s.runningSessions);
   const permissionPrompts = useChatSessionStore((s) => s.permissionPrompts);
   const questionPrompts = useChatSessionStore((s) => s.questionPrompts);
@@ -717,49 +736,6 @@ export const MobileShell: React.FC<{
                 <button type="button" className="orca-sheet-row" onClick={() => openNewPane('webview')}>
                   <Globe size={18} style={{ color: 'var(--orca-text-secondary)' }} />
                   <span>원격 미리보기 (localhost)</span>
-                </button>
-                <button type="button" className="orca-sheet-row" onClick={() => openNewPane('plugin-studio')}>
-                  <FolderKanban size={18} style={{ color: 'var(--orca-text-secondary)' }} />
-                  <span>플러그인 스튜디오</span>
-                </button>
-              </div>
-
-              <div className="orca-sheet-group">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={mobileA2uiEnabled}
-                  className="orca-sheet-row justify-between"
-                  onClick={() => toggleMobileChatCfg('a2uiEnabled')}
-                >
-                  <span>A2UI 응답 안내 보내기</span>
-                  <span
-                    className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                    style={{
-                      background: mobileA2uiEnabled ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'var(--surface)',
-                      color: mobileA2uiEnabled ? 'var(--accent)' : 'var(--muted)',
-                    }}
-                  >
-                    {mobileA2uiEnabled ? '켜짐' : '꺼짐'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={mobileTranslateThinking}
-                  className="orca-sheet-row justify-between"
-                  onClick={() => toggleMobileChatCfg('translateThinking')}
-                >
-                  <span>추론 과정 한국어 번역</span>
-                  <span
-                    className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                    style={{
-                      background: mobileTranslateThinking ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'var(--surface)',
-                      color: mobileTranslateThinking ? 'var(--accent)' : 'var(--muted)',
-                    }}
-                  >
-                    {mobileTranslateThinking ? '켜짐' : '꺼짐'}
-                  </span>
                 </button>
               </div>
 

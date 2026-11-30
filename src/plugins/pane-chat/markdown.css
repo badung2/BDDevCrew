@@ -1,0 +1,123 @@
+/* Editorial Antigravity-grade markdown prose */
+.md-prose {
+  color: var(--fg);
+  font-size: var(--chat-font-size, 14.5px);
+  line-height: 1.72;
+}
+.md-prose p {
+  margin: 0.5em 0;
+}
+.md-prose p:first-child {
+  margin-top: 0;
+}
+.md-prose p:last-child {
+  margin-bottom: 0;
+}
+.md-prose pre {
+  margin: 0.7em 0;
+  padding: 0.85em 1em;
+  border-radius: 10px;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.md-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+}
+.md-prose :not(pre) > code {
+  padding: 0.14em 0.42em;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--fg);
+}
+.md-prose ul,
+.md-prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.45em;
+}
+.md-prose ul {
+  list-style: disc;
+}
+.md-prose ol {
+  list-style: decimal;
+}
+.md-prose li {
+  margin: 0.25em 0;
+}
+.md-prose h1,
+.md-prose h2,
+.md-prose h3 {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin: 1em 0 0.4em;
+}
+.md-prose h1 { font-size: 1.25em; }
+.md-prose h2 { font-size: 1.12em; }
+.md-prose h3 { font-size: 1.03em; }
+.md-prose strong {
+  font-weight: 650;
+}
+.md-prose a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.md-prose a:hover {
+  text-decoration: underline;
+}
+.md-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.7em 0;
+  font-size: 13px;
+}
+.md-prose th,
+.md-prose td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.45em 0.6em;
+  text-align: left;
+}
+.md-prose th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.md-prose img.md-chat-img {
+  display: block;
+  max-width: min(100%, 520px);
+  max-height: 440px;
+  width: auto;
+  height: auto;
+  margin: 0.65em 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  object-fit: contain;
+  cursor: zoom-in;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+.md-prose img.md-chat-img:hover {
+  box-shadow: var(--shadow-md);
+}
+@keyframes mdStreamFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.md-stream-fade {
+  animation: mdStreamFadeIn 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.md-stream-blocks > * + * {
+  margin-top: 0.5em;
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-stream-fade {
+    animation: none;
+  }
+}

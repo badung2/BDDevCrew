@@ -1,0 +1,34 @@
+node_modules/
+/dist/
+/dist-electron/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.log
+.DS_Store
+
+# 로컬 실행 환경과 생성 산출물
+/.bddevcrew-profile/
+/preview-profile/
+/release/
+/preview/
+/org/
+/graphify-out/
+/.claude/
+/.codex/
+/.gemini/
+/.worktrees/
+*.crew-original
+*.auth-previous
+*.pair-previous
+*.title-previous
+
+# 인증자료와 개인키
+*.dpapi
+*.pem
+*.p12
+*.pfx
+*.key
+credentials.json
+settings.local.json

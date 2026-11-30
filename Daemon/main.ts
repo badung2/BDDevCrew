@@ -1,0 +1,223 @@
+import http from 'node:http';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { portableServerPairing } from './portableRun';
+import { createRuntime } from './runtime';
+import { localIpcCaller, type RuntimeCaller } from './runtimeCaller';
+import { WorkspacePathError } from './projects';
+import { createRequestMemo } from './requestMemo';
+import { writeError } from './log';
+import { DEFAULT_SERV_PORT, LOCAL_SERV_PATH, reserveDaemon } from './localServ';
+import { createMobileHttp, MOBILE_WS_PATH } from './mobileHttp';
+import path from 'node:path';
+
+type Frame = { id?: string; method?: string; payload?: unknown; since?: number; clientId?: string; daemonId?: string };
+type Emit = (message: any) => void;
+
+async function main() {
+  const local = process.argv.includes('--local');
+  const port = Number(process.env.BDDEVCREW_PORT || DEFAULT_SERV_PORT);
+  if (!local && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw new Error('Invalid BDDEVCREW_PORT');
+  const localEndpoint = reserveDaemon(local ? null : port);
+  const pairing = portableServerPairing();
+  const publicUrl = process.env.BDDEVCREW_PUBLIC_URL ?? 'wss://bddc.badung.net/bddevcrew';
+  delete process.env.BDDEVCREW_PAIRING_CODE;
+  delete process.env.BDDEVCREW_CF_ACCESS_JWT;
+  delete process.env.ELECTRON_RUN_AS_NODE;
+  const daemonId = randomUUID();
+  const subscribers = new Map<Emit, string>();
+  let seq = 0;
+  let bytes = 0;
+  const events: Array<{ frame: any; bytes: number }> = [];
+  const requests = createRequestMemo();
+  const trace = (direction: string, method: string, result = '') => {
+    if (!local) console.log(new Date().toISOString(), direction, method, result);
+  };
+  const runtime = await createRuntime((topic, payload, targetConnectionId) => {
+    if (targetConnectionId) {
+      const notice = { event: topic, payload, private: true };
+      for (const [emit, id] of subscribers) if (id === targetConnectionId) emit(notice);
+      return;
+    }
+    const frame = { event: topic, payload, seq: ++seq };
+    const size = Buffer.byteLength(JSON.stringify(frame));
+    if (size <= 2_000_000) {
+      events.push({ frame, bytes: size });
+      bytes += size;
+      while (events.length > 2048 || bytes > 2_000_000) bytes -= events.shift()!.bytes;
+    } else {
+      events.length = 0;
+      bytes = 0;
+    }
+    if (subscribers.size) trace('TX', topic, 'event');
+    for (const emit of subscribers.keys()) emit(frame);
+  });
+  const dispatch = async (msg: Frame, emit: Emit, caller: RuntimeCaller) => {
+    const { trustedLocal } = caller;
+    if (Number.isSafeInteger(msg?.since)) {
+      const start = msg.since || 0;
+      const oldest = events[0]?.frame.seq ?? seq + 1;
+      if ((msg.daemonId && msg.daemonId !== daemonId) || start < oldest - 1 || start > seq) emit({ reset: true, seq });
+      else for (const { frame } of events) if (frame.seq > start) emit(frame);
+      emit({ ready: true, seq, daemonId });
+      return;
+    }
+    if (!msg || typeof msg.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(msg.id)
+      || typeof msg.method !== 'string' || !/^[a-z][a-z0-9-]*:[a-zA-Z0-9.-]{1,65}$/.test(msg.method)) return;
+    const { id, method } = msg as Required<Frame>;
+    // Authentication and OS dialogs stay local. Remote uses accounts already signed in on host.
+    if (!trustedLocal && (method.includes(':auth.') || method.endsWith('.toggle'))) {
+      emit({ id, error: '이 설정은 서버에서 직접 변경해야 해.' });
+      return;
+    }
+    trace('RX', method);
+    const connectionBound = method === 'pane-artifact:watch' || method === 'pane-artifact:unwatch'
+      || method.startsWith('pane-chat:remoteUpload');
+    const key = (connectionBound ? caller.connectionId : caller.clientId) + ':' + id;
+    const response = await requests.run(key, () =>
+      runtime.invoke(method, msg.payload, caller).then((value) => ({ id, value }), (error) => {
+        writeError('daemon', method, error);
+        return { id, error: (trustedLocal || error instanceof WorkspacePathError) ? String(error?.message || '요청 실패').slice(0, 240) : '서버에서 요청을 처리하지 못했어. 데몬 오류 로그를 확인해 줘.' };
+      }),
+      () => ({ id, error: '서버에 처리 중인 요청이 너무 많아.' }));
+    trace('TX', method, 'error' in response ? 'error' : 'ok');
+    emit(response);
+  };
+  let close = () => {};
+  let stopped = false;
+  const shutdown = async () => {
+    if (stopped) return;
+    stopped = true;
+    close();
+    const deadline = setTimeout(() => process.exit(1), 3500);
+    deadline.unref();
+    await runtime.dispose();
+    process.exit(0);
+  };
+  process.on('disconnect', () => void shutdown());
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+  if (local) {
+    if (!process.send || !process.connected) throw new Error('Local daemon requires inherited IPC');
+    const emit: Emit = (frame) => { if (process.connected) process.send?.(frame, () => {}); };
+    subscribers.set(emit, localIpcCaller.connectionId);
+    process.on('message', (msg: Frame) => void dispatch(msg, emit, localIpcCaller));
+
+    emit({ ready: true, seq, daemonId });
+    return;
+  }
+  const advertised = publicUrl ? new URL(publicUrl) : new URL(`ws://127.0.0.1:${port}/bddevcrew`);
+  if (advertised.pathname === LOCAL_SERV_PATH) throw new Error('Reserved WebSocket path');
+  if (publicUrl && (advertised.protocol !== 'wss:' || advertised.username || advertised.password || advertised.search || advertised.hash)) {
+    throw new Error('BDDEVCREW_PUBLIC_URL must be a wss URL without credentials or query');
+  }
+  const { WebSocketServer } = require('ws');
+  let mobile: ReturnType<typeof createMobileHttp> | undefined;
+  const mobileSockets = new Map<string, Set<any>>();
+  if (publicUrl) try {
+    const { readMobileSecrets } = require('./mobile-secrets.cjs');
+    const credentials = readMobileSecrets();
+    if (credentials) {
+      const assets = require(path.join(__dirname, 'mobile-assets.cjs')) as Record<string, string>;
+      const update = process.env.BDDEVCREW_UPDATE_RESULT;
+      const updateStatus = update === 'current' || update === 'updated' || update === 'unavailable' ? update : 'unknown';
+      mobile = createMobileHttp({
+        ...credentials,
+        serverPairing: pairing,
+        serverInfo: { version: process.env.BDDEVCREW_PORTABLE_VERSION, updateStatus },
+        origin: new URL('https://' + advertised.host),
+        assets,
+      });
+      mobile.onSessionRevoked((sessionId) => {
+        const set = mobileSockets.get(sessionId);
+        if (!set) return;
+        for (const ws of set) {
+          try { ws.close(4001, 'Session revoked'); } catch {}
+        }
+        mobileSockets.delete(sessionId);
+      });
+    }
+  } catch (err) {
+    writeError('daemon', 'mobile-init', err);
+    console.error('BDDevCrew 휴대폰 접속이 비활성화됐어. 보호된 설정과 앱 파일을 확인해 줘.');
+  }
+  const server = http.createServer((req, res) => {
+    if (mobile && (req.url === '/mobile' || req.url?.startsWith('/mobile/'))) { void mobile.handle(req, res); }
+    else res.writeHead(404).end();
+  });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false });
+  const expected = Buffer.from('Bearer ' + pairing);
+  const localExpected = Buffer.from('Bearer ' + localEndpoint!.key);
+  const equals = (a: Buffer, b: Buffer) => a.length === b.length && timingSafeEqual(a, b);
+  server.on('upgrade', (req, socket, head) => {
+    if (req.url === MOBILE_WS_PATH) {
+      const mobileAuth = mobile?.authorizeUpgrade(req);
+      if (!mobileAuth) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      if (wss.clients.size >= 16) { socket.destroy(); return; }
+      wss.handleUpgrade(req, socket, head, (ws: any) => wss.emit('connection', ws, false, mobileAuth.sessionId));
+      return;
+    }
+    const supplied = Buffer.from(req.headers.authorization || '');
+    const localPath = req.url === LOCAL_SERV_PATH;
+    const trustedLocal = localPath && req.headers.host === '127.0.0.1:' + port &&
+      !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'] && equals(supplied, localExpected);
+    if (!trustedLocal && (localPath || req.url !== advertised.pathname || !equals(supplied, expected))) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    if (wss.clients.size >= 16) { socket.destroy(); return; }
+    wss.handleUpgrade(req, socket, head, (ws: any) => wss.emit('connection', ws, trustedLocal, undefined));
+  });
+  wss.on('connection', (ws: any, trustedLocal: boolean, mobileSessionId?: string) => {
+    const connectionId = randomUUID();
+    const caller: RuntimeCaller = { webContentsId: -1, connectionId, clientId: mobileSessionId ?? connectionId, trustedLocal };
+    if (mobileSessionId) {
+      let set = mobileSockets.get(mobileSessionId);
+      if (!set) { set = new Set(); mobileSockets.set(mobileSessionId, set); }
+      set.add(ws);
+    }
+    let alive = true;
+    const heartbeat = setInterval(() => { if (!alive) ws.terminate(); else { alive = false; ws.ping(); } }, 25_000);
+    ws.on('pong', () => { alive = true; });
+    const emit: Emit = (frame) => {
+      if (ws.readyState !== 1) return;
+      if (ws.bufferedAmount > 4_000_000) { ws.terminate(); return; }
+      ws.send(JSON.stringify(frame));
+    };
+    ws.on('message', (data: Buffer) => {
+      try {
+        const frame = JSON.parse(data.toString()) as Frame;
+        if (!subscribers.has(emit)) {
+          if (!Number.isSafeInteger(frame?.since)) { ws.close(1008); return; }
+          if (typeof frame.clientId === 'string' && /^[a-f0-9-]{36}$/i.test(frame.clientId)) {
+            caller.clientId = (trustedLocal ? 'local:' : mobileSessionId ? 'mobile:' : 'remote:') + frame.clientId;
+          }
+          void dispatch(frame, emit, caller); // Replay before admitting live events.
+          subscribers.set(emit, connectionId);
+        } else void dispatch(frame, emit, caller);
+      } catch (error) { writeError('daemon', 'parse', error); }
+    });
+    ws.on('error', (error: unknown) => writeError('daemon', 'socket', error));
+    ws.on('close', () => {
+      clearInterval(heartbeat);
+      subscribers.delete(emit);
+      if (mobileSessionId) {
+        const set = mobileSockets.get(mobileSessionId);
+        set?.delete(ws);
+        if (set?.size === 0) mobileSockets.delete(mobileSessionId);
+      }
+      runtime.closeCaller(connectionId);
+    });
+  });
+  close = () => { for (const ws of wss.clients) ws.terminate(); wss.close(); server.close(); };
+  server.once('error', (error) => { writeError('daemon', 'listen', error); console.error(error.message); void shutdown(); });
+  server.listen(port, '127.0.0.1', () => {
+    if (process.env.BDDEVCREW_PORTABLE_MODE === 'serv' && process.connected) process.send?.('portable-serv-ready');
+    console.log('BDDevCrew 연결 주소:', advertised.href);
+    console.log('BDDevCrew 페어링 코드:', pairing);
+  });
+}
+process.on('uncaughtExceptionMonitor', (error) => writeError('daemon', 'uncaught', error));
+void main().catch((error) => { writeError('daemon', 'start', error); console.error(error.message); process.exit(1); });

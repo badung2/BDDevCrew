@@ -1,0 +1,749 @@
+/* Scan both shared desktop src/ and mobile-web/ sources for Tailwind v4 */
+@import "tailwindcss" source("../../src");
+@source "./";
+@import "../../src/plugins/pane-chat/markdown.css";
+
+/* ============================================================================
+ * Orca Mobile Design Tokens (adapted from stablyai/orca mobile-theme.ts)
+ * ============================================================================ */
+
+:root,
+html[data-crew-mobile="true"][data-theme="dark"] {
+  --orca-bg-base: #0a0a0a;
+  --orca-bg-panel: #171717;
+  --orca-bg-raised: #262626;
+  --orca-border-subtle: rgba(255, 255, 255, 0.07);
+  --orca-border-strong: rgba(250, 250, 250, 0.16);
+  --orca-sheet-surface: #171717;
+  --orca-sheet-group: #262626;
+  --orca-translucent-fill: rgba(120, 120, 128, 0.36);
+  --orca-composer-surface: #1f1f1f;
+  --orca-composer-border: rgba(250, 250, 250, 0.09);
+  --orca-composer-control: #262626;
+  --orca-chat-canvas: #161616;
+  --orca-chat-user-surface: #262626;
+  --orca-chat-user-border: rgba(250, 250, 250, 0.06);
+  --orca-chat-fg-strong: #e3e3e3;
+  --orca-text-primary: #fafafa;
+  --orca-text-secondary: #acacac;
+  --orca-text-muted: #898989;
+  --orca-surface-bright: #e5e5e5;
+  --orca-on-surface-bright: #0a0a0a;
+  --orca-accent: #3276f2;
+  --orca-status-green: #86efac;
+  --orca-status-amber: #eab308;
+  --orca-agent-question: #f97316;
+  --orca-agent-question-tint: rgba(249, 115, 22, 0.14);
+  --orca-status-red: #ff6568;
+
+  /* Map onto BDDevCrew shared CSS variables */
+  --bg: var(--orca-chat-canvas);
+  --sidebar: var(--orca-bg-panel);
+  --surface: var(--orca-bg-raised);
+  --surface-active: #2e2e30;
+  --card: var(--orca-composer-surface);
+  --border: var(--orca-border-subtle);
+  --border-strong: var(--orca-border-strong);
+  --fg: var(--orca-text-primary);
+  --fg-soft: var(--orca-chat-fg-strong);
+  --muted: var(--orca-text-muted);
+  --placeholder: #737373;
+  --accent: var(--orca-accent);
+  --accent-hover: #2563eb;
+  --ok: var(--orca-status-green);
+  --warn: var(--orca-status-amber);
+  --danger: var(--orca-status-red);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-composer: 0 6px 24px rgba(0, 0, 0, 0.36);
+  --shadow-popover: 0 12px 36px rgba(0, 0, 0, 0.52);
+
+  /* Orca Radii */
+  --radius-control: 12px;
+  --radius-surface: 16px;
+  --radius-floating: 24px;
+  --radius-pill: 999px;
+}
+
+html[data-crew-mobile="true"][data-theme="light"] {
+  --orca-bg-base: #ffffff;
+  --orca-bg-panel: #fafafa;
+  --orca-bg-raised: #f5f5f5;
+  --orca-border-subtle: #e5e5e5;
+  --orca-border-strong: rgba(10, 10, 10, 0.14);
+  --orca-sheet-surface: #f5f5f5;
+  --orca-sheet-group: #ffffff;
+  --orca-translucent-fill: rgba(120, 120, 128, 0.16);
+  --orca-composer-surface: #ffffff;
+  --orca-composer-border: rgba(10, 10, 10, 0.11);
+  --orca-composer-control: #f5f5f5;
+  --orca-chat-canvas: #ffffff;
+  --orca-chat-user-surface: #f5f5f5;
+  --orca-chat-user-border: rgba(10, 10, 10, 0.07);
+  --orca-chat-fg-strong: #1e1e1e;
+  --orca-text-primary: #0a0a0a;
+  --orca-text-secondary: #696969;
+  --orca-text-muted: #696969;
+  --orca-surface-bright: #171717;
+  --orca-on-surface-bright: #ffffff;
+  --orca-accent: #225be3;
+  --orca-status-green: #147638;
+  --orca-status-amber: #ca8a04;
+  --orca-agent-question: #ea580c;
+  --orca-agent-question-tint: rgba(234, 88, 12, 0.12);
+  --orca-status-red: #e40014;
+
+  --bg: var(--orca-chat-canvas);
+  --sidebar: var(--orca-bg-panel);
+  --surface: var(--orca-bg-raised);
+  --surface-active: #ebebed;
+  --card: var(--orca-composer-surface);
+  --border: var(--orca-border-subtle);
+  --border-strong: var(--orca-border-strong);
+  --fg: var(--orca-text-primary);
+  --fg-soft: var(--orca-chat-fg-strong);
+  --muted: var(--orca-text-muted);
+  --placeholder: #8c8c8c;
+  --accent: var(--orca-accent);
+  --accent-hover: #1d4ed8;
+  --ok: var(--orca-status-green);
+  --warn: var(--orca-status-amber);
+  --danger: var(--orca-status-red);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-composer: 0 2px 14px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.14);
+}
+
+/* ============================================================================
+ * Base & Viewport
+ * ============================================================================ */
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--orca-bg-base);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Geist", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.scroll-thin {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.scroll-thin::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
+  border-radius: 999px;
+}
+
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Shared Token Band HUD tracks */
+.track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+.track-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 58%, transparent);
+  transition: width 180ms ease;
+}
+
+.track-tick {
+  position: absolute;
+  top: -3px;
+  width: 1.5px;
+  height: 11px;
+  background: color-mix(in srgb, var(--fg) 35%, transparent);
+  border-radius: 1px;
+}
+
+/* ============================================================================
+ * Orca Mobile Shell Layout
+ * ============================================================================ */
+
+.orca-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  height: var(--vvh, 100dvh);
+  background: var(--orca-bg-base);
+  position: relative;
+  overflow: hidden;
+}
+
+.orca-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  position: relative;
+}
+
+/* Orca 52px Top Navigation Bar (MobileSessionHeader.tsx) */
+.orca-navbar-wrap {
+  flex-shrink: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+  background: var(--orca-bg-panel);
+  border-bottom: 1px solid var(--orca-border-subtle);
+  z-index: 20;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.orca-navbar-wrap.on-chat {
+  background: var(--orca-chat-canvas);
+  border-bottom-color: transparent;
+}
+
+.orca-navbar {
+  height: 52px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.orca-navbar-side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.orca-nav-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-control);
+  border: none;
+  background: transparent;
+  color: var(--orca-text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.orca-nav-btn:active {
+  opacity: 0.7;
+  background: var(--orca-translucent-fill);
+}
+
+.orca-nav-btn.is-active {
+  background: var(--orca-translucent-fill);
+}
+
+.orca-nav-badge {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--orca-agent-question);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+.orca-nav-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--orca-status-red);
+}
+
+/* Orca boxed tab counter (MobileSessionTabsButton.tsx) */
+.orca-tab-count-box {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1.8px solid currentColor;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.orca-title-btn {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--orca-text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  text-align: center;
+}
+
+.orca-title-btn:active {
+  opacity: 0.7;
+}
+
+.orca-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.orca-title-text {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-subtitle-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 1px;
+}
+
+.orca-subtitle-text {
+  font-size: 11.5px;
+  color: var(--orca-text-secondary);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.orca-status-dot.connected { background: var(--orca-status-green); }
+.orca-status-dot.connecting,
+.orca-status-dot.reconnecting { background: var(--orca-status-amber); }
+.orca-status-dot.offline,
+.orca-status-dot.unauthorized { background: var(--orca-status-red); }
+
+/* Reconnect sweep line on navbar bottom */
+.orca-refresh-line {
+  height: 2px;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+  background: transparent;
+}
+
+.orca-refresh-line::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  background: var(--orca-accent);
+  animation: orca-sweep 1.2s ease-in-out infinite;
+}
+
+@keyframes orca-sweep {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(350%); }
+}
+
+/* ============================================================================
+ * Orca Slide-Over Drawers (Left Projects + Right Session Tabs Sidebar)
+ * ============================================================================ */
+
+.orca-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 35;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.orca-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.orca-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: min(86vw, 340px);
+  background: var(--orca-bg-panel);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top, 0px);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.45);
+}
+
+.orca-drawer-left {
+  left: 0;
+  border-right: 1px solid var(--orca-border-subtle);
+  transform: translateX(-102%);
+}
+
+.orca-drawer-left.open {
+  transform: translateX(0);
+}
+
+.orca-drawer-right {
+  right: 0;
+  border-left: 1px solid var(--orca-border-subtle);
+  transform: translateX(102%);
+}
+
+.orca-drawer-right.open {
+  transform: translateX(0);
+}
+
+/* Tablet / Desktop wide layout docks the left project drawer cleanly */
+@media (min-width: 960px) {
+  .orca-drawer-left {
+    position: relative;
+    width: 300px;
+    transform: none !important;
+    box-shadow: none;
+    z-index: 10;
+  }
+  .orca-drawer-left-only-mobile {
+    display: none !important;
+  }
+}
+
+.orca-drawer-header {
+  height: 54px;
+  padding: 0 12px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--orca-border-subtle);
+  flex-shrink: 0;
+}
+
+.orca-drawer-footer {
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--orca-border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Orca Right Sidebar Floating "+ 새 탭" Pill (MobileSessionSidebar.tsx) */
+.orca-fab-pill {
+  position: absolute;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  height: 46px;
+  padding: 0 18px 0 14px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--orca-surface-bright);
+  color: var(--orca-on-surface-bright);
+  font-size: 14px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  z-index: 5;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.orca-fab-pill:active {
+  transform: scale(0.97);
+  opacity: 0.85;
+}
+
+/* Orca Bottom Sheet (BottomDrawer.tsx) */
+.orca-sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  background: rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.orca-sheet {
+  width: 100%;
+  max-width: 540px;
+  max-height: 82dvh;
+  background: var(--orca-sheet-surface);
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
+  border-top: 1px solid var(--orca-border-strong);
+  display: flex;
+  flex-direction: column;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  animation: orca-sheet-up 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes orca-sheet-up {
+  from { transform: translateY(28px); }
+  to { transform: translateY(0); }
+}
+
+.orca-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--orca-translucent-fill);
+  margin: 10px auto 6px;
+  flex-shrink: 0;
+}
+
+.orca-sheet-group {
+  background: var(--orca-sheet-group);
+  border-radius: var(--radius-surface);
+  overflow: hidden;
+}
+
+.orca-sheet-row {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 16px;
+  border: none;
+  background: transparent;
+  color: var(--orca-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  font-size: 14.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.orca-sheet-row + .orca-sheet-row {
+  border-top: 1px solid var(--orca-border-subtle);
+}
+
+.orca-sheet-row:active {
+  background: var(--orca-translucent-fill);
+}
+
+.orca-sheet-row.danger {
+  color: var(--orca-status-red);
+}
+
+/* ============================================================================
+ * Orca Mobile Overrides for Shared Desktop Plugins (Zero Desktop Impact)
+ * ============================================================================ */
+
+/* Smooth safe-area bottom clearance for chat composer & Orca floating card feel */
+.orca-pane-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+/* Polish ChatPaneView inside Mobile Shell to match Orca Native Chat */
+html[data-crew-mobile="true"] .orca-pane-stage form {
+  border-radius: var(--radius-floating) !important;
+  background: var(--orca-composer-surface) !important;
+  border-color: var(--orca-composer-border) !important;
+  padding: 10px 12px !important;
+}
+
+html[data-crew-mobile="true"] .orca-pane-stage form textarea {
+  font-size: 16px !important;
+  line-height: 22px !important;
+  min-height: 28px;
+}
+
+/* Ensure bottom composer sits comfortably above home indicator */
+html[data-crew-mobile="true"] .orca-pane-stage > div > div:last-child {
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+}
+
+/* Keep permission mode label visible on phones >= 320px */
+html[data-crew-mobile="true"] .orca-pane-stage button[title^="실행 모드"] span {
+  display: inline !important;
+}
+
+html[data-crew-mobile="true"] .orca-pane-stage button[title^="실행 모드"] {
+  background: var(--orca-composer-control);
+  border-radius: 999px;
+  padding: 6px 10px;
+  color: var(--orca-text-primary) !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Touch-sized round + and send/stop controls inside composer */
+html[data-crew-mobile="true"] .orca-pane-stage button[aria-label="컨텍스트 추가"] {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--orca-composer-control);
+  color: var(--orca-text-primary) !important;
+}
+
+html[data-crew-mobile="true"] .orca-pane-stage button[type="submit"],
+html[data-crew-mobile="true"] .orca-pane-stage button[aria-label^="응답 중지"] {
+  width: 34px !important;
+  height: 34px !important;
+}
+
+/* Keep user message bubble matching Orca chatUserSurface */
+html[data-crew-mobile="true"] .orca-pane-stage [data-crew-transcript] {
+  -webkit-overflow-scrolling: touch;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+/* Comfortable touch rows inside SidebarWorkspaceView */
+html[data-crew-mobile="true"] .orca-drawer-left [data-session-cli-icon] {
+  width: 15px;
+  height: 15px;
+}
+
+html[data-crew-mobile="true"] .orca-drawer-left .group {
+  min-height: 38px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  border-radius: 10px;
+}
+
+/* Terminal container uses Orca's Tokyonight terminal background */
+html[data-crew-mobile="true"] .xterm {
+  padding: 6px;
+}
+
+/* ============================================================================
+ * Orca Pairing Screen
+ * ============================================================================ */
+
+.orca-pair-page {
+  height: 100%;
+  height: 100dvh;
+  width: 100%;
+  background: var(--orca-bg-base);
+  color: var(--orca-text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  padding-top: max(20px, env(safe-area-inset-top, 0px));
+  padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));
+}
+
+.orca-pair-card {
+  width: 100%;
+  max-width: 390px;
+  background: var(--orca-bg-panel);
+  border: 1px solid var(--orca-border-subtle);
+  border-radius: 24px;
+  padding: 28px 22px 24px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.orca-pair-input {
+  width: 100%;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid var(--orca-border-strong);
+  background: var(--orca-bg-raised);
+  color: var(--orca-text-primary);
+  padding: 0 44px 0 14px;
+  font-size: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  outline: none;
+}
+
+.orca-pair-input:focus {
+  border-color: var(--orca-accent);
+}
+
+.orca-pair-submit {
+  width: 100%;
+  height: 48px;
+  border-radius: 14px;
+  border: none;
+  background: var(--orca-accent);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.orca-pair-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

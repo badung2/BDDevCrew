@@ -1,0 +1,187 @@
+/* Scan app sources only; org and preview are separate snapshots. */
+@import "tailwindcss" source("./");
+@import "./plugins/pane-chat/markdown.css";
+
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --sidebar: #f7f8fa;
+  --surface: #f3f4f6;
+  --surface-active: #eaedf2;
+  --card: #ffffff;
+  --border: #eceef2;
+  --border-strong: #dde1e8;
+  --fg: #181a1f;
+  --fg-soft: #374151;
+  --muted: #848c99;
+  --placeholder: #9ca3af;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --ok: #16a34a;
+  --warn: #b45309;
+  --danger: #b91c1c;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-composer: 0 2px 12px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-popover: 0 8px 28px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111317;
+    --sidebar: #16181d;
+    --surface: #1d2027;
+    --surface-active: #252932;
+    --card: #181b21;
+    --border: #252932;
+    --border-strong: #323846;
+    --fg: #eef1f6;
+    --fg-soft: #cbd5e1;
+    --muted: #848d9d;
+    --placeholder: #5f6878;
+    --accent: #4c8dff;
+    --accent-hover: #3b82f6;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #f87171;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-composer: 0 4px 18px rgba(0, 0, 0, 0.32);
+    --shadow-popover: 0 10px 30px rgba(0, 0, 0, 0.45);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Inter", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Window Controls Overlay reports the space available beside Windows' native buttons. */
+.app-titlebar {
+  padding-right: max(0px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%)));
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Zero-coupling CSS pointer shield during split/tab drag or UI X-Ray overlay */
+[data-desk-dragging="true"] webview,
+[data-desk-dragging="true"] iframe,
+[data-desk-xray="true"] webview,
+[data-desk-xray="true"] iframe {
+  pointer-events: none !important;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+*::-webkit-scrollbar,
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-thumb,
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover,
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg) 28%, transparent);
+}
+
+*::-webkit-scrollbar-track,
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button,
+.scroll-thin::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-corner,
+.scroll-thin::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Whisper-clean track bar matching reference HUD */
+.track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+.track-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 58%, transparent);
+  transition: width 180ms ease;
+}
+
+.track-tick {
+  position: absolute;
+  top: -3px;
+  width: 1.5px;
+  height: 11px;
+  background: color-mix(in srgb, var(--fg) 35%, transparent);
+  border-radius: 1px;
+}
+
+/* Hairline split drag handles */
+.split-handle-h {
+  width: 5px;
+  cursor: col-resize;
+  position: relative;
+  flex-shrink: 0;
+  background: transparent;
+}
+.split-handle-h::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: var(--border);
+  transition: background 140ms;
+}
+.split-handle-h:hover::after,
+.split-handle-h.dragging::after {
+  background: var(--accent);
+}
+
+.split-handle-v {
+  height: 5px;
+  cursor: row-resize;
+  position: relative;
+  flex-shrink: 0;
+  background: transparent;
+}
+.split-handle-v::after {
+  content: '';
+  position: absolute;
+  inset: 2px 0;
+  background: var(--border);
+  transition: background 140ms;
+}
+.split-handle-v:hover::after,
+.split-handle-v.dragging::after {
+  background: var(--accent);
+}
+

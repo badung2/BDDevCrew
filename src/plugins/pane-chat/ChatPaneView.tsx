@@ -45,6 +45,7 @@ import type { ChatMessage, ChatMode, SessionMetrics } from '../../shared/types';
 import { agentRpc, type AgentLoadedSession } from '../../shared/agentProtocol';
 import { fmtKo } from '../../utils/formatKo';
 import { AssistantTurnView, StepsChecklistView, UserMessageBubble } from './AssistantTurnView';
+import { SubagentPanel } from './SubagentPanel';
 import { PinnedA2uiDock } from './a2ui/Answer';
 import { parseA2uiFences, type A2uiSegment } from '../../shared/a2ui';
 import { ComposerAttachmentStrip } from './AttachmentThumbnail';
@@ -138,6 +139,12 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const queuedPrompts = useChatSessionStore((s) => s.queuedPromptsBySession[sessionId]) ?? EMPTY_QUEUE;
   const metrics = useChatSessionStore((s) => s.metricsBySession[sessionId]);
   const isRunning = useChatSessionStore((s) => Boolean(s.runningSessions[sessionId]));
+  const [subagentsConnected, setSubagentsConnected] = useState(true);
+  useEffect(() => {
+    const offDisconnected = ctx.bus.subscribe('daemon:disconnected', () => setSubagentsConnected(false));
+    const offConnected = ctx.bus.subscribe('daemon:reconnected', () => setSubagentsConnected(true));
+    return () => { void offDisconnected(); void offConnected(); };
+  }, [ctx.bus]);
   const authPrompt = useChatSessionStore((s) => s.authPrompts[sessionId]);
   const permissionPrompt = useChatSessionStore((s) => s.permissionPrompts[sessionId]);
   const questionPrompt = useChatSessionStore((s) => s.questionPrompts[sessionId]);
@@ -1248,6 +1255,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
           </div>
         </div>
       )}
+      <SubagentPanel key={sessionId} messages={messages} connected={subagentsConnected} />
       {/* 중앙 채팅 스크롤 영역 */}
       <div
         ref={scrollRef}

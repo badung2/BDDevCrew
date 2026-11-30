@@ -1,3 +1,4 @@
+import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { addPromptAttachmentContext, hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
 import type { AgentModelCatalog } from '../../../src/shared/agentProtocol';
 import { ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
@@ -1250,6 +1251,8 @@ export class AgyPluginBridge {
 
       if (!binding.emittedToolIds.has(toolId)) {
         binding.emittedToolIds.add(toolId);
+        const agent = delegationActivity(toolId, toolName, rawArgs);
+        if (agent) this.emit({ type: 'subagent_update', tabSessionId, agent });
         this.emit({
           type: 'tool_use',
           tabSessionId,

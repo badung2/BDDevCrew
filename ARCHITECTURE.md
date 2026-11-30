@@ -1,7 +1,7 @@
 # BDDevCrew 아키텍처
 
-last_read_kst: 2026-11-30T23:56:57+09:00
-last_updated_kst: 2026-11-30T23:56:57+09:00
+last_read_kst: 2026-12-01T00:23:13+09:00
+last_updated_kst: 2026-12-01T00:23:13+09:00
 
 BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프로젝트는 `org/`에 보존한다. React/Vite 화면은 Electron에서 실행한다. `electron/main.ts`는 호스트 전환, `Daemon/`은 RPC·원격 데몬·포터블 빌드를 담당한다.
 
@@ -9,7 +9,7 @@ BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프
 
 - `C:\Magi-System\BDDevCrew` 자체가 독립 Git 루트다. 상위 `C:\Magi-System` 저장소와 `org/`의 원본 저장소는 별도로 보존한다.
 - `origin`은 `https://github.com/badung2/BDDevCrew.git`이며 기존 `main` 이력을 유지한다. 이 원격은 공개 릴리스 저장소이므로 소스 공개를 릴리스 업로드 승인과 동일하게 취급하지 않는다.
-- 로컬 프로필, 인증자료, `node_modules/`, 루트 빌드·릴리스·미리보기 산출물, `org/`, Graphify 캐시는 추적하지 않는다.
+- 로컬 프로필, 인증자료, `node_modules/`, 루트 빌드·릴리스·미리보기 산출물, `org/`는 추적하지 않는다. Graphify는 제거했으며 자동 색인·조회에 의존하지 않는다.
 
 ## 실행과 인증
 
@@ -78,6 +78,12 @@ BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프
 - 화면 디자인은 Orca 모바일(`stablyai/orca`의 `mobile-theme.ts` 다크/라이트 팔레트·라운딩·52px 통합 `NavBar`)을 기준으로 구성한다. 분할 화면은 제공하지 않으며, PC 플러그인이 분할(`splitGroup`)을 요청해도 단일 모바일 탭 그룹으로 자동 병합한다. 상단 바는 좌측 프로젝트 서랍 버튼(PC `SidebarWorkspaceView`), 중앙 활성 탭 제목/연결 상태, 우측 `⋯` 작업 시트와 Orca 스타일 탭 카운터(`[N]`, 타 탭 승인 대기 배지 포함)로 구성한다. 우측 탭 서랍은 도구 바로가기(프로젝트 파일·Git Diff·터미널·토큰/쿼터 HUD·설정), 열린 탭 목록, 우하단 플로팅 `+ 새 탭` 알약 버튼을 제공한다.
 - 모바일 탭 배치는 브라우저 `localStorage`(`bddevcrew:mobile:workspace:v1`)에만 저장하고 `daemon:workspace.get`/`put`을 가로채 데스크톱의 분할 레이아웃을 덮어쓰지 않는다. 모바일 UI 설정은 `localStorage`(`bddevcrew:mobile:configs:v1`)에, 3개 하네스 설정·계정은 `daemon:agent-settings.update`·`daemon:agent-accounts.select`로 서버에 동기화한다. 브라우저에서 지원하지 않는 Electron `<webview>` 외부 브라우징은 새 탭 열기로 대체하고, 원격 `localhost` 정적 미리보기는 유지한다.
 - `scripts/build-electron.mjs`가 `Daemon/mobile-web/app.tsx`를 단일 IIFE 번들로 빌드해 `dist-electron/mobile-assets.cjs`에 내장하며, `Daemon/mobileHttp.ts`는 텍스트 자산을 시작 시 pre-gzip하여 전송한다. 서비스 워커(`sw.js`, `bddevcrew-mobile-static-v4`)는 정적 화면 자산만 캐시하고 `/mobile/api/*`와 `/mobile/ws`는 캐시하지 않는다. 모바일 회귀 검수는 `node.exe Daemon\mobile-orca-smoke.cjs`로 실행한다.
+
+## 서브에이전트 현황
+
+- 채팅 상단 `SubagentPanel`은 공통 `subagent_update` 이벤트를 메시지별로 보관해 표시한다. Claude의 실제 작업 시작·진행·종료 및 부모 도구 ID, Codex 협업 에이전트 상태를 사용한다. Antigravity와 일반 위임 도구는 관찰한 호출만 표시하며 실제 실행·완료를 추측하지 않는다.
+- 기존 도구 목록과 메시지 이력을 재사용한다. 상세 활동은 부모 도구 ID가 일치하는 도구만 표시하고 내부 사고 과정은 포함하지 않는다. 도구 호출 반환이나 부모 응답 종료를 서브에이전트 완료로 취급하지 않는다.
+- PC·모바일이 같은 패널을 사용한다. 연결 종료 시 실행 상태를 확인 불가로 표시하며, 하네스에서 세부 상태를 제공하지 않으면 이를 명시한다. 원본 이력이 별도 수명 이벤트를 보존하지 않는 하네스에서는 앱 재시작 후 상세 상태 복원이 제한된다.
 
 ## A2UI 채팅 응답
 

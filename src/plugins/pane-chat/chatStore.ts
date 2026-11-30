@@ -876,6 +876,31 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
 
     const sid = ev.tabSessionId;
 
+    if (ev.type === 'subagent_update') {
+      set((prev) => {
+        const list = [...(prev.messagesBySession[sid] || [])];
+        let index = -1;
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].subagents?.some((a) => a.id === ev.agent.id)) { index = i; break; }
+        }
+        if (index < 0 && list.at(-1)?.role === 'assistant') index = list.length - 1;
+        if (index < 0) {
+          list.push({ id: uid('a'), role: 'assistant', text: '', createdAt: ev.agent.updatedAt });
+          index = list.length - 1;
+        }
+        const message = list[index];
+        const agents = [...(message.subagents || [])];
+        const found = agents.findIndex((a) => a.id === ev.agent.id);
+        if (found >= 0) {
+          if (agents[found].updatedAt > ev.agent.updatedAt) return prev;
+          agents[found] = { ...agents[found], ...ev.agent };
+        } else agents.push(ev.agent);
+        list[index] = { ...message, subagents: agents.slice(-100) };
+        return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
+      });
+      return;
+    }
+
     if (ev.type === 'session_init') {
       cbs?.updateTabStateBySession(sid, {
         ...(ev.adapterId ? { adapterId: ev.adapterId } : {}),
@@ -1239,6 +1264,14 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             : b
         );
         list[list.length - 1] = { ...last, tools, blocks };
+        if (ev.isError) {
+          for (let i = 0; i < list.length; i++) {
+            if (list[i].subagents?.some((a) => a.toolUseId === ev.toolId)) {
+              list[i] = { ...list[i], subagents: list[i].subagents?.map((a) => a.toolUseId === ev.toolId
+                ? { ...a, status: 'error' as const, activity: '실행 요청 실패', updatedAt: now } : a) };
+            }
+          }
+        }
         return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
       });
       return;

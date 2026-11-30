@@ -27,6 +27,7 @@ export function mergeRemoteHistory(local: ChatMessage[], rawHistory: ChatMessage
       ...existing, ...saved, streaming: false,
       ...(saved.blocks?.length ? {} : { blocks: existing.blocks }),
       ...(saved.tools?.length ? {} : { tools: existing.tools }),
+      ...(saved.subagents?.length ? {} : { subagents: existing.subagents }),
       ...(saved.images?.length ? {} : { images: existing.images }),
     };
   }).reverse();

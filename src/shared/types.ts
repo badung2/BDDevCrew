@@ -67,12 +67,24 @@ export interface PaneGroup {
   tabs: PaneTab[];
 }
 
+export interface SubagentActivity {
+  id: string;
+  name: string;
+  description: string;
+  status: 'running' | 'done' | 'error' | 'stopped' | 'unknown';
+  activity?: string;
+  toolUseId?: string;
+  startedAt?: number;
+  updatedAt: number;
+}
+
 export interface ToolCallItem {
   id: string;
   name: string;
   title?: string;
   kind?: string;
   argsSummary: string;
+  parentToolUseId?: string;
   outputPreview?: string;
   status: 'running' | 'done' | 'error';
   deltaTokens?: number;
@@ -98,6 +110,7 @@ export interface ChatMessage {
   text: string;
   thinking?: string;
   tools?: ToolCallItem[];
+  subagents?: SubagentActivity[];
   blocks?: ChatBlock[];
   focus?: string;
   images?: string[]; // file paths attached
@@ -248,6 +261,7 @@ export type AgyEvent =
   | { type: 'text_delta'; adapterId?: string; tabSessionId: string; delta: string }
   | { type: 'thinking_delta'; adapterId?: string; tabSessionId: string; delta: string }
   | { type: 'focus_update'; adapterId?: string; tabSessionId: string; focus: string }
+  | { type: 'subagent_update'; adapterId?: string; tabSessionId: string; agent: SubagentActivity }
   | { type: 'steps_update'; adapterId?: string; tabSessionId: string; steps: ChatStepItem[] }
   | { type: 'plan_proposed'; adapterId?: string; tabSessionId: string; plan: string }
   | { type: 'tool_use'; adapterId?: string; tabSessionId: string; tool: ToolCallItem }

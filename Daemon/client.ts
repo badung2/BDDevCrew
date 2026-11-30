@@ -122,6 +122,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
         p.reject(new Error("데몬 연결이 끊겨 터미널 입력을 다시 보내지 않았어."));
       }
       disconnected = true;
+      for (const l of listeners) l('daemon:disconnected', {});
       if (!closed && !verifyOnly) reconnect = setTimeout(connect, 1600);
       if (!closed && verifyOnly && !probeError) failProbe('인증 확인을 끝내기 전에 데몬 연결이 닫혔어.');
     });
@@ -138,6 +139,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
     child.on('error', (err) => writeError('ui', 'local-daemon', err));
     child.on('exit', () => {
       ready = false;
+      for (const l of listeners) l('daemon:disconnected', {});
       for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('로컬 데몬이 종료됐어.')); }
       pending.clear();
     });

@@ -1,3 +1,4 @@
+import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
 import { canonicalSessionCwd } from '../sessionCwd';
 import { readCodexProfileActivity, readCodexSessionActivity } from './projectCatalog';
@@ -1055,6 +1056,14 @@ export class CodexPluginBridge {
       const iType = String(item.type || '');
       const itemId = String(item.id || `item-${Date.now()}`);
 
+      if (iType === 'collabAgentToolCall') {
+        this.emitCollabAgents(state.tabSessionId, item);
+      }
+      if (iType === 'dynamicToolCall') {
+        const agent = delegationActivity(itemId, String(item.tool || ''), item.arguments);
+        if (agent) this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: state.tabSessionId, agent });
+      }
+
       if (iType === 'fileChange' && Array.isArray(item.changes)) {
         state.fileChangeCache.set(itemId, item.changes as RawFileChange[]);
       }
@@ -1091,6 +1100,8 @@ export class CodexPluginBridge {
       if (!item) return;
       const iType = String(item.type || '');
       const itemId = String(item.id || '');
+
+      if (iType === 'collabAgentToolCall') this.emitCollabAgents(state.tabSessionId, item);
 
       if (iType === 'agentMessage') {
         this.textCoalescer.complete(turnKey, itemId);
@@ -1360,6 +1371,21 @@ export class CodexPluginBridge {
       quotaUpdatedAt: qSnap.updatedAt,
     };
     this.emit({ type: 'metrics', adapterId: ADAPTER_ID, tabSessionId: state.tabSessionId, metrics });
+  }
+
+  private emitCollabAgents(tabSessionId: string, item: Record<string, unknown>): void {
+    const states = item.agentsStates;
+    if (!states || typeof states !== 'object') return;
+    for (const [id, raw] of Object.entries(states)) {
+      if (!raw || typeof raw !== 'object' || !('status' in raw)) continue;
+      const reported = raw.status;
+      const status = reported === 'completed' ? 'done' : reported === 'errored' ? 'error' :
+        reported === 'shutdown' ? 'stopped' : reported === 'running' || reported === 'pendingInit' ? 'running' : 'unknown';
+      const activity = 'message' in raw && typeof raw.message === 'string' ? raw.message.slice(0, 500) : undefined;
+      this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId, agent: {
+        id, name: 'Codex 서브에이전트', description: '위임 작업', status, activity, updatedAt: Date.now(),
+      } });
+    }
   }
 
   private buildToolCallItem(item: Record<string, unknown>, status: 'running' | 'done' | 'error'): ToolCallItem {

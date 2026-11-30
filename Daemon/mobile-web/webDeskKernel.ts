@@ -436,6 +436,7 @@ export async function createWebDeskKernelBridge(options: {
         p.reject(new Error('데몬 연결이 끊겨 터미널 입력을 다시 보내지 않았어.'));
       }
       disconnected = true;
+      emitBus('daemon:disconnected', {}, 'daemon');
 
       if (closed) return;
       if (ev.code === 4001) {

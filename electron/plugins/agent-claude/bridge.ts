@@ -1,3 +1,5 @@
+import { delegationActivity } from '../../../src/shared/subagentActivity';
+import type { SubagentActivity } from '../../../src/shared/types';
 import { addPromptAttachmentContext } from '../../../src/shared/a2ui';
 import type { AgentModelCatalog } from '../../../src/shared/agentProtocol';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -238,6 +240,7 @@ interface ClaudeWorkerSession {
   toolDeltaMap: Map<string, { count: number; deltaTokens: number }>;
   recentTurns: TurnHistoryItem[];
   turnStartedAt: number;
+  subagents: Map<string, SubagentActivity>;
   activeBashTails: Map<string, { timer: ReturnType<typeof setInterval>; offset: number; toolId: string }>;
   closed: boolean;
 }
@@ -803,6 +806,7 @@ export class ClaudePluginBridge {
       toolDeltaMap: new Map(),
       recentTurns: [],
       turnStartedAt: 0,
+      subagents: new Map(),
       activeBashTails: new Map(),
       closed: false,
     };
@@ -1249,11 +1253,35 @@ export class ClaudePluginBridge {
       return;
     }
 
+    if (subtype === 'task_progress' || subtype === 'task_notification') {
+      const id = String(msg.task_id || '');
+      const previous = worker.subagents.get(id);
+      if (previous && !(subtype === 'task_progress' && previous.status !== 'running')) {
+        const status = subtype === 'task_progress' ? 'running' : msg.status === 'completed' ? 'done' : msg.status === 'failed' ? 'error' : 'stopped';
+        const activity = typeof msg.summary === 'string' ? msg.summary : typeof msg.last_tool_name === 'string' ? msg.last_tool_name : previous.activity;
+        const agent: SubagentActivity = { ...previous, status, activity: activity?.slice(0, 500), updatedAt: Date.now() };
+        worker.subagents.set(id, agent);
+        if (agent.toolUseId) worker.subagents.set(agent.toolUseId, agent);
+        this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+      }
+      if (subtype === 'task_progress') return;
+    }
+
     if (subtype === 'task_started') {
       const taskType = String(msg.task_type || '');
       const taskId = String(msg.task_id || '');
       const toolUseId = typeof msg.tool_use_id === 'string' ? msg.tool_use_id : '';
       const desc = typeof msg.description === 'string' ? msg.description : '';
+      if ((taskType === 'local_agent' || taskType === 'remote_agent') && taskId && msg.ambient !== true) {
+        const previous = toolUseId ? worker.subagents.get(toolUseId) : undefined;
+        const agent: SubagentActivity = { id: previous?.id || taskId, toolUseId: toolUseId || undefined,
+          name: typeof msg.subagent_type === 'string' ? msg.subagent_type.slice(0, 100) : previous?.name || '서브에이전트',
+          description: desc.slice(0, 240) || previous?.description || '서브에이전트 작업',
+          status: 'running', activity: '작업 실행 중', startedAt: previous?.startedAt || Date.now(), updatedAt: Date.now() };
+        worker.subagents.set(taskId, agent);
+        if (toolUseId) worker.subagents.set(toolUseId, agent);
+        this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+      }
       if (taskType === 'local_bash' && msg.is_backgrounded !== true && taskId && toolUseId) {
         this.startBashOutputTail(worker, taskId, toolUseId);
       } else if (desc) {
@@ -1523,6 +1551,11 @@ export class ClaudePluginBridge {
 
         if (!worker.emittedToolIds.has(toolId)) {
           worker.emittedToolIds.add(toolId);
+          const agent = delegationActivity(toolId, name, input);
+          if (agent) {
+            worker.subagents.set(toolId, agent);
+            this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+          }
           worker.pendingToolNames.push(isSubagent ? `sub:${name}` : name);
           this.textCoalescer.flushTurn(worker.currentTurnId);
           this.thinkingCoalescer.flushTurn(worker.currentTurnId);
@@ -1531,6 +1564,7 @@ export class ClaudePluginBridge {
             name: isSubagent ? `sub:${name}` : name,
             kind: inferToolKind(name),
             argsSummary: summarizeToolInput(name, input),
+            parentToolUseId: typeof msg.parent_tool_use_id === 'string' ? msg.parent_tool_use_id : undefined,
             status: 'running',
             startedAt: Date.now(),
           };
@@ -1553,6 +1587,16 @@ export class ClaudePluginBridge {
     for (const r of results) {
       const toolId = String(r.tool_use_id);
       const output = formatStructuredToolResult(results.length === 1 ? msg.tool_use_result : undefined, r.content);
+      const previous = worker.subagents.get(toolId);
+      if (previous) {
+        const result = results.length === 1 ? msg.tool_use_result : undefined;
+        const reported = result && typeof result === 'object' && 'status' in result ? result.status : undefined;
+        const status = r.is_error === true ? 'error' : reported === 'completed' ? 'done' : previous.status;
+        const agent: SubagentActivity = { ...previous, status, updatedAt: Date.now(),
+          activity: r.is_error === true ? '실행 요청 실패' : reported === 'completed' ? '작업 완료' : '호출 응답 수신. 작업 상태는 후속 이벤트로 확인합니다.' };
+        worker.subagents.set(toolId, agent);
+        this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+      }
       this.emit({
         type: 'tool_result',
         adapterId: ADAPTER_ID,

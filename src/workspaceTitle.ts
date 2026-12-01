@@ -1,10 +1,5 @@
 import type { PaneTabRecord } from './kernel/shared/types';
 
-export function productTitle(version?: string): string {
-  const installedVersion = version?.trim();
-  return installedVersion ? `BDDevCrew - ${installedVersion}` : 'BDDevCrew';
-}
-
 function pathKey(value: string): string {
   const unified = value.replace(/\\/g, '/').replace(/\/+$/, '').normalize('NFC');
   return /^(?:[A-Za-z]:|\/\/)/.test(unified) ? unified.toLowerCase() : unified;

@@ -20,7 +20,10 @@ import { AGENT_CLIENT_PLUGINS } from './plugins/agent-group';
 import { SHELL_CLIENT_PLUGINS } from './plugins/shell-group';
 import { VISUAL_CLIENT_PLUGINS } from './plugins/visual-group';
 import { useContextMenuStore } from './store/contextMenuStore';
-import { productTitle, workspaceTabTitle } from './workspaceTitle';
+import { workspaceTabTitle } from './workspaceTitle';
+import { version as packageVersion } from '../package.json';
+
+declare const __BUILD_MINUTE_KST__: string;
 
 const ALL_CLIENT_PLUGINS: readonly BuiltinPluginPackage[] = [
   ...AGENT_CLIENT_PLUGINS,
@@ -205,7 +208,7 @@ export const App: React.FC = () => {
 
       {/* 앱 외곽 프레임 */}
       <header
-        className="app-titlebar h-11 shrink-0 flex items-center select-none app-drag"
+        className="app-titlebar shrink-0 flex items-center select-none app-drag"
       >
         <div
           className="h-full w-[244px] flex items-center justify-between px-3 shrink-0"
@@ -216,10 +219,6 @@ export const App: React.FC = () => {
 
         <div className="flex-1 min-w-0 px-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 text-[13px] min-w-0">
-            <span className="truncate" style={{ color: 'var(--muted)' }}>
-              {productTitle(bridge?.env.appVersion)}
-            </span>
-            <span style={{ color: 'var(--border-strong)' }}>/</span>
             <span className="font-medium truncate" style={{ color: 'var(--fg)' }}>
               {titleLabel}
             </span>
@@ -274,8 +273,9 @@ export const App: React.FC = () => {
             <div className="flex-1 min-h-0 overflow-y-auto scroll-thin px-2 pb-3 flex flex-col">
               <SlotOutlet slotId="sidebar.section" zone="body" />
             </div>
-            <div className="p-2 border-t shrink-0 space-y-0.5" style={{ borderColor: 'var(--border)' }}>
+            <div className="mixdog-session-footer p-2 border-t shrink-0 space-y-0.5" style={{ borderColor: 'var(--border)' }}>
               <SlotOutlet slotId="sidebar.section" zone="footer" />
+              <div className="mixdog-build-version">ver.{bridge?.env.appVersion || packageVersion}-{__BUILD_MINUTE_KST__}</div>
             </div>
           </aside>
         )}

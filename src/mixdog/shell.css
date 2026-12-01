@@ -4,6 +4,7 @@
   --mx-sheet-radius: 10px;
   background: var(--sidebar);
 }
+.mixdog-app-frame .app-titlebar { height: env(titlebar-area-height, 35px); }
 .mixdog-workspace {
   --mx-text: var(--fg);
   --mx-text-muted: var(--muted);
@@ -11,7 +12,7 @@
   --mx-hover: var(--surface-active);
   --mx-radius-md: 6px;
   position: relative;
-  padding: 0 var(--mx-sheet-gap) var(--mx-sheet-gap) 0;
+  padding: 1px var(--mx-sheet-gap) var(--mx-sheet-gap) 0;
 }
 .mixdog-activity-rail {
   width: 48px;
@@ -89,6 +90,13 @@
   overflow: hidden;
 }
 .mixdog-session-panel[data-active="false"] { display: none; }
+.mixdog-session-footer [data-desk-plugin="theme-appearance"][data-desk-contrib="settings-footer-btn"] { display: none; }
+.mixdog-build-version {
+  padding: 4px 10px;
+  color: var(--fg-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .mixdog-workspace-pane {
   margin-left: var(--mx-sheet-gap);
   border: 1px solid var(--border);

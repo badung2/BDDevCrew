@@ -73,7 +73,7 @@ function createWindow(previous?: BrowserWindow) {
     backgroundColor: isDark ? '#111317' : '#ffffff',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : process.platform === 'win32' ? 'hidden' : 'default',
     ...(process.platform === 'win32' ? {
-      titleBarOverlay: { height: 44, color: '#00000000', symbolColor: isDark ? '#EEF1F6' : '#0A0A0C' },
+      titleBarOverlay: { height: 35, color: '#00000000', symbolColor: isDark ? '#EEF1F6' : '#0A0A0C' },
     } : {}),
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 15 } : undefined,
     webPreferences: {

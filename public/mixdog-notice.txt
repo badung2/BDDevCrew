@@ -1,0 +1,5 @@
+Mixdog
+Copyright (c) 2026 tribgames
+https://github.com/tribgames/mixdog
+Licensed under the Apache License, Version 2.0. See mixdog-license.txt.
+BDDevCrew adapts the activity rail, pin, pane controls and styles from source, and ships static Schedules and Workflows markup from Mixdog v1.5.1. Mixdog service code is not included.

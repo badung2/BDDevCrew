@@ -622,24 +622,10 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
         {/* 우측: 플러그인 탭바 액션 슬롯 + 분할 버튼 + '⋯' 창 작업 메뉴 */}
         <div className="flex items-center gap-0.5 shrink-0 pl-1">
           <SlotOutlet slotId="pane.header.action" groupId={group.id} tab={activeTab} compactError />
-          <button
-            type="button"
-            onClick={() => splitGroup(group.id, 'h')}
-            className="p-1.5 rounded-md hover:bg-[var(--surface-active)] cursor-pointer transition-colors"
-            style={{ color: 'var(--muted)' }}
-            title="오른쪽으로 분할 (⌘D)"
-          >
-            <Columns2 size={13.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => splitGroup(group.id, 'v')}
-            className="p-1.5 rounded-md hover:bg-[var(--surface-active)] cursor-pointer transition-colors"
-            style={{ color: 'var(--muted)' }}
-            title="아래로 분할 (⌘⇧D)"
-          >
-            <Rows2 size={13.5} />
-          </button>
+          <div className="pane-dock-toggles" role="group" aria-label="창 분할">
+            <button type="button" className="pane-dock-toggle" onClick={() => splitGroup(group.id, 'h')} title="오른쪽으로 분할" aria-label="오른쪽으로 분할"><Columns2 size={15} aria-hidden="true" /></button>
+            <button type="button" className="pane-dock-toggle" onClick={() => splitGroup(group.id, 'v')} title="아래로 분할" aria-label="아래로 분할"><Rows2 size={15} aria-hidden="true" /></button>
+          </div>
           <button
             type="button"
             onClick={(e) => {

@@ -1,0 +1,157 @@
+/* Adapted from Mixdog desktop layers 06, 10, 20, 22, 25 and mixy-first.css. Apache-2.0. */
+.mixdog-workspace {
+  --mx-text: var(--fg);
+  --mx-text-muted: var(--muted);
+  --mx-bg-base: var(--bg);
+  --mx-hover: var(--surface-active);
+  --mx-radius-md: 6px;
+  position: relative;
+  padding: 3px 5px 5px 0;
+}
+.mixdog-activity-rail {
+  width: 48px;
+  flex: 0 0 48px;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  scrollbar-width: none;
+  color: var(--muted);
+}
+.mixdog-activity-rail > .workbench-side-icon-bar { display: flex; flex-direction: column; }
+.mixdog-activity-rail > button, .mixdog-activity-rail .workbench-side-icon-bar > button {
+  position: relative;
+  isolation: isolate;
+  width: 47px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.mixdog-activity-rail .mixdog-rail-footer { margin-top: auto; }
+.mixdog-activity-rail button > svg { width: 22px; height: 22px; }
+.mixdog-activity-rail button[data-side-view="sessions"] > svg { width: 20px; height: 20px; }
+.mixdog-activity-rail button::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 4px 6px;
+  border-radius: var(--mx-radius-md);
+}
+.mixdog-activity-rail button:is(:hover, :focus-visible, .active) { color: var(--mx-text); }
+.mixdog-activity-rail button:is(:hover, :focus-visible)::before { background: color-mix(in srgb, var(--mx-text) 6%, transparent); }
+.mixdog-activity-rail button.active::before { background: color-mix(in srgb, var(--mx-text) 11%, transparent); }
+.dock-scm-context-menu {
+  position: absolute;
+  z-index: 50;
+  inset: auto auto auto 51px;
+  top: min(var(--mixdog-menu-top, 44px), max(3px, calc(100% - 158px)));
+  min-width: 200px;
+  max-height: calc(100% - min(var(--mixdog-menu-top, 44px), max(3px, calc(100% - 158px))));
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: var(--shadow-popover);
+}
+.dock-scm-context-heading { padding: 4px 10px 2px; color: var(--mx-text-muted); font-size: 11px; }
+.dock-scm-context-menu-row { display: flex; align-items: stretch; }
+.dock-scm-context-menu button {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: var(--mx-radius-md);
+  font-size: 13px;
+  cursor: pointer;
+}
+.dock-scm-context-menu button:is(:hover, :focus-visible, .active) { background: var(--mx-hover); }
+.dock-scm-context-menu-row > [data-action-id] { flex: 1; min-width: 0; }
+.dock-scm-context-menu button.dock-scm-context-pin { flex: 0 0 28px; justify-content: center; padding: 0; color: var(--mx-text-muted); }
+.dock-scm-context-menu button.dock-scm-context-pin[aria-pressed="true"] { color: var(--mx-text); }
+.mixdog-session-panel {
+  width: 252px;
+  flex: 0 0 252px;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-radius: 10px 0 0 10px;
+  overflow: hidden;
+}
+.mixdog-session-panel[data-active="false"] { display: none; }
+.mixdog-workspace-pane { border: 1px solid var(--border); border-radius: 10px; }
+.mixdog-session-panel[data-active="true"] ~ .mixdog-workspace-pane { border-radius: 0 10px 10px 0; }
+.mixdog-static-panel { display: flex; flex-direction: column; font-size: 13px; }
+.mixdog-static-panel .session-panel-header { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding: 0 14px; font-weight: 600; }
+.mixdog-static-panel .session-panel-header-actions, .mixdog-static-panel .workflows-section-head { display: flex; justify-content: space-between; align-items: center; }
+.mixdog-static-panel .session-panel-action { display: grid; place-items: center; width: 28px; height: 28px; color: var(--mx-text-muted); }
+.mixdog-static-panel .schedules-page { display: flex; flex: 1 1 auto; flex-direction: column; gap: 6px; min-height: 0; overflow: auto; margin: 0; padding: 4px 12px 16px; }
+.mixdog-static-panel .schedules-search { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; color: var(--mx-text-muted); }
+.mixdog-static-panel .schedules-search input { flex: 1; min-width: 0; background: transparent; }
+.mixdog-static-panel .mx-empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--mx-text-muted); }
+.mixdog-static-panel .mixy-empty-create {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-text);
+  color: var(--mx-bg-base);
+  font: inherit;
+  font-weight: 600;
+}
+.mixdog-static-panel .workflows-models { display: grid; gap: 2px; }
+.mixdog-static-panel .workflows-models > p { display: none; }
+.mixdog-static-panel .workflows-models h2 { height: 28px; margin: 4px 0 0; padding: 0 2px; display: flex; align-items: center; font-weight: 600; }
+.mixdog-static-panel .schedules-list { display: grid; gap: 4px; }
+.mixdog-static-panel .schedules-row { display: flex; align-items: center; gap: 8px; min-height: 34px; width: 100%; border-radius: var(--mx-radius-md); padding: 6px 4px; text-align: left; }
+.mixdog-static-panel .schedules-row svg { flex: 0 0 auto; }
+.mixdog-static-panel .schedules-row-copy { display: flex; flex-direction: column; gap: 2px; }
+.mixdog-static-panel .agent-route-summary { font-size: 11px; color: var(--mx-text-muted); }
+.mixdog-static-panel .utilities-row-chevron, .mixdog-static-panel .sidebar-resource-tag, .mixdog-static-panel .workflows-packs .schedules-row-copy > :not(b) { display: none; }
+.pane-dock-toggles {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 6px;
+}
+
+.pane-dock-toggle {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-muted);
+  background: transparent;
+}
+.pane-dock-toggle {
+  cursor: pointer;
+}
+.pane-dock-toggle svg.lucide {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.5px;
+}
+.pane-dock-toggle:hover,
+.pane-dock-toggle:focus-visible {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.pane-dock-toggle:focus-visible {
+  outline: 1px solid var(--border-strong);
+}
+@media (max-width: 600px) {
+  .mixdog-session-panel[data-active="true"] { position: absolute; z-index: 40; inset: 3px auto 5px 48px; width: min(252px, calc(100vw - 54px)); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-popover); }
+  .mixdog-session-panel[data-open="false"] { display: none; }
+  .mixdog-session-panel[data-active="true"] ~ .mixdog-workspace-pane { border-radius: 10px; }
+  .pane-dock-toggles { gap: 1px; padding-inline: 0; }
+}

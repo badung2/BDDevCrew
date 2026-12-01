@@ -1,0 +1,418 @@
+<header class="session-panel-header">
+<span class="session-panel-title">워크플로우</span>
+<div class="session-panel-header-actions">
+</div>
+</header>
+<div class="schedules-page">
+<section class="workflows-models workflows-packs" aria-label="작업 규칙">
+<div class="workflows-section-head">
+<h2>작업 규칙</h2>
+<button type="button" class="session-panel-action schedules-new" aria-label="새 워크플로우" aria-disabled="true" disabled>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" aria-hidden="true">
+<path d="M5 12h14">
+</path>
+<path d="M12 5v14">
+</path>
+</svg>
+</button>
+</div>
+<div class="schedules-list">
+<button type="button" class="schedules-row utilities-row sidebar-resource-row" aria-label="워크플로우 Default 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers" aria-hidden="true">
+<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z">
+</path>
+<path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12">
+</path>
+<path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<b>Default</b>
+<small>요청에 맞춰 작업을 진행합니다.</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+</div>
+</section>
+<section class="workflows-models" aria-label="리드 에이전트">
+<h2>리드 에이전트</h2>
+<div class="schedules-list">
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row workflows-default-agent-summary-row" data-agent-id="lead" aria-label="Lead 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<b>Lead</b>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+</div>
+</section>
+<section class="workflows-models" aria-label="기본 에이전트">
+<h2>기본 에이전트</h2>
+<div class="schedules-list">
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row workflows-default-agent-summary-row" title="web_search 도구를 실행할 때 사용합니다." aria-label="웹 검색 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-globe" aria-hidden="true">
+<circle cx="12" cy="12" r="10">
+</circle>
+<path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20">
+</path>
+<path d="M2 12h20">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<b>Web Search</b>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본 모델 따름</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row workflows-default-agent-summary-row" data-agent-id="explore" data-enabled="false" aria-label="Explore 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Explore">Explore</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row workflows-default-agent-summary-row" data-agent-id="maintainer" data-enabled="false" aria-label="Maintainer 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Maintainer">Maintainer</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+</div>
+</section>
+<section class="workflows-models" aria-label="에이전트">
+<div class="workflows-section-head">
+<h2>에이전트</h2>
+<button type="button" class="session-panel-action schedules-new" aria-label="새 에이전트" aria-disabled="true" disabled>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" aria-hidden="true">
+<path d="M5 12h14">
+</path>
+<path d="M12 5v14">
+</path>
+</svg>
+</button>
+</div>
+<div class="schedules-list">
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Worker 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Worker">Worker</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Heavy Worker 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Heavy Worker">Heavy Worker</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Reviewer 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Reviewer">Reviewer</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Advisor 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Advisor">Advisor</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Security 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Security">Security</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Front Worker 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Front Worker">Front Worker</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+<button type="button" class="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row" data-enabled="false" aria-label="Writer 편집" aria-disabled="true" disabled>
+<span class="sidebar-resource-icon" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true">
+<path d="M12 8V4H8">
+</path>
+<rect width="16" height="12" x="4" y="8" rx="2">
+</rect>
+<path d="M2 14h2">
+</path>
+<path d="M20 14h2">
+</path>
+<path d="M15 13v2">
+</path>
+<path d="M9 13v2">
+</path>
+</svg>
+</span>
+<span class="schedules-row-copy utilities-row-copy">
+<span class="sidebar-resource-title">
+<b title="Writer">Writer</b>
+<span class="sidebar-resource-tag">비활성화</span>
+</span>
+<small class="agent-route-summary route-trigger-copy">
+<span class="model-route-label">
+<span class="model-route-label-model">기본</span>
+</span>
+</small>
+</span>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right utilities-row-chevron" aria-hidden="true">
+<path d="m9 18 6-6-6-6">
+</path>
+</svg>
+</button>
+</div>
+</section>
+</div>

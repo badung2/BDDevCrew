@@ -1,5 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { PanelLeft, RotateCcw, ShieldAlert } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Bot, Clock, Gauge, Layers3, MessageSquare, MoreHorizontal, Settings, ShieldAlert } from 'lucide-react';
+import { RailPinIcon } from './mixdog/RailPinIcon';
+import schedulesHtml from './mixdog/schedules.html?raw';
+import workflowsHtml from './mixdog/workflows.html?raw';
+import './mixdog/shell.css';
 import { GlobalContextMenu } from './components/ContextMenu';
 import { SplitTree } from './components/SplitTree';
 import {
@@ -44,27 +48,70 @@ function ensureClientKernelBooted(): Promise<{ dispose: () => Promise<void> }> {
   return kernelBootPromise;
 }
 
+const menuItems = [
+  { id: 'sessions', label: '세션', icon: MessageSquare },
+  { id: 'bots', label: '봇', icon: Bot },
+  { id: 'schedules', label: '스케줄', icon: Clock },
+  { id: 'workflows', label: '워크플로우', icon: Layers3 },
+] as const;
+type MenuId = (typeof menuItems)[number]['id'];
+const pinsKey = 'bddevcrew:mixdog:pins:v1';
+
+function loadPinnedMenus(): MenuId[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(pinsKey) ?? '["sessions"]');
+    if (Array.isArray(saved)) return [...new Set(saved.filter((value): value is MenuId => menuItems.some(({ id }) => id === value)))];
+  } catch { /* 저장소를 읽을 수 없으면 기본 메뉴를 사용합니다. */ }
+  return ['sessions'];
+}
+
 export const App: React.FC = () => {
   const bootPhase = useLayoutStore((s) => s.bootPhase);
   const layout = useLayoutStore((s) => s.layout);
   const groups = useLayoutStore((s) => s.groups);
-  const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
-  const toggleSidebar = useLayoutStore((s) => s.toggleSidebar);
-  const resetLayout = useLayoutStore((s) => s.resetLayout);
   const sidebarEntries = useSlotRegistry((s) => s.bySlot['sidebar.section']);
   const [safeModeDismissed, setSafeModeDismissed] = useState(false);
+  const [activeMenu, setActiveMenu] = useState<MenuId>('sessions');
+  const [pinnedMenus, setPinnedMenus] = useState<MenuId[]>(loadPinnedMenus);
+  const [menuPickerOpen, setMenuPickerOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const menuPicker = useRef<HTMLDivElement>(null);
+  const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
+  const staticPanel = activeMenu === 'schedules' ? schedulesHtml : activeMenu === 'workflows' ? workflowsHtml : null;
+  const selectMenu = (id: MenuId) => {
+    const mobile = window.matchMedia('(max-width: 600px)').matches;
+    setMobileSessionsOpen(mobile && (activeMenu !== id || !mobileSessionsOpen));
+    setActiveMenu(id);
+    setMenuPickerOpen(false);
+  };
+  const togglePin = (id: MenuId) => {
+    const next = pinnedMenus.includes(id) ? pinnedMenus.filter((pin) => pin !== id) : [...pinnedMenus, id];
+    setPinnedMenus(next);
+    try { localStorage.setItem(pinsKey, JSON.stringify(next)); } catch { /* 이번 창에서는 고정을 유지합니다. */ }
+  };
+
+  useEffect(() => {
+    if (!menuPickerOpen) return;
+    menuPicker.current?.querySelector('button')?.focus();
+    const closeOnClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuPicker.current?.contains(event.target) && !moreButton.current?.contains(event.target)) setMenuPickerOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setMenuPickerOpen(false);
+      moreButton.current?.focus();
+    };
+    document.addEventListener('pointerdown', closeOnClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [menuPickerOpen]);
 
   useEffect(() => {
     void ensureClientKernelBooted();
-
-    const offSidebarCmd = useCommandRegistry.getState().register({
-      id: 'kernel:toggle-sidebar',
-      title: '사이드바 토글',
-      pluginId: 'kernel',
-      shortcut: 'Mod+B',
-      run: () => useLayoutStore.getState().toggleSidebar(),
-    });
 
     const offCloseTabCmd = useCommandRegistry.getState().register({
       id: 'kernel:close-active-tab',
@@ -94,7 +141,6 @@ export const App: React.FC = () => {
     window.addEventListener('drop', onWindowDrop);
 
     return () => {
-      void offSidebarCmd();
       void offCloseTabCmd();
       window.removeEventListener('dragover', onWindowDragOver);
       window.removeEventListener('drop', onWindowDrop);
@@ -108,14 +154,13 @@ export const App: React.FC = () => {
   const focusedGrp = groups[focusedGroupId];
   const focusedTab = focusedGrp?.tabs.find((t) => t.id === focusedGrp.activeTabId) || focusedGrp?.tabs[0];
   const titleLabel = workspaceTabTitle(focusedTab);
-  const splitCount = Object.keys(groups).length;
   const hasSidebarSections = (sidebarEntries?.length || 0) > 0;
-  const showSidebar = sidebarOpen && hasSidebarSections;
+  const showSidebar = hasSidebarSections;
 
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden"
-      style={{ background: 'var(--bg)', color: 'var(--fg)' }}
+      className="h-screen w-screen flex flex-col overflow-hidden border"
+      style={{ background: 'var(--bg)', color: 'var(--fg)', borderColor: 'var(--border)', boxSizing: 'border-box' }}
     >
       {/* Safe Mode 복구 배너 (외부 로컬 플러그인 로드 중단 시 커널이 자동 제공) */}
       {isSafeMode && !safeModeDismissed && (
@@ -158,14 +203,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Zero-Feature 44px 단일 미니멀 타이틀바 (모든 기능 버튼은 `titlebar.actions` 슬롯에서 주입) */}
+      {/* 앱 외곽 프레임 */}
       <header
         className="app-titlebar h-11 shrink-0 flex items-center select-none app-drag border-b"
         style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
       >
         <div
           className={`h-full flex items-center justify-between px-3 shrink-0 transition-all ${
-            showSidebar ? 'w-[244px] border-r' : 'w-auto'
+            showSidebar ? 'w-[244px] border-r' : 'w-[240px]'
           }`}
           style={{
             background: showSidebar ? 'var(--sidebar)' : 'var(--bg)',
@@ -173,20 +218,7 @@ export const App: React.FC = () => {
             paddingLeft: isMac ? '78px' : '12px',
           }}
         >
-          <div className="flex items-center gap-1 app-no-drag">
-            {hasSidebarSections && (
-              <button
-                type="button"
-                onClick={toggleSidebar}
-                className="p-1.5 rounded-lg hover:bg-[var(--surface-active)] cursor-pointer transition-colors"
-                style={{ color: 'var(--muted)' }}
-                title="사이드바 토글 (⌘B)"
-              >
-                <PanelLeft size={15} />
-              </button>
-            )}
-            <SlotOutlet slotId="titlebar.actions" zone="left" compactError />
-          </div>
+          <div className="flex items-center gap-1 app-no-drag"><SlotOutlet slotId="titlebar.actions" zone="left" compactError /></div>
         </div>
 
         <div className="flex-1 min-w-0 px-4 flex items-center justify-between gap-3">
@@ -200,30 +232,47 @@ export const App: React.FC = () => {
             </span>
             <SlotOutlet slotId="titlebar.actions" zone="center" compactError />
           </div>
-
-          <div className="flex items-center gap-0.5 app-no-drag shrink-0">
-            <SlotOutlet slotId="titlebar.actions" zone="right" compactError />
-            {splitCount > 1 && (
-              <button
-                type="button"
-                onClick={() => void resetLayout()}
-                className="p-1.5 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors"
-                style={{ color: 'var(--muted)' }}
-                title="단일 화면으로 복귀"
-              >
-                <RotateCcw size={14} />
-              </button>
-            )}
-          </div>
         </div>
       </header>
 
-      {/* 바디: 빈 사이드바 슬롯 컨테이너 + Data-Agnostic 분할 트리 */}
-      <div className="flex-1 min-h-0 flex">
+      {/* 바디: 메뉴 레일, 프로젝트 목록, 분할 트리 */}
+      <div className="mixdog-workspace flex-1 min-h-0 flex">
+        <nav className="mixdog-activity-rail" aria-label="주 메뉴">
+          <div className="workbench-side-icon-bar is-vertical activity-rail-navigation">
+            {menuItems.filter(({ id }) => pinnedMenus.includes(id)).map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" data-side-view={id} className={activeMenu === id ? 'active selected' : ''}
+                aria-label={label} aria-current={activeMenu === id ? 'page' : undefined} title={label}
+                onClick={() => selectMenu(id)}><Icon size={24} aria-hidden="true" /></button>
+            ))}
+            <button type="button" ref={moreButton} className={menuPickerOpen || !pinnedMenus.includes(activeMenu) ? 'active selected' : ''}
+              aria-label="더 보기" title="더 보기" aria-expanded={menuPickerOpen} aria-controls={menuPickerOpen ? 'mixdog-rail-menu' : undefined}
+              onClick={() => setMenuPickerOpen((open) => !open)}><MoreHorizontal size={24} aria-hidden="true" /></button>
+          </div>
+          <button type="button" title="토큰 밴드" aria-label="토큰 밴드" className="mixdog-rail-footer"
+            onClick={() => void useCommandRegistry.getState().execute('hud-token-bar:open-global')}><Gauge size={22} aria-hidden="true" /></button>
+          <button type="button" title="설정" aria-label="설정"
+            onClick={() => void useCommandRegistry.getState().execute('settings:open')}><Settings size={22} aria-hidden="true" /></button>
+        </nav>
+        {menuPickerOpen && <div ref={menuPicker} id="mixdog-rail-menu" style={{ top: `min(${moreButton.current?.offsetTop ?? 44}px, max(3px, calc(100% - 158px)))` }} className="dock-scm-context-menu" role="group" aria-label="사이드바">
+          <div className="dock-scm-context-heading">사이드바</div>
+          {menuItems.map(({ id, label, icon: Icon }) => {
+            const pinned = pinnedMenus.includes(id);
+            return <div className="dock-scm-context-menu-row" key={id}>
+              <button type="button" data-action-id={id} className={activeMenu === id ? 'active' : undefined}
+                aria-current={activeMenu === id ? 'page' : undefined} onClick={() => { selectMenu(id); moreButton.current?.focus(); }}>
+                <Icon size={16} aria-hidden="true" />{label}
+              </button>
+              <button type="button" className="dock-scm-context-pin" aria-pressed={pinned}
+                aria-label={`${label} ${pinned ? '고정 해제' : '고정'}`} title={pinned ? '고정 해제' : '고정'}
+                onClick={() => togglePin(id)}><RailPinIcon pinned={pinned} size={14} /></button>
+            </div>;
+          })}
+        </div>}
         {showSidebar && (
           <aside
-            className="w-[244px] shrink-0 border-r flex flex-col select-none min-h-0"
-            style={{ background: 'var(--sidebar)', borderColor: 'var(--border)' }}
+            className="mixdog-session-panel flex flex-col select-none min-h-0"
+            data-active={activeMenu === 'sessions'}
+            data-open={mobileSessionsOpen}
             data-desk-slot="sidebar.section"
           >
             <div className="px-2.5 pt-2.5 pb-1.5 space-y-0.5 shrink-0">
@@ -238,14 +287,14 @@ export const App: React.FC = () => {
           </aside>
         )}
 
-        <main className="flex-1 min-w-0 min-h-0 flex">
-          {bootPhase === 'hydrated' ? (
-            <SplitTree node={layout} />
-          ) : (
-            <div className="flex-1 flex items-center justify-center text-[12px]" style={{ color: 'var(--muted)' }}>
-              워크스페이스 커널 준비 중...
-            </div>
-          )}
+        {staticPanel && <aside className="mixdog-session-panel mixdog-static-panel" data-active="true" data-open={mobileSessionsOpen}
+          aria-label={activeMenu === 'schedules' ? '스케줄 미리보기' : '워크플로우 미리보기'}
+          dangerouslySetInnerHTML={{ __html: staticPanel }} />}
+        <main className="mixdog-workspace-pane flex-1 min-w-0 min-h-0 relative">
+          <div className="absolute inset-0 flex" style={{ display: activeMenu === 'bots' ? 'none' : 'flex' }}>
+            {bootPhase === 'hydrated' ? <SplitTree node={layout} /> : <div className="flex-1 flex items-center justify-center text-[12px]" style={{ color: 'var(--muted)' }}>워크스페이스 커널 준비 중...</div>}
+          </div>
+          {activeMenu === 'bots' && <div className="absolute inset-0 grid place-content-center text-sm" style={{ color: 'var(--muted)' }}>봇 메뉴는 준비 중입니다.</div>}
         </main>
       </div>
 

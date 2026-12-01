@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Clock, Gauge, Layers3, MessageSquare, MoreHorizontal, Settings, ShieldAlert } from 'lucide-react';
 import { RailPinIcon } from './mixdog/RailPinIcon';
+import botsHtml from './mixdog/bots.html?raw';
 import schedulesHtml from './mixdog/schedules.html?raw';
 import workflowsHtml from './mixdog/workflows.html?raw';
 import './mixdog/shell.css';
@@ -20,7 +21,6 @@ import { AGENT_CLIENT_PLUGINS } from './plugins/agent-group';
 import { SHELL_CLIENT_PLUGINS } from './plugins/shell-group';
 import { VISUAL_CLIENT_PLUGINS } from './plugins/visual-group';
 import { useContextMenuStore } from './store/contextMenuStore';
-import { workspaceTabTitle } from './workspaceTitle';
 import { version as packageVersion } from '../package.json';
 
 declare const __BUILD_MINUTE_KST__: string;
@@ -71,8 +71,6 @@ function loadPinnedMenus(): MenuId[] {
 export const App: React.FC = () => {
   const bootPhase = useLayoutStore((s) => s.bootPhase);
   const layout = useLayoutStore((s) => s.layout);
-  const groups = useLayoutStore((s) => s.groups);
-  const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
   const sidebarEntries = useSlotRegistry((s) => s.bySlot['sidebar.section']);
   const [safeModeDismissed, setSafeModeDismissed] = useState(false);
   const [activeMenu, setActiveMenu] = useState<MenuId>('sessions');
@@ -81,7 +79,7 @@ export const App: React.FC = () => {
   const moreButton = useRef<HTMLButtonElement>(null);
   const menuPicker = useRef<HTMLDivElement>(null);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
-  const staticPanel = activeMenu === 'schedules' ? schedulesHtml : activeMenu === 'workflows' ? workflowsHtml : null;
+  const staticPanel = activeMenu === 'bots' ? botsHtml : activeMenu === 'schedules' ? schedulesHtml : activeMenu === 'workflows' ? workflowsHtml : null;
   const selectMenu = (id: MenuId) => {
     const mobile = window.matchMedia('(max-width: 600px)').matches;
     setMobileSessionsOpen(mobile && (activeMenu !== id || !mobileSessionsOpen));
@@ -154,15 +152,13 @@ export const App: React.FC = () => {
   const isMac = bridge ? bridge.env.platform === 'darwin' : navigator.platform.toLowerCase().includes('mac');
   const isSafeMode = Boolean(bridge?.env.safeMode);
 
-  const focusedGrp = groups[focusedGroupId];
-  const focusedTab = focusedGrp?.tabs.find((t) => t.id === focusedGrp.activeTabId) || focusedGrp?.tabs[0];
-  const titleLabel = workspaceTabTitle(focusedTab);
   const hasSidebarSections = (sidebarEntries?.length || 0) > 0;
   const showSidebar = hasSidebarSections;
 
   return (
     <div
       className="mixdog-app-frame h-screen w-screen flex flex-col overflow-hidden"
+      data-platform={bridge?.env.platform}
       style={{ color: 'var(--fg)' }}
     >
       {/* Safe Mode 복구 배너 (외부 로컬 플러그인 로드 중단 시 커널이 자동 제공) */}
@@ -219,9 +215,6 @@ export const App: React.FC = () => {
 
         <div className="flex-1 min-w-0 px-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 text-[13px] min-w-0">
-            <span className="font-medium truncate" style={{ color: 'var(--fg)' }}>
-              {titleLabel}
-            </span>
             <SlotOutlet slotId="titlebar.actions" zone="center" compactError />
           </div>
         </div>
@@ -281,13 +274,12 @@ export const App: React.FC = () => {
         )}
 
         {staticPanel && <aside className="mixdog-session-panel mixdog-static-panel" data-active="true" data-open={mobileSessionsOpen}
-          aria-label={activeMenu === 'schedules' ? '스케줄 미리보기' : '워크플로우 미리보기'}
+          aria-label={`${menuItems.find(({ id }) => id === activeMenu)?.label} 미리보기`}
           dangerouslySetInnerHTML={{ __html: staticPanel }} />}
         <main className="mixdog-workspace-pane flex-1 min-w-0 min-h-0 relative">
-          <div className="absolute inset-0 flex" style={{ display: activeMenu === 'bots' ? 'none' : 'flex' }}>
+          <div className="absolute inset-0 flex">
             {bootPhase === 'hydrated' ? <SplitTree node={layout} /> : <div className="flex-1 flex items-center justify-center text-[12px]" style={{ color: 'var(--muted)' }}>워크스페이스 커널 준비 중...</div>}
           </div>
-          {activeMenu === 'bots' && <div className="absolute inset-0 grid place-content-center text-sm" style={{ color: 'var(--muted)' }}>봇 메뉴는 준비 중입니다.</div>}
         </main>
       </div>
 

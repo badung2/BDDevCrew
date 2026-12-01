@@ -4,6 +4,10 @@
   --mx-sheet-radius: 10px;
   background: var(--sidebar);
 }
+.mixdog-app-frame[data-platform="win32"] {
+  /* Match Mixdog's 2px sheet gap plus its 1px native Windows edge. */
+  --crew-window-edge: 1px;
+}
 .mixdog-app-frame .app-titlebar { height: env(titlebar-area-height, 35px); }
 .mixdog-workspace {
   --mx-text: var(--fg);
@@ -12,7 +16,8 @@
   --mx-hover: var(--surface-active);
   --mx-radius-md: 6px;
   position: relative;
-  padding: 1px var(--mx-sheet-gap) var(--mx-sheet-gap) 0;
+  --crew-outer-gap: calc(var(--mx-sheet-gap) + var(--crew-window-edge, 0px));
+  padding: 1px var(--crew-outer-gap) var(--crew-outer-gap) 0;
 }
 .mixdog-activity-rail {
   width: 48px;

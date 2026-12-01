@@ -820,6 +820,19 @@ export class ClaudePluginBridge {
         ...opts.addDirs.filter((d) => d && fs.existsSync(d)),
       ];
 
+      let disallowedTools: string[] = [];
+      try {
+        const settingsFile = path.join(cfg.configDir?.trim() || path.join(os.homedir(), '.claude'), 'settings.json');
+        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) as { permissions?: { deny?: unknown } };
+        if (Array.isArray(parsed?.permissions?.deny)) {
+          disallowedTools = parsed.permissions.deny
+            .filter((entry): entry is string => typeof entry === 'string' && /^[A-Za-z][A-Za-z0-9_:-]*$/.test(entry.trim()))
+            .map((entry) => entry.trim());
+        }
+      } catch {
+        // Optional user settings file; ignore if absent or unreadable.
+      }
+
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const queryOptions: Record<string, any> = {
         cwd: opts.cwd,
@@ -830,6 +843,7 @@ export class ClaudePluginBridge {
         thinking: { type: 'adaptive', display: 'summarized' },
         systemPrompt: { type: 'preset', preset: 'claude_code' },
         tools: { type: 'preset', preset: 'claude_code' },
+        ...(disallowedTools.length > 0 ? { disallowedTools } : {}),
         permissionMode: opts.permMode,
         ...(opts.permMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         ...(isResume ? { resume: sessionId } : { sessionId }),

@@ -160,7 +160,7 @@ function A2uiLoadingCard() {
   );
 }
 
-export function AssistantAnswer({ text, canRenderA2ui, streaming = false, hideSurfaces = false, cwd, remote, browser = false, onClick, onA2uiAction }: {
+export function AssistantAnswer({ text, canRenderA2ui, streaming = false, hideSurfaces = false, cwd, remote, browser = false, onClick, onA2uiAction, onPin }: {
   text: string;
   canRenderA2ui: boolean;
   streaming?: boolean;
@@ -168,19 +168,36 @@ export function AssistantAnswer({ text, canRenderA2ui, streaming = false, hideSu
   cwd?: string;
   remote: boolean;
   browser?: boolean;
+  onPin?: () => void;
   onA2uiAction?: (action: A2uiAction) => void;
   onClick: React.MouseEventHandler<HTMLDivElement>;
 }) {
   const segments = useMemo(() => /a2ui/i.test(text)
     ? parseA2uiFences(text, { streaming }) : [{ type: 'text' as const, text }], [text, streaming]);
+  const orderedSegments = useMemo(() => {
+    if (!segments.some((s) => s.type === 'surface' || s.type === 'pending')) return segments;
+    const texts: A2uiSegment[] = [];
+    const cards: A2uiSegment[] = [];
+    for (const seg of segments) {
+      if (seg.type === 'text') texts.push(seg);
+      else cards.push(seg);
+    }
+    return [...texts, ...cards];
+  }, [segments]);
+  const lastTextIndex = useMemo(() => {
+    for (let i = orderedSegments.length - 1; i >= 0; i--) {
+      if (orderedSegments[i].type === 'text') return i;
+    }
+    return -1;
+  }, [orderedSegments]);
   const markdown = (value: string, isStreamingBlock: boolean) => (
     <StreamingMarkdown value={value} streaming={isStreamingBlock} cwd={cwd} remote={remote} browser={browser} onClick={onClick} />
   );
   const verbatim = (value: string) => <pre className="md-prose max-w-full overflow-auto whitespace-pre-wrap break-words"><code
     className="language-a2ui">{value}</code></pre>;
-  return <>{segments.map((segment, index) => {
+  return <>{orderedSegments.map((segment, index) => {
     if (segment.type === 'text') return <React.Fragment key={index}>{
-      'verbatim' in segment && segment.verbatim ? verbatim(segment.text) : markdown(segment.text, streaming && index === segments.length - 1)
+      'verbatim' in segment && segment.verbatim ? verbatim(segment.text) : markdown(segment.text, streaming && index === lastTextIndex)
     }</React.Fragment>;
     if (segment.type === 'pending') return <A2uiLoadingCard key={'pending:' + index} />;
     if (canRenderA2ui && hideSurfaces) return null;
@@ -188,7 +205,7 @@ export function AssistantAnswer({ text, canRenderA2ui, streaming = false, hideSu
     if (!canRenderA2ui) return streaming ? <A2uiLoadingCard key={segment.surfaceId + ':' + index} /> : <React.Fragment key={index}>{fallback}</React.Fragment>;
     return <SurfaceBoundary key={segment.surfaceId + ':' + index} fallback={fallback}>
       <Suspense fallback={<A2uiLoadingCard />}>
-        <InteractiveSurface surface={segment} onAction={onA2uiAction} />
+        <InteractiveSurface surface={segment} onAction={onA2uiAction} onPin={onPin} />
       </Suspense>
     </SurfaceBoundary>;
   })}</>;

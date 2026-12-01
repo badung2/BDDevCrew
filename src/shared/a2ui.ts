@@ -10,9 +10,10 @@ export const A2UI_CATALOG_ID = 'https://a2ui.org/specification/v0_9_1/catalogs/b
 const SUPPORTED_VERSIONS = new Set(['v0.9', A2UI_VERSION]);
 const SUPPORTED_CATALOG_IDS = new Set([A2UI_CATALOG_ID, 'https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json']);
 
-const MAX_FENCE_CHARS = 16_384;
+const MAX_FENCE_CHARS = 65_536;
 const MAX_SURFACES = 3;
-const MAX_COMPONENTS = 48;
+const MAX_COMPONENTS = 160;
+const MAX_DATA_ENTRIES = 160;
 const MAX_DEPTH = 8;
 const MAX_CHILDREN = 12;
 const MAX_LABEL = 2_048;
@@ -125,6 +126,22 @@ const LEGACY_USER_PROMPT_PREFIX_V2 = A2UI_USER_PROMPT + '\n' + A2UI_HOST_COMPAT_
   '[/BDDevCrew A2UI host compatibility]',
   'Always write progress checklist titles (such as update_steps), tool summaries, and UI labels in Korean unless the user asks for another language.\n[/BDDevCrew A2UI host compatibility]'
 );
+const A2UI_DESIGN_ENFORCEMENT_V3 = [
+  'Always write progress checklist titles (such as update_steps), tool summaries, and UI labels in Korean unless the user asks for another language.',
+  '[A2UI 디자인 품질 필수 규칙]',
+  '- 평문 박스 금지(Anti-pattern): Column + Divider + Text만 세로로 나열하는 텍스트 박스는 절대 만들지 마라. 그럴 바에는 A2UI를 생략하고 일반 마크다운으로 답하라.',
+  '- 구조 조합 필수: A2UI를 출력할 때는 반드시 목적에 맞는 레이아웃/인터랙션 컴포넌트 2종 이상을 조합하라:',
+  '  1) 현황·수치·요약: 핵심 지표 2~3개를 Row 안의 개별 Card(또는 Column: caption 라벨 + h3 값)로 가로 배치',
+  '  2) 비교·목록·단계: 항목별 개별 Card로 분리하거나 카테고리별 Tabs 사용 (긴 항목을 "·"로 이어 Text 1줄에 뭉치지 말 것)',
+  '  3) 후속 작업·선택지: 하단 Row(justify:"end") + 1~3개 Button (주 액션 1개는 variant:"primary") 배치',
+  '- Bad(금지): root(Column) -> [h2, caption, Divider, Text("플러그인: 7개"), Text("MCP: 1/3 연결"), Text("다음: 확인")]',
+  '- Good(권장): root(Card) -> main(Column) -> [header, Divider, Row([Card(플러그인/7개), Card(MCP/1/3), Card(스킬/12개)]), Divider, Row(justify:"end", [Button(primary, "재연결")])]',
+  '[/BDDevCrew A2UI host compatibility]',
+].join('\n');
+const LEGACY_USER_PROMPT_PREFIX_V3 = A2UI_USER_PROMPT + '\n' + A2UI_HOST_COMPAT_BODY_V1.replace(
+  '[/BDDevCrew A2UI host compatibility]',
+  A2UI_DESIGN_ENFORCEMENT_V3
+);
 const A2UI_DESIGN_ENFORCEMENT = [
   'Always write progress checklist titles (such as update_steps), tool summaries, and UI labels in Korean unless the user asks for another language.',
   '[A2UI 디자인 품질 필수 규칙]',
@@ -135,6 +152,7 @@ const A2UI_DESIGN_ENFORCEMENT = [
   '  3) 후속 작업·선택지: 하단 Row(justify:"end") + 1~3개 Button (주 액션 1개는 variant:"primary") 배치',
   '- Bad(금지): root(Column) -> [h2, caption, Divider, Text("플러그인: 7개"), Text("MCP: 1/3 연결"), Text("다음: 확인")]',
   '- Good(권장): root(Card) -> main(Column) -> [header, Divider, Row([Card(플러그인/7개), Card(MCP/1/3), Card(스킬/12개)]), Divider, Row(justify:"end", [Button(primary, "재연결")])]',
+  '- 출력 순서 필수: 설명·분석·결과 보고 텍스트를 먼저 모두 작성한 뒤, 응답의 맨 마지막에 A2UI 블록을 출력하라. A2UI 블록 뒤에 본문 보고를 이어 쓰지 마라.',
   '[/BDDevCrew A2UI host compatibility]',
 ].join('\n');
 const A2UI_PROMPT_PREFIX = A2UI_USER_PROMPT + '\n' + A2UI_HOST_COMPAT_BODY_V1.replace(
@@ -148,7 +166,7 @@ export function prepareA2uiPrompt(prompt: string, enabled: boolean): { prompt: s
 }
 
 function a2uiPrefixLength(prompt: string): number {
-  for (const prefix of [A2UI_PROMPT_PREFIX, LEGACY_USER_PROMPT_PREFIX_V2, LEGACY_USER_PROMPT_PREFIX_V1, LEGACY_PROMPT_PREFIX]) {
+  for (const prefix of [A2UI_PROMPT_PREFIX, LEGACY_USER_PROMPT_PREFIX_V3, LEGACY_USER_PROMPT_PREFIX_V2, LEGACY_USER_PROMPT_PREFIX_V1, LEGACY_PROMPT_PREFIX]) {
     if (prompt.startsWith(prefix)) return prefix.length;
     const normalized = prefix.replace(/\r?\n/g, '\n');
     if (prompt.startsWith(normalized)) return normalized.length;
@@ -332,7 +350,7 @@ function surfaceFromPayload(body: string, officialTag: boolean, syntheticId: str
     for (const existing of data.keys()) if (existing === path || existing.startsWith(path + '/')) data.delete(existing);
     if (value === null) return true;
     if (path && localValue(value)) {
-      if (data.size >= 48) return false;
+      if (data.size >= MAX_DATA_ENTRIES) return false;
       data.set(path, value);
       return true;
     }
@@ -372,7 +390,8 @@ function surfaceFromPayload(body: string, officialTag: boolean, syntheticId: str
     const raw = components.get(nodeId);
     if (!raw || visited.has(nodeId) || depth > MAX_DEPTH) return null;
     visited.add(nodeId);
-    const matches = (...fields: string[]) => keys(raw, ['id', 'component', ...fields]);
+    const HARMLESS_EXTRA = new Set(['gap', 'padding', 'margin', 'spacing', 'wrap', 'flex', 'width', 'height', 'size', 'weight', 'color']);
+    const matches = (...fields: string[]) => Object.keys(raw).every((key) => key === 'id' || key === 'component' || fields.includes(key) || HARMLESS_EXTRA.has(key));
     const childOf = (value: unknown) => id(value) ? build(value, depth + 1) : null;
     const stringValue = (value: unknown): value is Dynamic<string> => dynamic(value, label);
     const { component, value, variant } = raw;

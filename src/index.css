@@ -17,6 +17,7 @@
   --placeholder: #9ca3af;
   --accent: #3b82f6;
   --accent-hover: #2563eb;
+  --link: #2563eb;
   --ok: #16a34a;
   --warn: #b45309;
   --danger: #b91c1c;
@@ -41,6 +42,7 @@
     --placeholder: #5f6878;
     --accent: #4c8dff;
     --accent-hover: #3b82f6;
+    --link: #7cc0ff;
     --ok: #22c55e;
     --warn: #f59e0b;
     --danger: #f87171;

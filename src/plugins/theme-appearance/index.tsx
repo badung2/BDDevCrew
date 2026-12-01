@@ -60,7 +60,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
 
   const bg = isGray ? '#555B63' : String(isDark ? cfg.darkBg || '#111317' : cfg.lightBg || '#FFFFFF');
   const fg = isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
-  const accent = isGray ? '#4D545C' : String(isDark ? cfg.darkAccent || '#4C8DFF' : cfg.lightAccent || '#2F75C3');
+  const accent = isGray ? '#6EB0FF' : String(isDark ? cfg.darkAccent || '#4C8DFF' : cfg.lightAccent || '#2F75C3');
   const fontSizePx = typeof cfg.fontSizePx === 'number' ? cfg.fontSizePx : 14;
   const fontFamily = typeof cfg.fontFamily === 'string' ? cfg.fontFamily : 'System UI';
   const fontStack = FONT_STACKS[fontFamily] || FONT_STACKS['System UI'];
@@ -76,6 +76,10 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--fg-soft': '#DCE2E8',
         '--muted': contrast === 'high' ? '#F1F3F5' : '#D4D9DF',
         '--placeholder': '#CED5DC',
+        '--link': '#9CD0FF',
+        '--ok': '#4ADE80',
+        '--warn': '#FBBF24',
+        '--danger': '#FCA5A5',
       }
     : isDark
     ? {
@@ -87,6 +91,10 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--border-strong': contrast === 'high' ? '#4c566a' : '#323846',
         '--fg-soft': '#cbd5e1',
         '--muted': contrast === 'high' ? '#a7b0c0' : '#848d9d',
+        '--link': '#7CC0FF',
+        '--ok': '#22C55E',
+        '--warn': '#F59E0B',
+        '--danger': '#F87171',
       }
     : {
         '--sidebar': '#f7f8fa',
@@ -97,6 +105,10 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--border-strong': contrast === 'high' ? '#9aa5b4' : '#dde1e8',
         '--fg-soft': '#374151',
         '--muted': contrast === 'high' ? '#4b5563' : '#848c99',
+        '--link': '#2563EB',
+        '--ok': '#16A34A',
+        '--warn': '#B45309',
+        '--danger': '#B91C1C',
       };
 
   return {
@@ -104,7 +116,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
       '--bg': bg,
       '--fg': fg,
       '--accent': accent,
-      '--accent-hover': accent,
+      '--accent-hover': isGray ? '#89C2FF' : accent,
       '--chat-font-size': `${fontSizePx}px`,
       ...palette,
     },
@@ -492,24 +504,6 @@ export const themeAppearanceClient: ClientPluginModule = {
       zLayer: 'modal',
       order: 20,
       Component: createDynamicSettingsModal(ctx),
-    });
-
-    // Sidebar footer settings button
-    ctx.slots.register('sidebar.section', {
-      id: 'settings-footer-btn',
-      zone: 'footer',
-      order: 90,
-      Component: () => (
-        <button
-          type="button"
-          onClick={() => useDynamicSettingsModalStore.getState().openModal()}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] cursor-pointer transition-colors hover:bg-[var(--surface-active)]"
-          style={{ color: 'var(--fg-soft)' }}
-        >
-          <Settings size={14} style={{ color: 'var(--muted)' }} />
-          <span>설정</span>
-        </button>
-      ),
     });
 
     // Own theme settings section (presets + full schema form)

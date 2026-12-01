@@ -31,6 +31,7 @@
   padding: 0.14em 0.42em;
   border-radius: 5px;
   background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   color: var(--fg);
 }
 .md-prose ul,
@@ -61,11 +62,13 @@
   font-weight: 650;
 }
 .md-prose a {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--link, var(--accent));
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link, var(--accent)) 45%, transparent);
+  text-underline-offset: 2px;
 }
 .md-prose a:hover {
-  text-decoration: underline;
+  text-decoration-color: currentColor;
 }
 .md-prose table {
   width: 100%;

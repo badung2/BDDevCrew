@@ -1,9 +1,9 @@
 import { getDeskKernelBridge, useLayoutStore, type DeskClientContext } from '../../kernel/client';
 import { AGENT_BUS, agentRpc, type AgentLoadedSession } from '../../shared/agentProtocol';
-import type { AgentEvent } from '../../shared/types';
+import type { AgentEvent, ChatStepItem } from '../../shared/types';
 import { useChatSessionStore, type ChatTabState } from './chatStore';
 
-type TurnInventory = { tabSessionId: string; adapterId: string; conversationId?: string }[];
+type TurnInventory = { tabSessionId: string; adapterId: string; conversationId?: string; steps?: ChatStepItem[]; focus?: string }[];
 const adapters = new Set(['agent-agy', 'agent-claude', 'agent-codex']);
 
 export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'bus' | 'rpc' | 'scope'>) {
@@ -25,23 +25,33 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
       const running = await ctx.rpc.invoke<TurnInventory>('daemon:work.turns', { hostId: env?.workspaceHostId });
       if (!current() || !Array.isArray(running)) return;
       const active = new Map(running.map((turn) => [turn.tabSessionId, turn]));
+      const activeByConv = new Map<string, TurnInventory[number]>();
+      for (const turn of running) {
+        if (turn.conversationId) activeByConv.set(`${turn.adapterId}:${turn.conversationId}`, turn);
+      }
       const layout = useLayoutStore.getState();
       const states = Object.values(layout.groups).flatMap((group) => group.tabs)
         .filter((tab) => tab.paneType === 'chat').map((tab) => tab.state as ChatTabState);
+      const openSids = new Set(states.map((s) => s.sessionId));
       // Limit host transcript requests while rehydrating many tabs.
       for (let i = 0; i < states.length && current(); i += 4) {
         await Promise.all(states.slice(i, i + 4).map(async (state) => {
           if (!adapters.has(state.adapterId)) return;
           const sid = state.sessionId;
-          const turn = active.get(sid);
-          const external = state.externalSessionId ?? state.agyConversationId ?? turn?.conversationId;
+          const knownExternal = state.externalSessionId ?? state.agyConversationId;
+          const convTurn = knownExternal ? activeByConv.get(`${state.adapterId}:${knownExternal}`) : undefined;
+          const turn = active.get(sid) ?? (convTurn && !openSids.has(convTurn.tabSessionId) ? convTurn : undefined);
+          const external = knownExternal ?? turn?.conversationId;
           const original = previousMessages[sid];
           // Do not update on top of a newer event or still-streaming turn.
           const unchanged = () => current() && useChatSessionStore.getState().messagesBySession[sid] === original;
           if (!unchanged()) return;
           const hasPriorHistory = Boolean(original?.some((m) => !m.streaming));
+          const liveTurn = turn ? { steps: turn.steps, focus: turn.focus } : undefined;
           if (turn) {
-            useChatSessionStore.getState().reconcileRemoteSession(sid, undefined, undefined, true);
+            const store = useChatSessionStore.getState();
+            if (turn.tabSessionId !== sid) store.bindTurnAlias(turn.tabSessionId, sid);
+            store.reconcileRemoteSession(sid, undefined, undefined, true, liveTurn);
             if (hasPriorHistory || !external) return;
           }
           try {
@@ -52,7 +62,7 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
               const chat = useChatSessionStore.getState();
               const cur = chat.messagesBySession[sid] ?? [];
               if (!cur.some((m) => !m.streaming) && loaded?.messages?.length) {
-                chat.reconcileRemoteSession(sid, loaded.messages, loaded.metrics, Boolean(chat.runningSessions[sid] || turn));
+                chat.reconcileRemoteSession(sid, loaded.messages, loaded.metrics, Boolean(chat.runningSessions[sid] || turn), liveTurn);
                 if (external) chat.applyLoadedCrewTitle(sid, state.adapterId, external, loaded?.crewTitle);
               }
               return;

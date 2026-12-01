@@ -17,6 +17,7 @@ import type {
   ChatBlock,
   ChatMessage,
   ChatMode,
+  ChatStepItem,
   PermissionPrompt,
   QuestionPrompt,
   SessionMetrics,
@@ -132,7 +133,8 @@ export interface ChatSessionStoreState {
   refreshModels: (force?: boolean, adapterId?: string) => Promise<void>;
 
   hydrateSession: (tabSessionId: string, messages: ChatMessage[], metrics?: SessionMetrics | null) => void;
-  reconcileRemoteSession: (tabSessionId: string, messages: ChatMessage[] | undefined, metrics: SessionMetrics | null | undefined, running: boolean) => void;
+  bindTurnAlias: (remoteTabSessionId: string, localTabSessionId: string) => void;
+  reconcileRemoteSession: (tabSessionId: string, messages: ChatMessage[] | undefined, metrics: SessionMetrics | null | undefined, running: boolean, liveTurn?: { steps?: ChatStepItem[]; focus?: string }) => void;
   setSessionMetrics: (tabSessionId: string, metrics: SessionMetrics) => void;
   applyLoadedCrewTitle: (tabSessionId: string, adapterId: string, conversationId: string, title: string | null | undefined) => void;
   sendPrompt: (
@@ -181,6 +183,14 @@ function resolveAdapterForSession(
  * Dynamically routes RPCs to `agent-agy`, `agent-claude`, or `agent-codex` via `adapterId`.
  */
 const catalogRequests = new Map<string, number>();
+const remoteToLocalTurn = new Map<string, string>();
+const localToRemoteTurn = new Map<string, string>();
+
+function upsertSingleStepsBlock(blocks: ChatMessage['blocks'], steps: ChatStepItem[]): ChatBlock[] {
+  const filtered: ChatBlock[] = (blocks || []).filter((b) => b.type !== 'steps');
+  filtered.push({ id: uid('st'), type: 'steps', items: steps });
+  return filtered;
+}
 
 export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => ({
   messagesBySession: {},
@@ -345,12 +355,65 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     }));
   },
 
-  reconcileRemoteSession: (tabSessionId, messages, metrics, running) => {
+  bindTurnAlias: (remoteTabSessionId, localTabSessionId) => {
+    if (!remoteTabSessionId || !localTabSessionId || remoteTabSessionId === localTabSessionId) return;
+    const prevLocal = remoteToLocalTurn.get(remoteTabSessionId);
+    if (prevLocal && prevLocal !== localTabSessionId) localToRemoteTurn.delete(prevLocal);
+    remoteToLocalTurn.set(remoteTabSessionId, localTabSessionId);
+    localToRemoteTurn.set(localTabSessionId, remoteTabSessionId);
+  },
+
+  reconcileRemoteSession: (tabSessionId, messages, metrics, running, liveTurn) => {
+    if (!running) {
+      const remoteId = localToRemoteTurn.get(tabSessionId);
+      if (remoteId) { localToRemoteTurn.delete(tabSessionId); remoteToLocalTurn.delete(remoteId); }
+    }
     set((prev) => {
-      const local = prev.messagesBySession[tabSessionId] ?? [];
-      const merged = Array.isArray(messages) ? mergeRemoteHistory(local, messages) : local;
-      const finished = running ? merged : merged.map((message) =>
-        message.streaming ? { ...message, streaming: false, endedAt: message.endedAt ?? Date.now() } : message);
+      const rawLocal = prev.messagesBySession[tabSessionId] ?? [];
+      let local = rawLocal;
+      let carriedSteps: ChatStepItem[] | undefined;
+      let carriedFocus: string | undefined;
+      if (Array.isArray(messages) && running && rawLocal.length > 0) {
+        const tail = rawLocal[rawLocal.length - 1];
+        const isSyntheticShell = tail.role === 'assistant' && tail.streaming && !tail.text && !tail.thinking && !(tail.tools && tail.tools.length > 0);
+        if (isSyntheticShell) {
+          const stBlock = tail.blocks?.slice().reverse().find((b) => b.type === 'steps' && b.items.length > 0);
+          if (stBlock && stBlock.type === 'steps') carriedSteps = stBlock.items;
+          if (tail.focus) carriedFocus = tail.focus;
+          local = rawLocal.slice(0, -1);
+        }
+      }
+      const merged = Array.isArray(messages) ? mergeRemoteHistory(local, messages) : [...local];
+      let nextList: ChatMessage[];
+      if (running) {
+        nextList = [...merged];
+        const liveSteps = (liveTurn?.steps && liveTurn.steps.length > 0 ? liveTurn.steps : undefined) ?? carriedSteps;
+        const liveFocus = liveTurn?.focus ?? carriedFocus;
+        const last = nextList[nextList.length - 1];
+        if (last && last.role === 'assistant') {
+          const blocks = liveSteps ? upsertSingleStepsBlock(last.blocks, liveSteps) : last.blocks;
+          nextList[nextList.length - 1] = {
+            ...last,
+            streaming: true,
+            ...(blocks ? { blocks } : {}),
+            ...(liveFocus ? { focus: liveFocus } : {}),
+          };
+        } else if (liveSteps || liveFocus) {
+          nextList.push({
+            id: uid('a'),
+            role: 'assistant',
+            text: '',
+            tools: [],
+            blocks: liveSteps ? [{ id: uid('st'), type: 'steps', items: liveSteps }] : [],
+            ...(liveFocus ? { focus: liveFocus } : {}),
+            createdAt: Date.now(),
+            streaming: true,
+          });
+        }
+      } else {
+        nextList = merged.map((message) =>
+          message.streaming ? { ...message, streaming: false, endedAt: message.endedAt ?? Date.now() } : message);
+      }
       const authPrompts = { ...prev.authPrompts };
       const permissionPrompts = { ...prev.permissionPrompts };
       const questionPrompts = { ...prev.questionPrompts };
@@ -360,7 +423,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         delete questionPrompts[tabSessionId];
       }
       return {
-        messagesBySession: { ...prev.messagesBySession, [tabSessionId]: finished },
+        messagesBySession: { ...prev.messagesBySession, [tabSessionId]: nextList },
         runningSessions: { ...prev.runningSessions, [tabSessionId]: running },
         metricsBySession: metrics ? { ...prev.metricsBySession, [tabSessionId]: metrics } : prev.metricsBySession,
         authPrompts, permissionPrompts, questionPrompts,
@@ -611,7 +674,8 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     const adapterId = resolveAdapterForSession(cbs, tabSessionId, adapterIdOverride);
     if (cbs) {
       try {
-        await cbs.invokeRpc(agentRpc(adapterId, 'prompt.cancel'), { tabSessionId });
+        const targetId = localToRemoteTurn.get(tabSessionId) || tabSessionId;
+        await cbs.invokeRpc(agentRpc(adapterId, 'prompt.cancel'), { tabSessionId: targetId });
       } catch {
         // ignore if adapter disabled
       }
@@ -805,7 +869,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     });
     try {
       await cbs.invokeRpc<boolean>(agentRpc(adapterId, 'permission.respond'), {
-        tabSessionId,
+        tabSessionId: localToRemoteTurn.get(tabSessionId) || tabSessionId,
         requestId,
         optionId,
       });
@@ -827,7 +891,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     });
     try {
       await cbs.invokeRpc<boolean>(agentRpc(adapterId, 'question.respond'), {
-        tabSessionId,
+        tabSessionId: localToRemoteTurn.get(tabSessionId) || tabSessionId,
         requestId,
         answers,
       });
@@ -879,7 +943,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       return;
     }
 
-    const sid = ev.tabSessionId;
+    const sid = remoteToLocalTurn.get(ev.tabSessionId) || ev.tabSessionId;
 
     if (ev.type === 'subagent_update') {
       set((prev) => {
@@ -1063,9 +1127,12 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
           };
           list.push(last);
         } else {
-          list[list.length - 1] = { ...last, focus: ev.focus };
+          list[list.length - 1] = { ...last, focus: ev.focus, streaming: true };
         }
-        return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
+        return {
+          messagesBySession: { ...prev.messagesBySession, [sid]: list },
+          runningSessions: prev.runningSessions[sid] ? prev.runningSessions : { ...prev.runningSessions, [sid]: true },
+        };
       });
       return;
     }
@@ -1086,16 +1153,13 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
           };
           list.push(last);
         } else {
-          const blocks = [...(last.blocks || [])];
-          const existingIdx = blocks.findIndex((b) => b.type === 'steps');
-          if (existingIdx >= 0) {
-            blocks[existingIdx] = { ...blocks[existingIdx], type: 'steps', items: ev.steps };
-          } else {
-            blocks.push({ id: uid('st'), type: 'steps', items: ev.steps });
-          }
-          list[list.length - 1] = { ...last, blocks };
+          const blocks = upsertSingleStepsBlock(last.blocks, ev.steps);
+          list[list.length - 1] = { ...last, blocks, streaming: true };
         }
-        return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
+        return {
+          messagesBySession: { ...prev.messagesBySession, [sid]: list },
+          runningSessions: prev.runningSessions[sid] ? prev.runningSessions : { ...prev.runningSessions, [sid]: true },
+        };
       });
       return;
     }
@@ -1155,9 +1219,13 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             ...last,
             thinking: (last.thinking || '') + ev.delta,
             blocks,
+            streaming: true,
           };
         }
-        return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
+        return {
+          messagesBySession: { ...prev.messagesBySession, [sid]: list },
+          runningSessions: prev.runningSessions[sid] ? prev.runningSessions : { ...prev.runningSessions, [sid]: true },
+        };
       });
       return;
     }
@@ -1305,6 +1373,10 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     }
 
     if (ev.type === 'done') {
+      if (remoteToLocalTurn.has(ev.tabSessionId)) {
+        remoteToLocalTurn.delete(ev.tabSessionId);
+        localToRemoteTurn.delete(sid);
+      }
       const now = Date.now();
       const queued = get().queuedPromptsBySession[sid] || [];
       const nextQueuedItem = queued[0];

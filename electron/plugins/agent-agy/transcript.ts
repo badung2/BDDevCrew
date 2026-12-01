@@ -260,9 +260,14 @@ function summarizeArgs(args?: Record<string, unknown>): string {
 }
 
 function parseStepsFromArgs(args?: Record<string, unknown>): ChatStepItem[] | null {
-  if (!args || !Array.isArray(args.steps)) return null;
+  if (!args) return null;
+  let rawSteps: unknown = args.steps;
+  if (typeof rawSteps === 'string') {
+    try { rawSteps = JSON.parse(rawSteps); } catch { return null; }
+  }
+  if (!Array.isArray(rawSteps)) return null;
   const out: ChatStepItem[] = [];
-  for (const item of args.steps) {
+  for (const item of rawSteps) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const title = typeof rec.title === 'string' ? rec.title.trim() : '';
@@ -612,7 +617,8 @@ export function loadTranscriptMessages(conversationId: string, indexedPath?: str
         if (tools.length > 0) prev.tools = [...(prev.tools || []), ...tools];
         if (text) prev.text = prev.text ? `${prev.text}\n\n${text}` : text;
         if (thinkingText) prev.thinking = prev.thinking ? `${prev.thinking}\n\n${thinkingText}` : thinkingText;
-        prev.blocks = [...(prev.blocks || []), ...stepBlocks];
+        const baseBlocks = latestSteps ? (prev.blocks || []).filter((b) => b.type !== 'steps') : (prev.blocks || []);
+        prev.blocks = [...baseBlocks, ...stepBlocks];
         prev.endedAt = stepTs;
       } else {
         messages.push({

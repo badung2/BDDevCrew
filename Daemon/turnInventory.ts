@@ -1,5 +1,5 @@
 import type { Handler, Publish } from './runtime';
-import type { AgentEvent } from '../src/shared/types';
+import type { AgentEvent, ChatStepItem } from '../src/shared/types';
 import { extractStandaloneCrewTitle, hasRecordedCrewQuestion, readLeadingCrewTitle } from '../src/shared/crewTitle';
 
 type TitleRecord = (adapterId: string, conversationId: string, title: string | null) => void;
@@ -12,6 +12,8 @@ type Turn = {
   cwd?: string;
   requestedAt: number;
   crewTitle?: Probe;
+  steps?: ChatStepItem[];
+  focus?: string;
 };
 
 export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRecord, recordSession?: (adapterId: string, conversationId: string, cwd: string, at: number, completed: boolean) => void) {
@@ -42,6 +44,12 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
       running.conversationId = e.agyConversationId;
       persist(running);
       if (running.cwd) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, false);
+    }
+    if (e.type === 'steps_update' && Array.isArray(e.steps) && e.steps.length > 0) {
+      running.steps = e.steps;
+    }
+    if (e.type === 'focus_update' && typeof e.focus === 'string') {
+      running.focus = e.focus;
     }
 
     const probe = running.crewTitle;

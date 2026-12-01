@@ -121,7 +121,10 @@ function formatToolOutput(rawOutput: unknown, content?: unknown): string {
 
 function parseStepsPayload(args: unknown): ChatStepItem[] | null {
   if (!args || typeof args !== 'object') return null;
-  const rawSteps = (args as Record<string, unknown>).steps;
+  let rawSteps: unknown = (args as Record<string, unknown>).steps;
+  if (typeof rawSteps === 'string') {
+    try { rawSteps = JSON.parse(rawSteps); } catch { return null; }
+  }
   if (!Array.isArray(rawSteps)) return null;
   const out: ChatStepItem[] = [];
   for (const s of rawSteps) {

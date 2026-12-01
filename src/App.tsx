@@ -268,7 +268,18 @@ export const App: React.FC = () => {
             </div>
             <div className="mixdog-session-footer p-2 border-t shrink-0 space-y-0.5" style={{ borderColor: 'var(--border)' }}>
               <SlotOutlet slotId="sidebar.section" zone="footer" />
-              <div className="mixdog-build-version">ver.{bridge?.env.appVersion || packageVersion}-{__BUILD_MINUTE_KST__}</div>
+              <button
+                type="button"
+                className="mixdog-build-version"
+                title="GitHub 릴리스 페이지 열기 (https://github.com/badung2/BDDevCrew/releases)"
+                onClick={() => {
+                  const url = 'https://github.com/badung2/BDDevCrew/releases';
+                  if (bridge?.rpc) void bridge.rpc.invoke('kernel:shell:open-external', { url });
+                  else window.open(url, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                ver.{bridge?.env.appVersion || packageVersion}-{__BUILD_MINUTE_KST__}
+              </button>
             </div>
           </aside>
         )}

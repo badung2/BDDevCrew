@@ -235,11 +235,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
   const pinnedSteps = useMemo(() => {
     const last = messages.at(-1);
-    if (!last || last.role !== 'assistant' || !last.streaming || unpinnedStepsMsgId === last.id) return null;
+    if (!last || last.role !== 'assistant' || (!last.streaming && !isRunning) || unpinnedStepsMsgId === last.id) return null;
     const block = last.blocks?.slice().reverse().find((b) => b.type === 'steps' && b.items.length > 0);
     if (!block || block.type !== 'steps') return null;
     return { messageId: last.id, items: block.items };
-  }, [messages, unpinnedStepsMsgId]);
+  }, [messages, isRunning, unpinnedStepsMsgId]);
 
   const pinnedA2ui = useMemo(() => {
     if (isRunning) return null;

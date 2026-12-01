@@ -97,10 +97,23 @@
 .mixdog-session-panel[data-active="false"] { display: none; }
 .mixdog-session-footer [data-desk-plugin="theme-appearance"][data-desk-contrib="settings-footer-btn"] { display: none; }
 .mixdog-build-version {
+  display: block;
+  width: 100%;
+  text-align: left;
   padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--fg-soft);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.mixdog-build-version:hover {
+  color: var(--accent);
+  background: var(--surface);
+  text-decoration: underline;
 }
 .mixdog-workspace-pane {
   margin-left: var(--mx-sheet-gap);

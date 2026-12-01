@@ -1,4 +1,9 @@
 /* Adapted from Mixdog desktop layers 06, 10, 20, 22, 25 and mixy-first.css. Apache-2.0. */
+.mixdog-app-frame {
+  --mx-sheet-gap: 2px;
+  --mx-sheet-radius: 10px;
+  background: var(--sidebar);
+}
 .mixdog-workspace {
   --mx-text: var(--fg);
   --mx-text-muted: var(--muted);
@@ -6,7 +11,7 @@
   --mx-hover: var(--surface-active);
   --mx-radius-md: 6px;
   position: relative;
-  padding: 3px 5px 5px 0;
+  padding: 0 var(--mx-sheet-gap) var(--mx-sheet-gap) 0;
 }
 .mixdog-activity-rail {
   width: 48px;
@@ -80,13 +85,25 @@
   flex: 0 0 252px;
   background: var(--sidebar);
   border: 1px solid var(--border);
-  border-right: 0;
-  border-radius: 10px 0 0 10px;
+  border-radius: var(--mx-sheet-radius) 0 0 var(--mx-sheet-radius);
   overflow: hidden;
 }
 .mixdog-session-panel[data-active="false"] { display: none; }
-.mixdog-workspace-pane { border: 1px solid var(--border); border-radius: 10px; }
-.mixdog-session-panel[data-active="true"] ~ .mixdog-workspace-pane { border-radius: 0 10px 10px 0; }
+.mixdog-workspace-pane {
+  margin-left: var(--mx-sheet-gap);
+  border: 1px solid var(--border);
+  border-radius: var(--mx-sheet-radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+@media (min-width: 601px) {
+  .mixdog-session-panel { margin-left: var(--mx-sheet-gap); }
+  .mixdog-session-panel[data-active="true"] ~ .mixdog-workspace-pane {
+    margin-left: 0;
+    border-left: 0;
+    border-radius: 0 var(--mx-sheet-radius) var(--mx-sheet-radius) 0;
+  }
+}
 .mixdog-static-panel { display: flex; flex-direction: column; font-size: 13px; }
 .mixdog-static-panel .session-panel-header { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding: 0 14px; font-weight: 600; }
 .mixdog-static-panel .session-panel-header-actions, .mixdog-static-panel .workflows-section-head { display: flex; justify-content: space-between; align-items: center; }
@@ -152,6 +169,5 @@
 @media (max-width: 600px) {
   .mixdog-session-panel[data-active="true"] { position: absolute; z-index: 40; inset: 3px auto 5px 48px; width: min(252px, calc(100vw - 54px)); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-popover); }
   .mixdog-session-panel[data-open="false"] { display: none; }
-  .mixdog-session-panel[data-active="true"] ~ .mixdog-workspace-pane { border-radius: 10px; }
   .pane-dock-toggles { gap: 1px; padding-inline: 0; }
 }

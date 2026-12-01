@@ -159,8 +159,8 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden border"
-      style={{ background: 'var(--bg)', color: 'var(--fg)', borderColor: 'var(--border)', boxSizing: 'border-box' }}
+      className="mixdog-app-frame h-screen w-screen flex flex-col overflow-hidden"
+      style={{ color: 'var(--fg)' }}
     >
       {/* Safe Mode 복구 배너 (외부 로컬 플러그인 로드 중단 시 커널이 자동 제공) */}
       {isSafeMode && !safeModeDismissed && (
@@ -205,18 +205,11 @@ export const App: React.FC = () => {
 
       {/* 앱 외곽 프레임 */}
       <header
-        className="app-titlebar h-11 shrink-0 flex items-center select-none app-drag border-b"
-        style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
+        className="app-titlebar h-11 shrink-0 flex items-center select-none app-drag"
       >
         <div
-          className={`h-full flex items-center justify-between px-3 shrink-0 transition-all ${
-            showSidebar ? 'w-[244px] border-r' : 'w-[240px]'
-          }`}
-          style={{
-            background: showSidebar ? 'var(--sidebar)' : 'var(--bg)',
-            borderColor: 'var(--border)',
-            paddingLeft: isMac ? '78px' : '12px',
-          }}
+          className="h-full w-[244px] flex items-center justify-between px-3 shrink-0"
+          style={{ paddingLeft: isMac ? '78px' : '12px' }}
         >
           <div className="flex items-center gap-1 app-no-drag"><SlotOutlet slotId="titlebar.actions" zone="left" compactError /></div>
         </div>

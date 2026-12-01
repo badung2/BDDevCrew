@@ -248,7 +248,7 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
 
   const openPaneActionsMenu = (x: number, y: number) => {
     const items: ContextMenuItem[] = [
-      { type: 'label', label: '이 창에 탭 추가' },
+      { type: 'label', label: '오른쪽에 열기' },
       ...registeredPanes.map((pane) => {
         const Icon = pane.icon;
         return {
@@ -256,7 +256,7 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
           label: pane.label,
           icon: <Icon size={13} />,
           shortcut: pane.shortcut,
-          onSelect: () => addTabToGroup(group.id, pane.type),
+          onSelect: () => splitGroup(group.id, 'h', pane.type),
         };
       }),
       { type: 'separator' },
@@ -398,8 +398,7 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
           setDraggedTab(null);
           setTabDropTargetId(null);
         }}
-        className="h-9 shrink-0 px-1.5 border-b flex items-center justify-between gap-1 select-none"
-        style={{ background: 'var(--sidebar)', borderColor: 'var(--border)' }}
+        className="h-9 shrink-0 px-1.5 flex items-center justify-between gap-1 select-none"
         data-desk-slot="pane.header.action"
       >
         {/* 좌측: 탭 목록 + '+' 동적 옴니박스 피커 */}

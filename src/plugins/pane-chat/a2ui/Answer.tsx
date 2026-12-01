@@ -320,7 +320,7 @@ export function PinnedA2uiDock({ surfaces, onAction, onUnpin }: {
         </div>
       </div>
       {!collapsed && (
-        <div className="max-h-[42vh] overflow-y-auto scroll-thin space-y-2 md-stream-fade">
+        <div className="max-h-[42vh] overflow-y-auto scroll-thin space-y-2">
           {surfaces.map((segment, index) => (
             <SurfaceBoundary
               key={segment.surfaceId + ':' + index}

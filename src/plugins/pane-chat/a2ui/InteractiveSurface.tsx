@@ -207,8 +207,9 @@ function Node({ node, controls, inRow = false, isRoot = false }: { node: A2uiNod
   }
 }
 
-export default function InteractiveSurface({ surface, onAction }: {
+export default function InteractiveSurface({ surface, onAction, onPin }: {
   surface: Surface;
+  onPin?: () => void;
   onAction?: (action: A2uiAction) => void;
 }) {
   const dataRef = useRef<Data>(surface.data);
@@ -225,7 +226,8 @@ export default function InteractiveSurface({ surface, onAction }: {
     setFailed(!action);
     if (action) onAction(action);
   } : undefined;
-  return <section aria-label="A2UI 응답" className="my-2 min-w-0 max-w-full overflow-auto rounded-xl border px-4 py-3.5 md-stream-fade" style={surfaceStyle}>
+  return <section aria-label="A2UI 응답" className={"relative my-2 min-w-0 max-w-full overflow-auto rounded-xl border px-4 py-3.5 md-stream-fade" + (onPin ? " pr-20" : "")} style={surfaceStyle}>
+    {onPin && <button type="button" className={buttonClass + " absolute right-3 top-2.5"} style={buttonStyle} onClick={onPin}>고정</button>}
     <Node node={surface.root} controls={{ data, setValue, send }} isRoot />
     {failed && <p role="status" className="text-xs">카드에 보낼 입력이 너무 길어.</p>}
   </section>;

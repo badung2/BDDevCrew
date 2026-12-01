@@ -212,6 +212,7 @@ interface TabSessionBinding {
   cancelledByUser: boolean;
   hasActiveWatcher: boolean;
   emittedToolIds: Set<string>;
+  delegationCalls: Map<string, NonNullable<ReturnType<typeof delegationActivity>>>;
 }
 
 interface PendingPermission {
@@ -587,12 +588,44 @@ export class AgyPluginBridge {
       }
 
       if (!sessionId) {
+        const disabledTools = [
+          'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
+          ...(req.readOnlyGuard ? ['create_file', 'edit_file', 'write_file', 'run_command'] : []),
+        ];
+        const mcpServers = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
+          ? [{
+              name: 'crew_orchestrator',
+              command: process.execPath,
+              args: [req.crewMcpBridgePath],
+              env: [
+                { name: 'CREW_MCP_URL', value: req.crewMcpUrl },
+                { name: 'CREW_MCP_TOKEN', value: req.crewMcpToken },
+              ],
+            }]
+          : [];
+        const agyMeta: Record<string, unknown> = {
+          disabledTools,
+          ...(req.systemPromptAppend ? { systemPrompt: { append: req.systemPromptAppend } } : {}),
+          ...(mcpServers.length > 0 ? { eagerMcpServers: ['crew_orchestrator'] } : {}),
+        };
         try {
-          const res = (await this.sendRequest(daemon, 'session/new', {
-            cwd,
-            ...(addDirs.length > 0 ? { additionalDirectories: addDirs } : {}),
-            mcpServers: [],
-          })) as Record<string, unknown>;
+          let res: Record<string, unknown>;
+          try {
+            res = (await this.sendRequest(daemon, 'session/new', {
+              cwd,
+              ...(addDirs.length > 0 ? { additionalDirectories: addDirs } : {}),
+              mcpServers,
+              _meta: { antigravity: agyMeta },
+            })) as Record<string, unknown>;
+          } catch (metaErr) {
+            if (isAuthRequiredError(metaErr)) throw metaErr;
+            // Graceful fallback for older agy CLI versions that reject _meta or mcpServers shape
+            res = (await this.sendRequest(daemon, 'session/new', {
+              cwd,
+              ...(addDirs.length > 0 ? { additionalDirectories: addDirs } : {}),
+              mcpServers: [],
+            })) as Record<string, unknown>;
+          }
           sessionId = typeof res?.sessionId === 'string' ? res.sessionId : '';
           resumedModels = this.extractAvailableModels(res);
         } catch (err) {
@@ -636,6 +669,7 @@ export class AgyPluginBridge {
         cancelledByUser: false,
         hasActiveWatcher: false,
         emittedToolIds: new Set<string>(),
+          delegationCalls: new Map(),
       };
 
       this.tabBindings.set(req.tabSessionId, binding);
@@ -1184,7 +1218,8 @@ export class AgyPluginBridge {
       return;
     }
 
-    if (binding.cancelledByUser || !binding.inTurn) return;
+    if ((binding.cancelledByUser || !binding.inTurn) &&
+        !(updateType === 'tool_call_update' && binding.delegationCalls.has(String(update.toolCallId)))) return;
 
     if (updateType === 'agent_thought_chunk') {
       const content =
@@ -1252,7 +1287,10 @@ export class AgyPluginBridge {
       if (!binding.emittedToolIds.has(toolId)) {
         binding.emittedToolIds.add(toolId);
         const agent = delegationActivity(toolId, toolName, rawArgs);
-        if (agent) this.emit({ type: 'subagent_update', tabSessionId, agent });
+        if (agent) {
+          binding.delegationCalls.set(toolId, agent);
+          this.emit({ type: 'subagent_update', tabSessionId, agent: { ...agent, status: 'running', activity: '위임 호출 진행 중' } });
+        }
         this.emit({
           type: 'tool_use',
           tabSessionId,
@@ -1266,6 +1304,15 @@ export class AgyPluginBridge {
             startedAt: Date.now(),
           },
         });
+      }
+
+      if (status === 'completed' || status === 'failed') {
+        const agent = binding.delegationCalls.get(toolId);
+        binding.delegationCalls.delete(toolId);
+        if (agent) this.emit({ type: 'subagent_update', tabSessionId, agent: { ...agent, updatedAt: Date.now(),
+          status: status === 'failed' ? 'error' : 'unknown',
+          activity: status === 'failed' ? '위임 호출 실패' : '호출 종료. 에이전트 종료 상태는 미제공',
+        } });
       }
 
       if (status === 'completed' || status === 'failed' || update.rawOutput !== undefined) {

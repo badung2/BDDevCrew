@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'bddevcrew-mobile-static-';
-const CACHE = CACHE_PREFIX + 'v6';
+const CACHE = CACHE_PREFIX + 'v7';
 const STATIC = new Set([
   '/mobile/',
   '/mobile/app.js',

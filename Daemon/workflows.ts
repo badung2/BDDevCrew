@@ -1,0 +1,520 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { crewProfile } from './profile';
+import {
+  WORKFLOW_CHANGED,
+  WORKFLOW_RPC,
+  type OrchestrationMode,
+  type ProjectWorkflowPref,
+  type SubagentRunRecord,
+  type SubagentRunStatus,
+  type WorkflowAgent,
+  type WorkflowAgentKind,
+  type WorkflowAgentPermission,
+  type WorkflowPack,
+  type WorkflowStateSnapshot,
+} from '../src/shared/workflowProtocol';
+import { DEFAULT_AGENTS, DEFAULT_WORKFLOWS } from './workflowSeeds';
+import type { Handler, Publish } from './runtime';
+
+const DEFAULT_DB_FILE = path.join(crewProfile, 'workflows.sqlite');
+const VALID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const VALID_MODES = new Set<OrchestrationMode>(['balanced', 'focused', 'swarm', 'none']);
+const VALID_KINDS = new Set<WorkflowAgentKind>(['lead', 'builtin', 'subagent']);
+const VALID_PERMS = new Set<WorkflowAgentPermission>(['inherit', 'read', 'read-write']);
+
+function slugifyId(name: string, fallbackPrefix: string): string {
+  const base = name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9가-힣_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 40);
+  if (base && VALID_ID.test(base)) return base;
+  return `${fallbackPrefix}-${Date.now().toString(36)}`;
+}
+
+function mapPack(row: Record<string, unknown>): WorkflowPack {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description || ''),
+    body: String(row.body || ''),
+    isBuiltin: Number(row.is_builtin) === 1,
+    isHidden: Number(row.is_hidden) === 1,
+    sortOrder: Number(row.sort_order) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+  };
+}
+
+function mapAgent(row: Record<string, unknown>): WorkflowAgent {
+  return {
+    id: String(row.id),
+    kind: (VALID_KINDS.has(row.kind as WorkflowAgentKind) ? row.kind : 'subagent') as WorkflowAgentKind,
+    name: String(row.name),
+    description: String(row.description || ''),
+    instructions: String(row.instructions || ''),
+    permission: (VALID_PERMS.has(row.permission as WorkflowAgentPermission) ? row.permission : 'inherit') as WorkflowAgentPermission,
+    harnessId: typeof row.harness_id === 'string' && row.harness_id ? row.harness_id : null,
+    model: typeof row.model === 'string' && row.model ? row.model : null,
+    effort: typeof row.effort === 'string' && row.effort ? row.effort : null,
+    enabled: Number(row.enabled) === 1,
+    isBuiltin: Number(row.is_builtin) === 1,
+    sortOrder: Number(row.sort_order) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+  };
+}
+
+function mapSubagentRun(row: Record<string, unknown>): SubagentRunRecord {
+  let todo = null;
+  if (typeof row.todo_json === 'string' && row.todo_json) {
+    try { todo = JSON.parse(row.todo_json); } catch { todo = null; }
+  }
+  return {
+    id: String(row.id),
+    parentSessionId: String(row.parent_session_id),
+    parentAdapterId: String(row.parent_adapter_id),
+    parentSubagentId: typeof row.parent_subagent_id === 'string' ? row.parent_subagent_id : null,
+    projectId: typeof row.project_id === 'string' ? row.project_id : null,
+    cwd: String(row.cwd),
+    tag: String(row.tag),
+    agentId: String(row.agent_id),
+    agentName: String(row.agent_name),
+    harnessId: String(row.harness_id),
+    model: String(row.model),
+    effort: typeof row.effort === 'string' ? row.effort : null,
+    permissionMode: (typeof row.permission_mode === 'string' ? row.permission_mode : 'accept-edits') as SubagentRunRecord['permissionMode'],
+    status: String(row.status) as SubagentRunStatus,
+    stage: String(row.stage || 'starting'),
+    failureReason: typeof row.failure_reason === 'string' ? row.failure_reason : null,
+    externalSessionId: typeof row.external_session_id === 'string' ? row.external_session_id : null,
+    transcriptPath: typeof row.transcript_path === 'string' ? row.transcript_path : null,
+    briefSummary: String(row.brief_summary || ''),
+    resultSummary: typeof row.result_summary === 'string' ? row.result_summary : null,
+    todo,
+    tokenTotal: Number(row.token_total) || 0,
+    worktreePath: typeof row.worktree_path === 'string' ? row.worktree_path : null,
+    worktreeBranch: typeof row.worktree_branch === 'string' ? row.worktree_branch : null,
+    startedAt: Number(row.started_at) || 0,
+    turnStartedAt: typeof row.turn_started_at === 'number' ? row.turn_started_at : null,
+    endedAt: typeof row.ended_at === 'number' ? row.ended_at : null,
+    updatedAt: Number(row.updated_at) || 0,
+  };
+}
+
+export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
+  let db: DatabaseSync | undefined;
+
+  function openDb(): DatabaseSync {
+    if (db) return db;
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const opened = new DatabaseSync(dbPath);
+    opened.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS workflows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        is_hidden INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS workflow_agents (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        instructions TEXT NOT NULL DEFAULT '',
+        permission TEXT NOT NULL DEFAULT 'inherit',
+        harness_id TEXT,
+        model TEXT,
+        effort TEXT,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS project_workflow_prefs (
+        project_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL DEFAULT 'default',
+        orchestration_mode TEXT NOT NULL DEFAULT 'balanced',
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS subagent_runs (
+        id TEXT PRIMARY KEY,
+        parent_session_id TEXT NOT NULL,
+        parent_adapter_id TEXT NOT NULL,
+        parent_subagent_id TEXT,
+        project_id TEXT,
+        cwd TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        harness_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        effort TEXT,
+        permission_mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'starting',
+        failure_reason TEXT,
+        external_session_id TEXT,
+        transcript_path TEXT,
+        brief_summary TEXT NOT NULL DEFAULT '',
+        result_summary TEXT,
+        todo_json TEXT,
+        token_total INTEGER NOT NULL DEFAULT 0,
+        worktree_path TEXT,
+        worktree_branch TEXT,
+        started_at INTEGER NOT NULL,
+        turn_started_at INTEGER,
+        ended_at INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_subagent_runs_parent ON subagent_runs(parent_session_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_subagent_runs_external ON subagent_runs(harness_id, external_session_id);
+    `);
+    const now = Date.now();
+    const insertWf = opened.prepare(
+      'INSERT OR IGNORE INTO workflows(id, name, description, body, is_builtin, is_hidden, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const wf of DEFAULT_WORKFLOWS) {
+      insertWf.run(wf.id, wf.name, wf.description, wf.body, wf.isBuiltin ? 1 : 0, wf.isHidden ? 1 : 0, wf.sortOrder, now);
+    }
+    const insertAg = opened.prepare(
+      'INSERT OR IGNORE INTO workflow_agents(id, kind, name, description, instructions, permission, harness_id, model, effort, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const ag of DEFAULT_AGENTS) {
+      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.harnessId, ag.model, ag.effort, ag.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
+    }
+    db = opened;
+    return opened;
+  }
+
+  function listWorkflows(includeHidden = false): WorkflowPack[] {
+    const sql = openDb();
+    const rows = (includeHidden
+      ? sql.prepare('SELECT * FROM workflows ORDER BY sort_order ASC, name ASC').all()
+      : sql.prepare('SELECT * FROM workflows WHERE is_hidden = 0 ORDER BY sort_order ASC, name ASC').all()) as Record<string, unknown>[];
+    return rows.map(mapPack);
+  }
+
+  function getWorkflow(id: string): WorkflowPack | null {
+    const row = openDb().prepare('SELECT * FROM workflows WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapPack(row) : null;
+  }
+
+  function saveWorkflow(input: { id?: string; name: string; description?: string; body: string }): WorkflowPack {
+    const sql = openDb();
+    const name = String(input.name || '').trim().slice(0, 80);
+    const body = String(input.body || '').trim();
+    if (!name) throw new Error('작업 규칙 이름을 입력해 줘.');
+    if (!body) throw new Error('작업 규칙 본문은 비워둘 수 없어.');
+    const description = String(input.description || '').trim().slice(0, 240);
+    const now = Date.now();
+    const existing = input.id ? getWorkflow(input.id) : null;
+    if (existing) {
+      sql.prepare('UPDATE workflows SET name = ?, description = ?, body = ?, updated_at = ? WHERE id = ?').run(name, description, body, now, existing.id);
+      return getWorkflow(existing.id)!;
+    }
+    let id = input.id && VALID_ID.test(input.id) ? input.id : slugifyId(name, 'wf');
+    while (getWorkflow(id)) id = `${id.slice(0, 54)}-${Math.random().toString(36).slice(2, 6)}`;
+    const maxOrder = (sql.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM workflows WHERE is_hidden = 0').get() as { m?: number })?.m ?? 0;
+    sql.prepare('INSERT INTO workflows(id, name, description, body, is_builtin, is_hidden, sort_order, updated_at) VALUES (?, ?, ?, ?, 0, 0, ?, ?)').run(id, name, description, body, maxOrder + 1, now);
+    return getWorkflow(id)!;
+  }
+
+  function deleteWorkflow(id: string): { deleted: boolean } {
+    const existing = getWorkflow(id);
+    if (!existing) return { deleted: false };
+    if (existing.isBuiltin) throw new Error('기본 제공 작업 규칙은 삭제할 수 없어. 초기화를 사용해 줘.');
+    const sql = openDb();
+    sql.prepare('DELETE FROM workflows WHERE id = ?').run(id);
+    sql.prepare("UPDATE project_workflow_prefs SET workflow_id = 'default', updated_at = ? WHERE workflow_id = ?").run(Date.now(), id);
+    return { deleted: true };
+  }
+
+  function resetWorkflow(id: string): WorkflowPack {
+    const seed = DEFAULT_WORKFLOWS.find((w) => w.id === id);
+    if (!seed) throw new Error('초기화할 기본 작업 규칙을 찾지 못했어.');
+    const now = Date.now();
+    openDb().prepare('UPDATE workflows SET name = ?, description = ?, body = ?, updated_at = ? WHERE id = ?').run(seed.name, seed.description, seed.body, now, id);
+    return getWorkflow(id)!;
+  }
+
+  function reorderWorkflows(ids: readonly string[]): WorkflowPack[] {
+    const sql = openDb();
+    const stmt = sql.prepare('UPDATE workflows SET sort_order = ? WHERE id = ?');
+    ids.forEach((id, idx) => stmt.run(idx, id));
+    return listWorkflows();
+  }
+
+  function listAgents(): WorkflowAgent[] {
+    const rows = openDb().prepare('SELECT * FROM workflow_agents ORDER BY sort_order ASC, name ASC').all() as Record<string, unknown>[];
+    return rows.map(mapAgent);
+  }
+
+  function getAgent(id: string): WorkflowAgent | null {
+    const row = openDb().prepare('SELECT * FROM workflow_agents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapAgent(row) : null;
+  }
+
+  function saveAgent(input: {
+    id?: string;
+    name?: string;
+    description?: string;
+    instructions?: string;
+    permission?: WorkflowAgentPermission;
+    harnessId?: string | null;
+    model?: string | null;
+    effort?: string | null;
+    enabled?: boolean;
+  }): WorkflowAgent {
+    const sql = openDb();
+    const now = Date.now();
+    const existing = input.id ? getAgent(input.id) : null;
+    const harnessId = typeof input.harnessId === 'string' && input.harnessId.trim() ? input.harnessId.trim() : null;
+    const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : null;
+    const effort = typeof input.effort === 'string' && input.effort.trim() ? input.effort.trim() : null;
+    if (existing) {
+      const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 80) : existing.name;
+      const description = typeof input.description === 'string' ? input.description.trim().slice(0, 400) : existing.description;
+      const instructions = typeof input.instructions === 'string' ? input.instructions.trim() : existing.instructions;
+      const permission = input.permission && VALID_PERMS.has(input.permission) ? input.permission : existing.permission;
+      const nextHarness = input.harnessId !== undefined ? harnessId : existing.harnessId;
+      const nextModel = input.model !== undefined ? model : existing.model;
+      const nextEffort = input.effort !== undefined ? effort : existing.effort;
+      const hasRoute = Boolean(nextHarness && nextModel);
+      const enabled = existing.kind === 'lead'
+        ? true
+        : input.enabled !== undefined
+          ? Boolean(input.enabled && hasRoute)
+          : (existing.enabled && hasRoute) || (!existing.harnessId && hasRoute);
+      sql.prepare(
+        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, harness_id = ?, model = ?, effort = ?, enabled = ?, updated_at = ? WHERE id = ?'
+      ).run(name, description, instructions, permission, nextHarness, nextModel, nextEffort, enabled ? 1 : 0, now, existing.id);
+      return getAgent(existing.id)!;
+    }
+    const name = String(input.name || '').trim().slice(0, 80);
+    if (!name) throw new Error('에이전트 이름을 입력해 줘.');
+    let id = input.id && VALID_ID.test(input.id) ? input.id : slugifyId(name, 'agent');
+    while (getAgent(id)) id = `${id.slice(0, 54)}-${Math.random().toString(36).slice(2, 6)}`;
+    const description = String(input.description || '').trim().slice(0, 400);
+    const instructions = String(input.instructions || '').trim();
+    const permission: WorkflowAgentPermission = input.permission && VALID_PERMS.has(input.permission) ? input.permission : 'inherit';
+    const enabled = Boolean(harnessId && model && input.enabled !== false);
+    const maxOrder = (sql.prepare('SELECT COALESCE(MAX(sort_order), 20) AS m FROM workflow_agents').get() as { m?: number })?.m ?? 20;
+    sql.prepare(
+      'INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, harness_id, model, effort, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+    ).run(id, 'subagent', name, description, instructions, permission, harnessId, model, effort, enabled ? 1 : 0, maxOrder + 1, now);
+    return getAgent(id)!;
+  }
+
+  function toggleAgent(id: string, enabled: boolean): WorkflowAgent {
+    const existing = getAgent(id);
+    if (!existing) throw new Error('에이전트를 찾지 못했어.');
+    if (existing.kind === 'lead') return existing;
+    if (enabled && (!existing.harnessId || !existing.model)) {
+      throw new Error('하네스와 모델을 먼저 지정해야 에이전트를 활성화할 수 있어.');
+    }
+    openDb().prepare('UPDATE workflow_agents SET enabled = ?, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, Date.now(), id);
+    return getAgent(id)!;
+  }
+
+  function deleteAgent(id: string): { deleted: boolean } {
+    const existing = getAgent(id);
+    if (!existing) return { deleted: false };
+    if (existing.isBuiltin) throw new Error('기본 제공 에이전트는 삭제할 수 없어. 초기화를 사용해 줘.');
+    openDb().prepare('DELETE FROM workflow_agents WHERE id = ?').run(id);
+    return { deleted: true };
+  }
+
+  function resetAgent(id: string): WorkflowAgent {
+    const seed = DEFAULT_AGENTS.find((a) => a.id === id);
+    if (!seed) throw new Error('초기화할 기본 에이전트를 찾지 못했어.');
+    openDb().prepare(
+      'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, updated_at = ? WHERE id = ?'
+    ).run(seed.name, seed.description, seed.instructions, seed.permission, Date.now(), id);
+    return getAgent(id)!;
+  }
+
+  function reorderAgents(ids: readonly string[]): WorkflowAgent[] {
+    const sql = openDb();
+    const stmt = sql.prepare('UPDATE workflow_agents SET sort_order = ? WHERE id = ?');
+    ids.forEach((id, idx) => stmt.run(idx, id));
+    return listAgents();
+  }
+
+  function getProjectPref(projectId: string): ProjectWorkflowPref {
+    const key = String(projectId || 'default').trim() || 'default';
+    const row = openDb().prepare('SELECT * FROM project_workflow_prefs WHERE project_id = ?').get(key) as Record<string, unknown> | undefined;
+    if (row) {
+      const wfId = String(row.workflow_id || 'default');
+      const validWf = getWorkflow(wfId) ? wfId : 'default';
+      const mode = VALID_MODES.has(row.orchestration_mode as OrchestrationMode) ? (row.orchestration_mode as OrchestrationMode) : 'balanced';
+      return { projectId: key, workflowId: validWf, orchestrationMode: mode, updatedAt: Number(row.updated_at) || 0 };
+    }
+    return { projectId: key, workflowId: 'default', orchestrationMode: 'balanced', updatedAt: 0 };
+  }
+
+  function setProjectPref(input: { projectId: string; workflowId?: string; orchestrationMode?: OrchestrationMode }): ProjectWorkflowPref {
+    const key = String(input.projectId || 'default').trim() || 'default';
+    const cur = getProjectPref(key);
+    const workflowId = input.workflowId && getWorkflow(input.workflowId) ? input.workflowId : cur.workflowId;
+    const orchestrationMode = input.orchestrationMode && VALID_MODES.has(input.orchestrationMode) ? input.orchestrationMode : cur.orchestrationMode;
+    const now = Date.now();
+    openDb().prepare(
+      'INSERT INTO project_workflow_prefs(project_id, workflow_id, orchestration_mode, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET workflow_id = excluded.workflow_id, orchestration_mode = excluded.orchestration_mode, updated_at = excluded.updated_at'
+    ).run(key, workflowId, orchestrationMode, now);
+    return { projectId: key, workflowId, orchestrationMode, updatedAt: now };
+  }
+
+  function getStateSnapshot(): WorkflowStateSnapshot {
+    const prefRows = openDb().prepare('SELECT * FROM project_workflow_prefs').all() as Record<string, unknown>[];
+    const prefs: Record<string, ProjectWorkflowPref> = {};
+    for (const r of prefRows) {
+      const pid = String(r.project_id);
+      prefs[pid] = {
+        projectId: pid,
+        workflowId: String(r.workflow_id || 'default'),
+        orchestrationMode: (VALID_MODES.has(r.orchestration_mode as OrchestrationMode) ? r.orchestration_mode : 'balanced') as OrchestrationMode,
+        updatedAt: Number(r.updated_at) || 0,
+      };
+    }
+    return { workflows: listWorkflows(false), agents: listAgents(), prefs };
+  }
+
+  // --- Subagent Run Persistence ---
+  function upsertSubagentRun(run: SubagentRunRecord): void {
+    openDb().prepare(`
+      INSERT INTO subagent_runs(
+        id, parent_session_id, parent_adapter_id, parent_subagent_id, project_id, cwd, tag,
+        agent_id, agent_name, harness_id, model, effort, permission_mode, status, stage,
+        failure_reason, external_session_id, transcript_path, brief_summary, result_summary,
+        todo_json, token_total, worktree_path, worktree_branch, started_at, turn_started_at, ended_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        stage = excluded.stage,
+        failure_reason = excluded.failure_reason,
+        external_session_id = COALESCE(excluded.external_session_id, subagent_runs.external_session_id),
+        transcript_path = COALESCE(excluded.transcript_path, subagent_runs.transcript_path),
+        result_summary = COALESCE(excluded.result_summary, subagent_runs.result_summary),
+        todo_json = COALESCE(excluded.todo_json, subagent_runs.todo_json),
+        token_total = excluded.token_total,
+        worktree_path = COALESCE(excluded.worktree_path, subagent_runs.worktree_path),
+        worktree_branch = COALESCE(excluded.worktree_branch, subagent_runs.worktree_branch),
+        turn_started_at = COALESCE(excluded.turn_started_at, subagent_runs.turn_started_at),
+        ended_at = excluded.ended_at,
+        updated_at = excluded.updated_at
+    `).run(
+      run.id, run.parentSessionId, run.parentAdapterId, run.parentSubagentId ?? null, run.projectId ?? null,
+      run.cwd ?? '', run.tag ?? run.agentId, run.agentId, run.agentName, run.harnessId, run.model ?? '', run.effort ?? null,
+      run.permissionMode ?? 'accept-edits', run.status, run.stage ?? run.status, run.failureReason ?? null, run.externalSessionId ?? null,
+      run.transcriptPath ?? null, run.briefSummary || '', run.resultSummary ?? null,
+      run.todo ? JSON.stringify(run.todo) : null, run.tokenTotal || 0,
+      run.worktreePath ?? null, run.worktreeBranch ?? null, run.startedAt ?? Date.now(), run.turnStartedAt ?? null,
+      run.endedAt ?? null, run.updatedAt ?? Date.now()
+    );
+  }
+
+  function listSubagentRuns(parentSessionId?: string): SubagentRunRecord[] {
+    const sql = openDb();
+    const rows = (parentSessionId
+      ? sql.prepare('SELECT * FROM subagent_runs WHERE parent_session_id = ? ORDER BY started_at ASC').all(parentSessionId)
+      : sql.prepare('SELECT * FROM subagent_runs ORDER BY updated_at DESC LIMIT 200').all()) as Record<string, unknown>[];
+    return rows.map(mapSubagentRun);
+  }
+
+  function getSubagentRun(id: string): SubagentRunRecord | null {
+    const row = openDb().prepare('SELECT * FROM subagent_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapSubagentRun(row) : null;
+  }
+
+  function findSubagentByTag(parentSessionId: string, tag: string): SubagentRunRecord | null {
+    const row = openDb().prepare('SELECT * FROM subagent_runs WHERE parent_session_id = ? AND tag = ? ORDER BY updated_at DESC LIMIT 1').get(parentSessionId, tag) as Record<string, unknown> | undefined;
+    return row ? mapSubagentRun(row) : null;
+  }
+
+  function deleteSubagentRunsForParent(parentSessionId: string): number {
+    const res = openDb().prepare('DELETE FROM subagent_runs WHERE parent_session_id = ?').run(parentSessionId) as { changes?: number };
+    return Number(res?.changes || 0);
+  }
+
+  function listSubagentExternalIds(): Set<string> {
+    const rows = openDb().prepare('SELECT harness_id, external_session_id FROM subagent_runs WHERE external_session_id IS NOT NULL').all() as Array<{ harness_id: string; external_session_id: string }>;
+    const set = new Set<string>();
+    for (const r of rows) {
+      set.add(`${r.harness_id}:${r.external_session_id}`);
+      set.add(r.external_session_id);
+    }
+    return set;
+  }
+
+  function markInterruptedRunsOnBoot(): void {
+    const now = Date.now();
+    openDb().prepare(
+      "UPDATE subagent_runs SET status = 'failed', stage = 'process-restart', failure_reason = 'process-restart', ended_at = ?, updated_at = ? WHERE status IN ('starting', 'running', 'waiting_approval')"
+    ).run(now, now);
+  }
+
+  function close(): void {
+    try { db?.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore */ }
+    try { db?.close(); } catch { /* ignore */ }
+    db = undefined;
+  }
+
+  return {
+    openDb,
+    listWorkflows,
+    getWorkflow,
+    saveWorkflow,
+    deleteWorkflow,
+    resetWorkflow,
+    reorderWorkflows,
+    listAgents,
+    getAgent,
+    saveAgent,
+    toggleAgent,
+    deleteAgent,
+    resetAgent,
+    reorderAgents,
+    getProjectPref,
+    setProjectPref,
+    getStateSnapshot,
+    upsertSubagentRun,
+    listSubagentRuns,
+    getSubagentRun,
+    findSubagentByTag,
+    deleteSubagentRunsForParent,
+    listSubagentExternalIds,
+    markInterruptedRunsOnBoot,
+    close,
+  };
+}
+
+export type WorkflowStore = ReturnType<typeof createWorkflowStore>;
+
+export function registerWorkflowRpc(
+  register: (method: string, handler: Handler) => void,
+  publish: Publish,
+  store: WorkflowStore
+): void {
+  const broadcast = () => publish(WORKFLOW_CHANGED, store.getStateSnapshot());
+  register(WORKFLOW_RPC.STATE_GET, () => store.getStateSnapshot());
+  register(WORKFLOW_RPC.PACK_SAVE, (p: any) => { const res = store.saveWorkflow(p || {}); broadcast(); return res; });
+  register(WORKFLOW_RPC.PACK_DELETE, (p: any) => { const res = store.deleteWorkflow(String(p?.id || '')); broadcast(); return res; });
+  register(WORKFLOW_RPC.PACK_RESET, (p: any) => { const res = store.resetWorkflow(String(p?.id || '')); broadcast(); return res; });
+  register(WORKFLOW_RPC.PACK_REORDER, (p: any) => { const res = store.reorderWorkflows(Array.isArray(p?.ids) ? p.ids : []); broadcast(); return res; });
+  register(WORKFLOW_RPC.AGENT_SAVE, (p: any) => { const res = store.saveAgent(p || {}); broadcast(); return res; });
+  register(WORKFLOW_RPC.AGENT_DELETE, (p: any) => { const res = store.deleteAgent(String(p?.id || '')); broadcast(); return res; });
+  register(WORKFLOW_RPC.AGENT_RESET, (p: any) => { const res = store.resetAgent(String(p?.id || '')); broadcast(); return res; });
+  register(WORKFLOW_RPC.AGENT_TOGGLE, (p: any) => { const res = store.toggleAgent(String(p?.id || ''), Boolean(p?.enabled)); broadcast(); return res; });
+  register(WORKFLOW_RPC.AGENT_REORDER, (p: any) => { const res = store.reorderAgents(Array.isArray(p?.ids) ? p.ids : []); broadcast(); return res; });
+  register(WORKFLOW_RPC.PROJECT_PREF_GET, (p: any) => store.getProjectPref(String(p?.projectId || 'default')));
+  register(WORKFLOW_RPC.PROJECT_PREF_SET, (p: any) => { const res = store.setProjectPref(p || {}); broadcast(); return res; });
+}

@@ -48,11 +48,13 @@ import { useContextMenuStore } from '../../src/store/contextMenuStore';
 import { useDynamicSettingsModalStore } from '../../src/plugins/theme-appearance';
 import { workspaceTabTitle } from '../../src/workspaceTitle';
 import type { MobileBridgeHandle, MobileConnectionSnapshot } from './webDeskKernel';
+import { useSubagentStore } from '../../src/plugins/pane-subagent-activity/subagentStore';
+import { MobileSubagentBar, isSubagentWaitingApproval } from './MobileSubagentBar';
 
 export const ALL_MOBILE_PLUGINS: readonly BuiltinPluginPackage[] = [
   ...AGENT_CLIENT_PLUGINS,
   ...SHELL_CLIENT_PLUGINS,
-  ...VISUAL_CLIENT_PLUGINS.filter(({ manifest }) => manifest.id !== 'plugin-studio'),
+  ...VISUAL_CLIENT_PLUGINS.filter(({ manifest }) => manifest.id !== 'plugin-studio' && manifest.id !== 'pane-subagent-activity'),
 ];
 
 type SheetKind = 'none' | 'more' | 'new-tab' | 'tab-actions';
@@ -180,6 +182,7 @@ export const MobileShell: React.FC<{
   const runningSessions = useChatSessionStore((s) => s.runningSessions);
   const permissionPrompts = useChatSessionStore((s) => s.permissionPrompts);
   const questionPrompts = useChatSessionStore((s) => s.questionPrompts);
+  const subagentRunsById = useSubagentStore((s) => s.runsById);
 
   // Sync visualViewport height so soft keyboard never hides composer or header
   useEffect(() => {
@@ -275,18 +278,21 @@ export const MobileShell: React.FC<{
     };
   }, [activeTab, handle.bridge.env.homeDir]);
 
-  // Count other tabs waiting on user approval/question (Orca orange badge on boxed tab counter)
+  // Count other tabs waiting on user approval/question (including subagent approvals)
   const otherTabsNeedYou = useMemo(() => {
     let count = 0;
+    const subRuns = Object.values(subagentRunsById);
     for (const tab of tabs) {
       if (tab.id === activeTab?.id || tab.paneType !== 'chat') continue;
       const sid = (tab.state as ChatTabState)?.sessionId;
-      if (sid && (permissionPrompts[sid] || questionPrompts[sid])) {
+      if (!sid) continue;
+      const subWaiting = subRuns.some((r) => r.parentSessionId === sid && isSubagentWaitingApproval(r));
+      if (permissionPrompts[sid] || questionPrompts[sid] || subWaiting) {
         count += 1;
       }
     }
     return count;
-  }, [tabs, activeTab?.id, permissionPrompts, questionPrompts]);
+  }, [tabs, activeTab?.id, permissionPrompts, questionPrompts, subagentRunsById]);
 
   const openNewPane = (paneType: string, init?: Record<string, unknown>) => {
     if (!primaryGroup) return;
@@ -507,6 +513,11 @@ export const MobileShell: React.FC<{
           </div>
           {(conn.state === 'connecting' || conn.state === 'reconnecting') && <div className="orca-refresh-line" />}
         </header>
+
+        {/* Compact active subagents bar for mobile chat (hides finished runs; tap waiting_approval for modal popup) */}
+        {activeTab?.paneType === 'chat' && (
+          <MobileSubagentBar sessionId={(activeTab.state as ChatTabState)?.sessionId} />
+        )}
 
         {/* Active Single Pane Stage (No Split Screen) */}
         <main className="orca-pane-stage">

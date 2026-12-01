@@ -13,6 +13,7 @@ test('registered paths import native provider records before limits and retain m
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-catalog-'));
   const previousProfile = process.env.BDDEVCREW_HOME;
   process.env.BDDEVCREW_HOME = path.join(sandbox, 'crew-profile');
+  const catalogs = [];
   try {
     const moduleStub = { exports: {} };
     const bundle = buildSync({ stdin: {
@@ -92,7 +93,7 @@ test('registered paths import native provider records before limits and retain m
     ];
     function handlers(sessionSources) {
       const h = new Map();
-      registerProjects((name, fn) => h.set(name, fn), { filename: catalogFile, sessionSources });
+      catalogs.push(registerProjects((name, fn) => h.set(name, fn), { filename: catalogFile, sessionSources }));
       return (method, payload = {}) => h.get(PROJECT_RPC[method])(payload);
     }
     let call = handlers(() => sources);
@@ -122,13 +123,21 @@ test('registered paths import native provider records before limits and retain m
     assert.equal((await call('sessions', { projectId: project.id }))[0].title, '새 채팅');
     recordCrewTitle(names[1], claudeId, '회귀 테스트 제목');
     recordCrewTitle(names[1], claudeId, null);
-    assert.ok(fs.existsSync(catalogFile + '.sessions.json'));
+    assert.ok(fs.existsSync(catalogFile + '.sessions.sqlite'));
 
-    const failed = sources.map((s) => ({ ...s, scan: () => { throw new Error('simulated provider temporarily offline'); } }));
+    let scans = 0;
+    const failed = sources.map((s) => ({ ...s, scan: () => { scans++; throw new Error('simulated provider temporarily offline'); } }));
     call = handlers(() => failed);
     const persisted = await call('sessions', { projectId: project.id });
     assert.deepEqual(persisted.map((r) => r.conversationId), [claudeId, codexId]);
     assert.equal(persisted[0].title, '회귀 테스트 제목');
+    assert.equal(scans, 0);
+    const catalog = catalogs.at(-1);
+    const newId = randomUUID();
+    catalog.record(names[1], { ...persisted[0], conversationId: newId, transcriptPath: claudePath, latestUserRequestAt: Date.now() });
+    assert.equal(catalog.sessionPath(names[1], newId), claudePath);
+    assert.equal((await call('sessions', { projectId: project.id }))[0].conversationId, newId);
+    assert.equal((await call('sessions', { projectId: project.id }))[0].transcriptPath, undefined);
     call = handlers(() => failed.map((s) => ({ ...s, scope: s.scope + '-changed-profile' })));
     assert.deepEqual(await call('sessions', { projectId: project.id }), []);
     assert.deepEqual([agyDb, claudePath, indexDb, codexRollout].map(fingerprint), rawDigests, 'metadata imports did not write provider originals');
@@ -142,6 +151,7 @@ test('registered paths import native provider records before limits and retain m
   } finally {
     if (previousProfile === undefined) delete process.env.BDDEVCREW_HOME;
     else process.env.BDDEVCREW_HOME = previousProfile;
+    catalogs.forEach(catalog => catalog.close());
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });

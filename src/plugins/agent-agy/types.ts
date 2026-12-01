@@ -31,6 +31,12 @@ export interface AgySendPromptRequest {
   effort: string;
   mode: ChatMode;
   images?: string[];
+  isSubagent?: boolean;
+  readOnlyGuard?: boolean;
+  systemPromptAppend?: string;
+  crewMcpUrl?: string;
+  crewMcpToken?: string;
+  crewMcpBridgePath?: string;
 }
 
 export interface AgyRuntimeInfo {
@@ -58,8 +64,9 @@ export interface AgyAgentAdapterHostService {
   watchSession(tabSessionId: string, conversationId: string): SessionMetrics | null;
   unwatchSession(tabSessionId: string): void;
   listSessions(limit?: number): SessionSummary[];
+  resolveSessionPath(conversationId: string): string | null;
   listProjectSessions(roots: readonly string[]): SessionSummary[] | { rows: SessionSummary[]; complete: false } | undefined;
-  loadSession(conversationId: string): AgyLoadedSession;
+  loadSession(conversationId: string, indexedPath?: string): AgyLoadedSession;
   getQuota(force?: boolean): Promise<AccountQuotaSnapshot>;
   listModels(force?: boolean): Promise<AgyModelOption[]>;
   getRuntimeInfo(): AgyRuntimeInfo;

@@ -108,6 +108,8 @@ test('durable history strips only the admitted first directive and exact assigne
   const attached = [{ role:'user',text:'[첨부 파일: notes.txt]\r\n\r\n'+directive+'\r\n'+question },raw[2]];
   assert.ok(hasRecordedCrewQuestion(attached[0].text));
   assert.equal(hideCrewTitleInHistory(attached,title)[0].text,'[첨부 파일: notes.txt]\r\n\r\n'+question);
+  const legacy = [{ role:'user', text:'아래 프롬프트를 파악해서 20자 내외의 적절한 제목을 <title>제목</title> 형식으로 먼저 출력해줘\n'+question },raw[2]];
+  assert.equal(hideCrewTitleInHistory(legacy,title)[0].text,question);
 });
 
 test('malformed title, absent title, or unchanged imported session cannot create a new title', async () => {

@@ -12,7 +12,7 @@ import { AgyPluginBridge } from './bridge';
 import { ensureBundledAgyPluginsInstalled } from './bundledPlugins';
 import { AgyQuotaService } from './quota';
 import { AgyRuntimeAssetProvider } from './runtimeAssets';
-import { analyzeSingleSession, listRecentSessions, loadTranscriptMessages } from './transcript';
+import { analyzeSingleSession, listRecentSessions, loadTranscriptMessages, resolveTranscriptPath } from './transcript';
 import { listAntigravityProjectSessions } from './projectCatalog';
 
 export const agentAgyHostPlugin: HostPluginModule<AgyPluginConfig> = {
@@ -82,9 +82,10 @@ export const agentAgyHostPlugin: HostPluginModule<AgyPluginConfig> = {
       watchSession: (tabSessionId, conversationId) => bridge.watchSession(tabSessionId, conversationId),
       unwatchSession: (tabSessionId) => bridge.unwatchSession(tabSessionId),
       listSessions: (limit = 40) => listRecentSessions(limit),
+      resolveSessionPath: resolveTranscriptPath,
       listProjectSessions: (roots) => listAntigravityProjectSessions(roots),
-      loadSession: (conversationId) => ({
-        messages: loadTranscriptMessages(conversationId),
+      loadSession: (conversationId, indexedPath) => ({
+        messages: loadTranscriptMessages(conversationId, indexedPath),
         metrics: analyzeSingleSession(conversationId, quota.getCachedSnapshot()),
       }),
       getQuota: async (force = false) => {
@@ -118,9 +119,9 @@ export const agentAgyHostPlugin: HostPluginModule<AgyPluginConfig> = {
       AGY_RPC.SESSIONS_LIST,
       (payload) => adapterService.listSessions(payload?.limit ?? 40)
     );
-    ctx.rpc.handle<{ conversationId: string }, ReturnType<typeof adapterService.loadSession>>(
+    ctx.rpc.handle<{ conversationId: string; indexedPath?: string }, ReturnType<typeof adapterService.loadSession>>(
       AGY_RPC.SESSIONS_LOAD,
-      (payload) => adapterService.loadSession(payload.conversationId)
+      (payload) => adapterService.loadSession(payload.conversationId, payload.indexedPath)
     );
     ctx.rpc.handle<{ tabSessionId: string; conversationId: string }>(
       AGY_RPC.SESSIONS_WATCH,

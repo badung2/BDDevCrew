@@ -287,45 +287,6 @@ export const paneLauncherClient: ClientPluginModule = {
       },
     });
 
-    ctx.slots.register('titlebar.actions', {
-      id: 'split-right',
-      zone: 'right',
-      order: 30,
-      Component: () => (
-        <button
-          type="button"
-          onClick={() => {
-            const focused = useLayoutStore.getState().focusedGroupId;
-            useLayoutStore.getState().splitGroup(focused, 'h', 'launcher');
-          }}
-          className="p-1.5 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors"
-          style={{ color: 'var(--muted)' }}
-          title="오른쪽으로 분할 (⌘D) — 새 창 선택"
-        >
-          <Columns2 size={15} />
-        </button>
-      ),
-    });
-
-    ctx.slots.register('titlebar.actions', {
-      id: 'split-down',
-      zone: 'right',
-      order: 35,
-      Component: () => (
-        <button
-          type="button"
-          onClick={() => {
-            const focused = useLayoutStore.getState().focusedGroupId;
-            useLayoutStore.getState().splitGroup(focused, 'v', 'launcher');
-          }}
-          className="p-1.5 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors"
-          style={{ color: 'var(--muted)' }}
-          title="아래로 분할 (⌘⇧D) — 새 창 선택"
-        >
-          <Rows2 size={15} />
-        </button>
-      ),
-    });
   },
 };
 

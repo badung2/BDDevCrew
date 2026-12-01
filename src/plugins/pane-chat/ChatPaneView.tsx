@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRight,
   AtSign,
   Check,
@@ -50,6 +51,8 @@ import { PinnedA2uiDock } from './a2ui/Answer';
 import { parseA2uiFences, type A2uiSegment } from '../../shared/a2ui';
 import { ComposerAttachmentStrip } from './AttachmentThumbnail';
 import { ModelPickerPopover } from './ModelPickerPopover';
+import { WorkflowRulePicker } from './WorkflowRulePicker';
+import { useSubagentStore } from '../pane-subagent-activity/subagentStore';
 import { QuestionPromptCard } from './QuestionPromptCard';
 import { PermissionPromptCard } from './PermissionPromptCard';
 import { useChatSessionStore, type ChatTabState, type QueuedPromptItem } from './chatStore';
@@ -228,7 +231,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const [editingQueueText, setEditingQueueText] = useState('');
   const [pendingSwitch, setPendingSwitch] = useState<{ patch: Partial<ChatTabState>; label: string } | null>(null);
   const [unpinnedStepsMsgId, setUnpinnedStepsMsgId] = useState<string | null>(null);
-  const [unpinnedA2uiMsgId, setUnpinnedA2uiMsgId] = useState<string | null>(null);
+  const [a2uiPin, setA2uiPin] = useState<{ sessionId: string; messageId: string; pinned: boolean }>();
 
   const pinnedSteps = useMemo(() => {
     const last = messages.at(-1);
@@ -241,15 +244,18 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const pinnedA2ui = useMemo(() => {
     if (isRunning) return null;
     const last = messages.at(-1);
-    if (!last || last.role !== 'assistant' || last.streaming || unpinnedA2uiMsgId === last.id) return null;
-    const finalText = (last.blocks?.slice().reverse().find((b) => b.type === 'text' && b.text.trim()) as { type: 'text'; text: string } | undefined)?.text ?? last.text;
-    if (!finalText || (!finalText.includes('a2ui') && !finalText.includes('<a2ui-json>'))) return null;
-    const surfaces = parseA2uiFences(finalText).filter(
-      (seg): seg is Extract<A2uiSegment, { type: 'surface' }> => seg.type === 'surface'
+    if (!last || last.role !== 'assistant' || last.streaming) return null;
+    const manual = a2uiPin?.sessionId === sessionId && a2uiPin.messageId === last.id ? a2uiPin.pinned : undefined;
+    if (!(manual ?? (cfg.a2uiAutoPin !== false))) return null;
+    const blocks = last.blocks?.flatMap((block) => block.type === 'text' && block.text.trim() ? [block.text] : []);
+    const surfaces = (blocks?.length ? blocks : [last.text]).flatMap((text) =>
+      /a2ui/i.test(text) ? parseA2uiFences(text).filter(
+        (seg): seg is Extract<A2uiSegment, { type: 'surface' }> => seg.type === 'surface',
+      ) : [],
     );
     if (surfaces.length === 0) return null;
     return { messageId: last.id, surfaces };
-  }, [messages, isRunning, unpinnedA2uiMsgId]);
+  }, [messages, isRunning, a2uiPin, sessionId, cfg.a2uiAutoPin]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
@@ -258,6 +264,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const smoothScrollRafRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
   const lastScrollTopRef = useRef(0);
+  const scrollAnchorMsgCountRef = useRef(0);
+  const [scrollAway, setScrollAway] = useState<{ active: boolean; newMessages: number; belowLines: number }>({ active: false, newMessages: 0, belowLines: 0 });
   const initialBottomSettledRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -337,6 +345,23 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     smoothScrollRafRef.current = requestAnimationFrame(step);
   }, [cancelSmoothScroll]);
 
+  const updateScrollAway = useCallback((msgCount: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    if (dist < 48) {
+      setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
+      return;
+    }
+    const belowLines = Math.max(1, Math.round(dist / 22));
+    const newMessages = Math.max(0, msgCount - scrollAnchorMsgCountRef.current);
+    setScrollAway((prev) =>
+      prev.active && prev.newMessages === newMessages && prev.belowLines === belowLines
+        ? prev
+        : { active: true, newMessages, belowLines }
+    );
+  }, []);
+
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -345,26 +370,47 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     const isProgrammatic = smoothScrollRafRef.current !== null || performance.now() < programmaticScrollUntilRef.current;
     if (dist < 48) {
       stickToBottomRef.current = true;
+      scrollAnchorMsgCountRef.current = messages.length;
+      setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
     } else if (!isProgrammatic && curTop < lastScrollTopRef.current - 2) {
+      if (stickToBottomRef.current) {
+        scrollAnchorMsgCountRef.current = messages.length;
+      }
       stickToBottomRef.current = false;
+      updateScrollAway(messages.length);
+    } else if (!stickToBottomRef.current) {
+      updateScrollAway(messages.length);
     }
     lastScrollTopRef.current = curTop;
-  }, []);
+  }, [messages.length, updateScrollAway]);
 
   const handleTranscriptUserScrollIntent = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
+      if (stickToBottomRef.current) {
+        scrollAnchorMsgCountRef.current = messages.length;
+      }
       stickToBottomRef.current = false;
       cancelSmoothScroll();
+      updateScrollAway(messages.length);
     }
-  }, [cancelSmoothScroll]);
+  }, [cancelSmoothScroll, messages.length, updateScrollAway]);
 
   useEffect(() => () => cancelSmoothScroll(), [cancelSmoothScroll]);
 
   useEffect(() => {
     stickToBottomRef.current = true;
     initialBottomSettledRef.current = false;
+    scrollAnchorMsgCountRef.current = 0;
+    setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
   }, [sessionId]);
 
+  const subagentRunsById = useSubagentStore((s) => s.runsById);
+  const ensureSubagentSub = useSubagentStore((s) => s.ensureSubscribed);
+  const openSubagentPane = useSubagentStore((s) => s.openActivityPane);
+  const resolveSubagentPerm = useSubagentStore((s) => s.resolvePermission);
+  const resolveSubagentQ = useSubagentStore((s) => s.resolveQuestion);
+  useEffect(() => { ensureSubagentSub(); }, [ensureSubagentSub]);
+  const pendingSubagentAttention = useMemo(() => Object.values(subagentRunsById).filter((r) => r.parentSessionId === sessionId && (r.pendingApproval || r.pendingQuestion)), [subagentRunsById, sessionId]);
   const lastMessage = messages[messages.length - 1];
   const prevMsgCountRef = useRef(0);
   useEffect(() => {
@@ -373,8 +419,10 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     prevMsgCountRef.current = nextCount;
     const isInitialHydration = !initialBottomSettledRef.current && nextCount > 0;
     const isBulkLoad = prevCount === 0 && nextCount > 1;
-    if (nextCount > prevCount) {
+    if (nextCount > prevCount && lastMessage?.role === 'user') {
       stickToBottomRef.current = true;
+      scrollAnchorMsgCountRef.current = nextCount;
+      setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
     }
     if (isInitialHydration || isBulkLoad) {
       initialBottomSettledRef.current = true;
@@ -390,6 +438,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     }
     if (stickToBottomRef.current) {
       smoothScrollToBottom();
+    } else {
+      updateScrollAway(nextCount);
     }
   }, [
     messages.length,
@@ -402,6 +452,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     pinnedA2ui?.messageId,
     pinnedSteps?.messageId,
     smoothScrollToBottom,
+    updateScrollAway,
   ]);
 
   useEffect(() => {
@@ -1361,6 +1412,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   translateThinking={Boolean(cfg.translateThinking)}
                   hideInlineSteps={pinnedSteps?.messageId === m.id}
                   hideInlineA2ui={pinnedA2ui?.messageId === m.id}
+                  onA2uiPin={!isRunning && m.id === messages.at(-1)?.id
+                    ? () => setA2uiPin({ sessionId, messageId: m.id, pinned: true }) : undefined}
                   cwd={state.cwd}
                   groupId={groupId}
                   onA2uiAction={m.id === messages.at(-1)?.id && externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt
@@ -1402,7 +1455,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
           {pinnedA2ui && (
             <PinnedA2uiDock
               surfaces={pinnedA2ui.surfaces}
-              onUnpin={() => setUnpinnedA2uiMsgId(pinnedA2ui.messageId)}
+              onUnpin={() => setA2uiPin({ sessionId, messageId: pinnedA2ui.messageId, pinned: false })}
               onAction={externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt
                 ? (action) => void useChatSessionStore.getState().sendA2uiAction({
                   sessionId, messageId: pinnedA2ui.messageId, adapterId, externalSessionId, hostId,
@@ -1491,6 +1544,38 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
           {permissionPrompt && <PermissionPromptCard prompt={permissionPrompt}
             onRespond={(option) => void respondPermission(sessionId, permissionPrompt.requestId, option)} />}
+
+          {/* 서브에이전트 승인·질문 버블링 도킹 (데스크톱 전용; 모바일은 상단 활동바 모달 팝업으로 처리) */}
+          {hostId !== 'mobile-remote' && pendingSubagentAttention.map((sub) => (
+            <div key={sub.id} className="space-y-1">
+              <div className="flex items-center justify-between px-1 text-[11px]">
+                <span className="font-medium" style={{ color: 'var(--warn)' }}>
+                  서브에이전트 승인 요청 · {sub.agentName} ({sub.tag})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openSubagentPane(sessionId, sub.id)}
+                  className="underline cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  활동창에서 보기
+                </button>
+              </div>
+              {sub.pendingApproval && (
+                <PermissionPromptCard
+                  prompt={sub.pendingApproval}
+                  onRespond={(opt) => void resolveSubagentPerm(sub.id, sub.pendingApproval!.requestId, opt)}
+                />
+              )}
+              {sub.pendingQuestion && (
+                <QuestionPromptCard
+                  prompt={sub.pendingQuestion}
+                  onSubmit={(ans) => void resolveSubagentQ(sub.id, sub.pendingQuestion!.requestId, ans)}
+                  onCancel={() => void resolveSubagentQ(sub.id, sub.pendingQuestion!.requestId, null)}
+                />
+              )}
+            </div>
+          ))}
 
           {authPrompt && (
             <div
@@ -1642,6 +1727,36 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {scrollAway.active && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  stickToBottomRef.current = true;
+                  scrollAnchorMsgCountRef.current = messages.length;
+                  setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
+                  smoothScrollToBottom(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors hover:bg-[var(--surface)]"
+                style={{
+                  background: 'var(--card)',
+                  borderColor: scrollAway.newMessages > 0 || isRunning ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)',
+                  color: scrollAway.newMessages > 0 || isRunning ? 'var(--accent)' : 'var(--fg-soft)',
+                }}
+                title="클릭하여 채팅 맨 아래로 이동"
+              >
+                <ArrowDown size={13} className="shrink-0" />
+                <span>
+                  {scrollAway.newMessages > 0
+                    ? `새 메시지 ${scrollAway.newMessages}개 · 약 ${scrollAway.belowLines}줄 아래`
+                    : isRunning
+                      ? `응답 진행 중 · 약 ${scrollAway.belowLines}줄 아래`
+                      : `맨 아래로 · 약 ${scrollAway.belowLines}줄 아래`}
+                </span>
+              </button>
             </div>
           )}
 
@@ -2217,6 +2332,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   <FolderOpen size={12} className="shrink-0" />
                   <span className="truncate">{state.projectLabel || state.cwd.split(/[\\/]/).pop() || '/'}</span>
                 </button>
+
+                {/* 워크플로우 작업 규칙 · 위임 모드 선택 + ? 기본값 안내 */} 
+                <WorkflowRulePicker projectKey={state.projectOwnerKey || state.cwd || 'default'} />
 
                 {/* 동적 플러그인 슬롯: chat:composer-badge (런타임 자산 배지, 외부 로컬 타이머 배지 등) */}
                 <div className="hidden @[480px]:flex items-center gap-1 shrink-0">

@@ -1,6 +1,7 @@
 import { mergeRemoteHistory, sanitizeChatHistory } from './remoteHistory';
 import { formatA2uiActionPrompt, prepareA2uiPrompt, type A2uiAction } from '../../shared/a2ui';
-import { CREW_NEUTRAL_TITLE, prependCrewTitleDirective } from '../../shared/crewTitle';
+import { CREW_NEUTRAL_TITLE, extractStandaloneCrewTitle, prependCrewTitleDirective, readLeadingCrewTitle } from '../../shared/crewTitle';
+import { useWorkflowStore } from '../workflow/workflowStore';
 import { create } from 'zustand';
 import { serverProjectIdForHost } from '../../shared/projectProtocol';
 import {
@@ -494,6 +495,10 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
           effort: state.effort,
           mode: state.mode,
           images,
+          ...(() => {
+            const pref = useWorkflowStore.getState().getProjectPref(state.projectOwnerKey || state.cwd || 'default');
+            return { workflowId: pref.workflowId, orchestrationMode: pref.orchestrationMode };
+          })(),
         }
       );
 
@@ -1190,6 +1195,28 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             blocks,
             streaming: true,
           };
+        }
+        // Defensive client-side strip for first turn if a <title>...</title> tag still slipped through
+        const tabState = cbs?.findTabBySessionId(sid)?.state;
+        if (tabState?.crewTitleManaged && list.length <= 2) {
+          const cur = list[list.length - 1];
+          if (cur && cur.role === 'assistant' && cur.text.includes('</title>')) {
+            const lead = readLeadingCrewTitle(cur.text, true);
+            const hit = lead.kind === 'title' ? lead : extractStandaloneCrewTitle(cur.text);
+            if (hit) {
+              cbs?.updateTabTitleBySession(sid, hit.title);
+              const cleanedText = cur.text.slice(0, hit.start) + cur.text.slice(hit.end);
+              const cleanedBlocks = (cur.blocks || []).flatMap((b) => {
+                if (b.type !== 'text' || !b.text.includes('</title>')) return [b];
+                const bl = readLeadingCrewTitle(b.text, true);
+                const bh = bl.kind === 'title' ? bl : extractStandaloneCrewTitle(b.text);
+                if (!bh) return [b];
+                const nextB = b.text.slice(0, bh.start) + b.text.slice(bh.end);
+                return nextB ? [{ ...b, text: nextB }] : [];
+              });
+              list[list.length - 1] = { ...cur, text: cleanedText, blocks: cleanedBlocks };
+            }
+          }
         }
         return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
       });

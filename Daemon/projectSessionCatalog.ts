@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { SessionSummary } from '../src/shared/types';
 import {
   projectSessionKey, matchingServerProject, type ProjectEntry, type SessionVisibilityMap,
@@ -14,20 +16,7 @@ export interface ProjectSessionSource {
   scan(roots: readonly string[]): Promise<SessionSummary[] | PartialProjectSessions | undefined> | SessionSummary[] | PartialProjectSessions | undefined;
 }
 
-type Snapshot = Record<string, { scope: string; rows: SessionSummary[] }>;
-const MAX_CACHE_BYTES = 8 * 1024 * 1024;
-const MAX_CACHED_PER_PROJECT = 200;
 const activity = (row: SessionSummary) => row.latestUserRequestAt ?? row.updatedAt;
-
-function getSnapshot(file: string): Snapshot {
-  try {
-    if (fs.statSync(file).size > MAX_CACHE_BYTES) return {};
-    const stored: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Snapshot : {};
-  } catch {
-    return {};
-  }
-}
 
 function scoped(rows: unknown, adapterId: string, projects: ProjectEntry[]) {
   if (!Array.isArray(rows)) return [];
@@ -46,6 +35,7 @@ function scoped(rows: unknown, adapterId: string, projects: ProjectEntry[]) {
       updatedAt: item.updatedAt, currentContext: item.currentContext || 0,
       model: typeof item.model === 'string' ? item.model.slice(0, 128) : '',
       latestUserRequestAt: item.latestUserRequestAt, latestAssistantResponseAt: item.latestAssistantResponseAt,
+      transcriptPath: typeof item.transcriptPath === 'string' && path.isAbsolute(item.transcriptPath) ? item.transcriptPath : undefined,
     });
   }
   return found;
@@ -54,67 +44,74 @@ function scoped(rows: unknown, adapterId: string, projects: ProjectEntry[]) {
 export function createProjectSessionCatalog(
   file: string,
   getSources: () => ProjectSessionSource[],
-  save: (file: string, data: unknown) => void,
+  isExcludedSession?: (adapterId: string, conversationId: string) => boolean,
 ) {
-  let snapshot = getSnapshot(file);
-  const pending = new Map<string, Promise<SessionSummary[]>>();
-
-  function collect(projects: ProjectEntry[]) {
-    const roots = projects.map((p) => p.path);
-    const sources = getSources();
-    const key = JSON.stringify([roots, sources.map(({ adapterId, scope }) => [adapterId, scope])]);
-    const running = pending.get(key);
-    if (running) return running;
-    const task = (async () => {
-      const scans = await Promise.all(sources.map(async (source) => {
-        try { return await source.scan(roots); } catch { return undefined; }
-      }));
-      // Reconcile with the most recent snapshot, not the value captured before awaiting scanners.
-      const next = { ...snapshot };
-      const all = sources.flatMap(({ adapterId, scope }, index) => {
-        const rows = scans[index];
-        const retained = snapshot[adapterId]?.scope === scope ? snapshot[adapterId].rows : [];
-        if (!rows) return scoped(retained, adapterId, projects);
-        const supplied = Array.isArray(rows) ? rows : rows.rows;
-        const byId = new Map(supplied.map((row) => [row.conversationId, row]));
-        if (!Array.isArray(rows)) for (const row of retained) {
-          if (!byId.has(row.conversationId)) byId.set(row.conversationId, row);
+  let db: DatabaseSync | undefined;
+  const database = () => {
+    if (db) return db;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const opened = new DatabaseSync(file);
+    try {
+      opened.exec(`PRAGMA busy_timeout=3000;
+        CREATE TABLE IF NOT EXISTS session_index (adapter TEXT, scope TEXT, project TEXT, id TEXT, metadata TEXT NOT NULL, PRIMARY KEY(adapter, scope, project, id));
+        CREATE TABLE IF NOT EXISTS session_imports (adapter TEXT, scope TEXT, project TEXT, PRIMARY KEY(adapter, scope, project));
+        CREATE INDEX IF NOT EXISTS session_lookup ON session_index(adapter, scope, id);`);
+    } catch (error) { opened.close(); throw error; }
+    return db = opened;
+  };
+  const pending = new Map<string, Promise<void>>();
+  const upsert = (sql: DatabaseSync, scope: string, row: SessionSummary) => {
+    const old = sql.prepare('SELECT metadata FROM session_index WHERE adapter=? AND scope=? AND project=? AND id=?')
+      .get(row.adapterId!, scope, row.projectId, row.conversationId);
+    const previous = old ? JSON.parse(String(old.metadata)) as SessionSummary : undefined;
+    const newer = previous && activity(previous) > activity(row) ? previous : row;
+    const next = { ...newer, transcriptPath: newer.transcriptPath ?? row.transcriptPath ?? previous?.transcriptPath,
+      title: newer.title === '새 채팅' ? previous?.title ?? newer.title : newer.title,
+      latestAssistantResponseAt: newer.latestAssistantResponseAt ?? previous?.latestAssistantResponseAt };
+    sql.prepare('INSERT OR REPLACE INTO session_index VALUES (?, ?, ?, ?, ?)').run(row.adapterId!, scope, row.projectId, row.conversationId, JSON.stringify(next));
+  };
+  function importOnce(source: ProjectSessionSource, project: ProjectEntry) {
+    const { adapterId, scope } = source;
+    const key = JSON.stringify([adapterId, scope, project.id]);
+    const existing = pending.get(key);
+    if (existing) return existing;
+    if (database().prepare('SELECT 1 FROM session_imports WHERE adapter=? AND scope=? AND project=?').get(adapterId, scope, project.id)) return;
+    const task = Promise.resolve().then(async () => {
+      let result;
+      try { result = await source.scan([project.path]); } catch { return; }
+      if (!result) return;
+      const sql = database();
+      sql.exec('BEGIN IMMEDIATE');
+      try {
+        for (const row of scoped(Array.isArray(result) ? result : result.rows, adapterId, [project])) {
+          if (row.projectId === project.id) upsert(sql, scope, row);
         }
-        const matches = scoped([...byId.values()], adapterId, projects);
-        const counts = new Map<string, number>();
-        const kept = matches.filter((row) => {
-          const n = counts.get(row.projectId) ?? 0;
-          counts.set(row.projectId, n + 1);
-          return n < MAX_CACHED_PER_PROJECT;
-        });
-        next[adapterId] = { scope, rows: kept };
-        return matches;
-      });
-      const json = JSON.stringify(next);
-      if (Buffer.byteLength(json) <= MAX_CACHE_BYTES && json !== JSON.stringify(snapshot)) {
-        try {
-          save(file, next);
-          snapshot = next;
-        } catch { /* A valid live list is useful even if its local cache cannot be saved. */ }
-      }
-      return all;
-    })().finally(() => pending.delete(key));
+        if (Array.isArray(result)) sql.prepare('INSERT OR IGNORE INTO session_imports VALUES (?, ?, ?)').run(adapterId, scope, project.id);
+        sql.exec('COMMIT');
+      } catch (error) { sql.exec('ROLLBACK'); throw error; }
+    }).finally(() => pending.delete(key));
     pending.set(key, task);
     return task;
   }
-
-  return async (
+  const list = async (
     projects: ProjectEntry[], projectId: string | undefined, limit: number, readVisibility: () => SessionVisibilityMap,
   ): Promise<SessionSummary[]> => {
-    if (!projects.length) return [];
-    const rows = await collect(projects);
+    const selected = projects.filter(project => !projectId || project.id === projectId);
+    if (!selected.length) return [];
+    const sources = getSources();
+    await Promise.all(sources.flatMap(source => selected.map(project => importOnce(source, project))));
+    const rows = sources.flatMap(({ adapterId, scope }) => selected.flatMap(project =>
+      database().prepare('SELECT metadata FROM session_index WHERE adapter=? AND scope=? AND project=?')
+        .all(adapterId, scope, project.id).map(row => JSON.parse(String(row.metadata)) as SessionSummary)));
     const visibility = readVisibility();
     const byId = new Map(projects.map((project) => [project.id, project]));
     const counts = new Map<string, number>();
     return rows.sort((a, b) => activity(b) - activity(a)).flatMap((row) => {
       const project = byId.get(row.projectId);
-      if (!project || projectId && row.projectId !== projectId) return [];
-      const state = visibility[projectSessionKey(row.adapterId || 'agent-agy', row.conversationId)];
+      if (!project || matchingServerProject(projects, row.cwd ?? '')?.id !== project.id) return [];
+      const aid = row.adapterId || 'agent-agy';
+      if (isExcludedSession?.(aid, row.conversationId)) return [];
+      const state = visibility[projectSessionKey(aid, row.conversationId)];
       if (state === 'removed' || state === 'hidden' && !project.showHidden) return [];
       const count = counts.get(project.id) ?? 0;
       if (count >= limit) return [];
@@ -122,7 +119,18 @@ export function createProjectSessionCatalog(
       let title: string | null | undefined;
       try { title = getCrewTitle(row.adapterId || 'agent-agy', row.conversationId); }
       catch { /* A damaged optional title map should not hide the sessions. */ }
-      return [title === undefined ? row : { ...row, title: title ?? '새 채팅' }];
+      const { transcriptPath: _privatePath, ...visible } = row;
+      return [{ ...visible, projectLabel: project.name, ...(title === undefined ? {} : { title: title ?? '새 채팅' }) }];
     });
   };
+  return { list, record(projects: ProjectEntry[], adapterId: string, row: SessionSummary) {
+    const source = getSources().find(source => source.adapterId === adapterId);
+    const matched = scoped([row], adapterId, projects)[0];
+    if (source && matched) upsert(database(), source.scope, matched);
+  }, path(adapterId: string, conversationId: string) {
+    const source = getSources().find(item => item.adapterId === adapterId);
+    if (!source) return undefined;
+    const row = database().prepare('SELECT metadata FROM session_index WHERE adapter=? AND scope=? AND id=? ORDER BY rowid DESC LIMIT 1').get(adapterId, source.scope, conversationId);
+    return row ? (JSON.parse(String(row.metadata)) as SessionSummary).transcriptPath : undefined;
+  }, close() { db?.close(); db = undefined; } };
 }

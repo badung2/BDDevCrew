@@ -252,13 +252,6 @@ const pluginStudioClient: ClientPluginModule = {
       Component: SidebarStudioEntryButton,
     });
 
-    // 3. Register Titlebar quick open & UI X-Ray toggle buttons
-    ctx.slots.register('titlebar.actions', {
-      id: 'plugin-studio-titlebar',
-      zone: 'right',
-      order: 15,
-      Component: TitlebarVisualControls,
-    });
 
     // 4. Register Full-Window Studio Overlay, UI X-Ray Overlay & Toast HUD in overlay.layer
     ctx.slots.register('overlay.layer', {

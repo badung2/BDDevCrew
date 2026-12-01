@@ -9,12 +9,16 @@ import { writeError } from './log';
 import { DEFAULT_SERV_PORT, LOCAL_SERV_PATH, reserveDaemon } from './localServ';
 import { createMobileHttp, MOBILE_WS_PATH } from './mobileHttp';
 import path from 'node:path';
+import { runningVersion } from './management';
+
+declare const __BUILD_TIME__: string;
 
 type Frame = { id?: string; method?: string; payload?: unknown; since?: number; clientId?: string; daemonId?: string };
 type Emit = (message: any) => void;
 
 async function main() {
   const local = process.argv.includes('--local');
+  if (!local) console.log(`[${runningVersion}]-[${typeof __BUILD_TIME__ === 'undefined' ? '빌드 시각 미상' : __BUILD_TIME__}]`);
   const port = Number(process.env.BDDEVCREW_PORT || DEFAULT_SERV_PORT);
   if (!local && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw new Error('Invalid BDDEVCREW_PORT');
   const localEndpoint = reserveDaemon(local ? null : port);
@@ -65,7 +69,7 @@ async function main() {
       || typeof msg.method !== 'string' || !/^[a-z][a-z0-9-]*:[a-zA-Z0-9.-]{1,65}$/.test(msg.method)) return;
     const { id, method } = msg as Required<Frame>;
     // Authentication and OS dialogs stay local. Remote uses accounts already signed in on host.
-    if (!trustedLocal && (method.includes(':auth.') || method.endsWith('.toggle'))) {
+    if (!trustedLocal && (method.includes(':auth.') || (method.endsWith('.toggle') && !method.startsWith('workflow:')))) {
       emit({ id, error: '이 설정은 서버에서 직접 변경해야 해.' });
       return;
     }
@@ -144,7 +148,16 @@ async function main() {
     if (mobile && (req.url === '/mobile' || req.url?.startsWith('/mobile/'))) { void mobile.handle(req, res); }
     else res.writeHead(404).end();
   });
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 8 * 1024 * 1024,
+    perMessageDeflate: {
+      threshold: 1024,
+      clientNoContextTakeover: true,
+      serverNoContextTakeover: true,
+      concurrencyLimit: 8,
+    },
+  });
   const expected = Buffer.from('Bearer ' + pairing);
   const localExpected = Buffer.from('Bearer ' + localEndpoint!.key);
   const equals = (a: Buffer, b: Buffer) => a.length === b.length && timingSafeEqual(a, b);
@@ -183,7 +196,7 @@ async function main() {
     ws.on('pong', () => { alive = true; });
     const emit: Emit = (frame) => {
       if (ws.readyState !== 1) return;
-      if (ws.bufferedAmount > 4_000_000) { ws.terminate(); return; }
+      if (ws.bufferedAmount > 12_000_000) { ws.terminate(); return; }
       ws.send(JSON.stringify(frame));
     };
     ws.on('message', (data: Buffer) => {

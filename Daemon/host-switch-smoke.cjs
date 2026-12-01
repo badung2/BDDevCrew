@@ -109,6 +109,7 @@ const verify = async (p,label,profile,effort) => {
  assert.equal(title,true);
  await p.evalJS("Array.from(document.querySelectorAll('button')).find(x=>x.innerText.trim()==='새 대화')?.click(); true");
  await until(()=>p.evalJS("Boolean(document.querySelector('[title^=\"새 채팅 (더블클릭\"]'))"));
+ await until(()=>p.evalJS("Boolean(document.querySelector('button[aria-label=\"Client에서 새 대화\"]'))"));
  await p.evalJS("document.querySelector('button[aria-label=\"Client에서 새 대화\"]')?.click();true");
  await until(()=>p.evalJS("Array.from(document.querySelectorAll('span')).filter(x=>x.textContent==='새 채팅 - Client').length >= 2"));
  console.log('version breadcrumb and project chat titles verified');

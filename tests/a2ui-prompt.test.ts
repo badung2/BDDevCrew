@@ -23,6 +23,7 @@ function plain(raw: string) {
 
 test('A2UI is default-off; only opted in natural prompts change and originals round-trip', () => {
   assert.equal(PANE_CHAT_MANIFEST.configSchema?.find((field) => field.key === 'a2uiEnabled')?.defaultValue, false);
+  assert.equal(PANE_CHAT_MANIFEST.configSchema?.find((field) => field.key === 'a2uiAutoPin')?.defaultValue, true);
   const user = '한국어 줄\r\nSecond line';
   assert.deepEqual(prepareA2uiPrompt(user, false), { prompt: user, a2uiEnabled: false });
   assert.deepEqual(prepareA2uiPrompt('/compact', true), { prompt: '/compact', a2uiEnabled: false });

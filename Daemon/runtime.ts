@@ -1,4 +1,10 @@
 import os from 'node:os';
+import { applyTranscriptWindow, createTranscriptLoadCache } from './transcriptWindow';
+import { createWorkflowStore, registerWorkflowRpc } from './workflows';
+import { composeLeadWorkflowPrompt } from './workflowSeeds';
+import { createCrewMcpServer } from './crewMcpServer';
+import { createSubagentOrchestrator } from './subagentOrchestrator';
+import type { AgentEvent, ChatMode } from '../src/shared/types';
 import { KernelConfigStore } from '../electron/kernel/configStore';
 import { agentAgyHostPlugin } from '../electron/plugins/agent-agy/host';
 import { agentClaudeHostPlugin } from '../electron/plugins/agent-claude/host';
@@ -31,8 +37,6 @@ export type Handler = (p: any, caller: RuntimeCaller) => unknown;
 
 export async function createRuntime(publish: Publish) {
   const methods = new Map<string, Handler>();
-  const turns = createTurnInventory(publish, recordCrewTitle);
-  methods.set('daemon:work.turns', turns.list);
   const disposers: Disposer[] = [];
   const connectionDisposers: Array<(id: string) => void> = [];
   const fileOperations = registerFiles((method, handler) => methods.set(method, handler));
@@ -42,8 +46,22 @@ export async function createRuntime(publish: Publish) {
   const management = createManagement();
   disposers.push(config.startExternalWatcher());
   const projectHistoryProviders = new Map<string, AgentAdapterHostService>();
-  registerProjects((method, handler) => methods.set(method, handler), {
+  const workflowStore = createWorkflowStore();
+  workflowStore.markInterruptedRunsOnBoot();
+  registerWorkflowRpc((method, handler) => methods.set(method, handler), publish, workflowStore);
+  disposers.push(() => workflowStore.close());
+  let deleteSubagentParent: ((parentId: string) => void) | undefined;
+  const projects = registerProjects((method, handler) => methods.set(method, handler), {
     seed: () => config.getPluginConfig('sidebar-workspace').projectFolders, publish,
+    isExcludedSession: (adapterId, conversationId) => {
+      try {
+        const excluded = workflowStore.listSubagentExternalIds();
+        return excluded.has(`${adapterId}:${conversationId}`) || excluded.has(conversationId);
+      } catch { return false; }
+    },
+    onSessionRemoved: (_adapterId, conversationId) => {
+      try { deleteSubagentParent?.(conversationId); } catch { /* ignore */ }
+    },
     sessionSources: () => agentManifests.flatMap(({ id, defaultEnabled }) => {
       const provider = projectHistoryProviders.get(id);
       if (!provider?.listProjectSessions || !config.isPluginEnabled(id, defaultEnabled)) return [];
@@ -53,7 +71,45 @@ export async function createRuntime(publish: Publish) {
       return [{ adapterId: id, scope, scan: (roots: readonly string[]) => provider.listProjectSessions!(roots) }];
     }),
   });
+  disposers.push(projects.close);
+  const turns = createTurnInventory(publish, recordCrewTitle, (adapterId, conversationId, cwd, requestedAt, completed) => {
+    try {
+      const transcriptPath = projects.sessionPath(adapterId, conversationId) ?? projectHistoryProviders.get(adapterId)?.resolveSessionPath?.(conversationId) ?? undefined;
+      projects.record(adapterId, {
+        adapterId, conversationId, cwd, transcriptPath, title: getCrewTitle(adapterId, conversationId) ?? '새 채팅',
+        projectId: '', projectLabel: '', source: 'cli', updatedAt: Date.now(), latestUserRequestAt: requestedAt,
+        latestAssistantResponseAt: completed ? Date.now() : undefined, currentContext: 0, model: '',
+      });
+    } catch (error) { console.warn('프로젝트 세션 색인 갱신 실패', error instanceof Error ? error.name : 'Error'); }
+  });
+  methods.set('daemon:work.turns', turns.list);
   registerFileExplorer((method, handler) => methods.set(method, handler));
+  const orchestrator = createSubagentOrchestrator({
+    store: workflowStore,
+    publish,
+    getAdapter: (adapterId) => projectHistoryProviders.get(adapterId),
+    sendToLead: async (lead) => {
+      const sendHandler = methods.get(`${lead.adapterId}:prompt.send`);
+      if (!sendHandler) return;
+      await Promise.resolve(sendHandler({
+        tabSessionId: lead.tabSessionId,
+        externalSessionId: lead.conversationId || null,
+        agyConversationId: lead.conversationId || null,
+        prompt: lead.prompt,
+        cwd: lead.cwd,
+        model: lead.model,
+        effort: lead.effort,
+        mode: lead.mode,
+      }, localIpcCaller));
+    },
+  });
+  deleteSubagentParent = (parentId) => orchestrator.deleteRunsForParent(parentId);
+  orchestrator.registerRpc((method, handler) => methods.set(method, handler));
+  const crewMcp = createCrewMcpServer(orchestrator.mcpHandler);
+  await crewMcp.start().catch(() => undefined);
+  disposers.push(() => { orchestrator.dispose(); crewMcp.close(); });
+  const transcriptCache = createTranscriptLoadCache();
+  disposers.push(() => transcriptCache.clear());
   const workspaceViews = registerWorkspaceViews(methods, publish);
   disposers.push(() => workspaceViews.dispose());
   connectionDisposers.push((id) => workspaceViews.closeCaller(id));
@@ -69,15 +125,65 @@ export async function createRuntime(publish: Publish) {
     const allow = (name: string, fn: Handler) => {
       methods.set(name, (p, caller) => {
         if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new Error('하네스가 비활성화되어 있어.');
-        if (name === id + ':prompt.send') return turns.invoke(fn, id, p, caller);
+        if (name === id + ':prompt.send') {
+          if (!p?.isSubagent && typeof p?.tabSessionId === 'string') {
+            const prefKey = String(p?.projectId || p?.cwd || 'default');
+            const pref = workflowStore.getProjectPref(prefKey);
+            const wfId = typeof p?.workflowId === 'string' && p.workflowId ? p.workflowId : pref.workflowId;
+            const orchMode = typeof p?.orchestrationMode === 'string' && p.orchestrationMode ? p.orchestrationMode : pref.orchestrationMode;
+            const allAgents = workflowStore.listAgents();
+            const availableSubagents = allAgents.filter((a) => a.kind === 'subagent' && a.enabled && a.harnessId && a.model);
+            const exploreAgent = allAgents.find((a) => a.id === 'explore');
+            const exploreAvailable = Boolean(exploreAgent?.enabled && exploreAgent.harnessId && exploreAgent.model);
+            const systemPromptAppend = composeLeadWorkflowPrompt({
+              workflow: workflowStore.getWorkflow(wfId) || workflowStore.getWorkflow('default'),
+              leadAgent: allAgents.find((a) => a.kind === 'lead') || null,
+              orchestrationMode: orchMode,
+              availableSubagents,
+              exploreAvailable,
+            });
+            const mcpCred = crewMcp.getPort() > 0
+              ? crewMcp.issueSessionToken({
+                  parentSessionId: p.tabSessionId,
+                  parentAdapterId: id,
+                  cwd: typeof p.cwd === 'string' ? p.cwd : process.cwd(),
+                  projectId: typeof p.projectId === 'string' ? p.projectId : undefined,
+                  permissionMode: (typeof p.mode === 'string' ? p.mode : 'accept-edits') as ChatMode,
+                  exploreAvailable,
+                })
+              : null;
+            orchestrator.registerLeadTurn({
+              tabSessionId: p.tabSessionId,
+              adapterId: id,
+              conversationId: typeof p.externalSessionId === 'string' ? p.externalSessionId : (typeof p.agyConversationId === 'string' ? p.agyConversationId : undefined),
+              cwd: typeof p.cwd === 'string' ? p.cwd : process.cwd(),
+              model: typeof p.model === 'string' ? p.model : 'default',
+              effort: typeof p.effort === 'string' ? p.effort : 'default',
+              mode: (typeof p.mode === 'string' ? p.mode : 'accept-edits') as ChatMode,
+            });
+            const enriched = {
+              ...p,
+              systemPromptAppend,
+              ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath } : {}),
+            };
+            return turns.invoke(fn, id, enriched, caller);
+          }
+          return turns.invoke(fn, id, p, caller);
+        }
         if (name === id + ':sessions.load' && typeof p?.conversationId === 'string') {
-          return Promise.resolve(fn(p, caller)).then((result) => {
+          let indexedPath: string | undefined;
+          try { indexedPath = projects.sessionPath(id, p.conversationId); } catch { /* Native loading still works without the index. */ }
+          const cacheKey = `${id}:${p.conversationId}`;
+          const limit = typeof p?.limit === 'number' ? p.limit : undefined;
+          const beforeIndex = typeof p?.beforeIndex === 'number' ? p.beforeIndex : undefined;
+          return transcriptCache.load(cacheKey, indexedPath, async () => {
+            const result = await Promise.resolve(fn({ ...p, indexedPath }, caller));
             const title = getCrewTitle(id, p.conversationId);
             const loaded = result as AgentLoadedSession | undefined;
-            if (!loaded || !Array.isArray(loaded.messages)) return result;
+            if (!loaded || !Array.isArray(loaded.messages)) return result as AgentLoadedSession;
             const messages = title === undefined ? loaded.messages : hideCrewTitleInHistory(loaded.messages, title);
-            return title === undefined && messages === loaded.messages ? result : { ...loaded, ...(title === undefined ? {} : { crewTitle: title }), messages };
-          });
+            return title === undefined && messages === loaded.messages ? loaded : { ...loaded, ...(title === undefined ? {} : { crewTitle: title }), messages };
+          }).then((loaded) => (loaded && Array.isArray(loaded.messages) ? applyTranscriptWindow(loaded, { limit, beforeIndex }) : loaded));
         }
         return fn(p, caller);
       });
@@ -87,6 +193,9 @@ export async function createRuntime(publish: Publish) {
       pluginId: id, manifest,
       config: { get, getKey: (key: string) => get()[key] },
       bus: { publish: (topic: string, payload: unknown) => {
+        if (topic === 'agent:event' && payload && typeof payload === 'object' && orchestrator.handleAdapterEvent(payload as AgentEvent)) {
+          return;
+        }
         if (topic !== 'agent-agy:assets.updated' || !management.isChanging()) turns.emit(topic, payload);
       } },
       rpc: { handle: allow, onNotify: allow },

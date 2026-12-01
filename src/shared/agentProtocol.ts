@@ -60,12 +60,23 @@ export interface AgentSendPromptRequest {
   effort: string;
   mode: ChatMode;
   images?: string[];
+  workflowId?: string;
+  orchestrationMode?: 'balanced' | 'focused' | 'swarm' | 'none';
+  systemPromptAppend?: string;
+  isSubagent?: boolean;
+  readOnlyGuard?: boolean;
+  crewMcpUrl?: string;
+  crewMcpToken?: string;
+  crewMcpBridgePath?: string;
 }
 
 export interface AgentLoadedSession {
   messages: ChatMessage[];
   metrics: SessionMetrics | null;
   crewTitle?: string | null;
+  totalMessages?: number;
+  hasMore?: boolean;
+  nextBeforeIndex?: number;
 }
 
 export interface AgentRuntimeInfo {
@@ -91,10 +102,11 @@ export interface AgentAdapterHostService {
   watchSession?(tabSessionId: string, conversationId: string): SessionMetrics | null;
   unwatchSession?(tabSessionId: string): void;
   listSessions(limit?: number): Promise<SessionSummary[]> | SessionSummary[];
+  resolveSessionPath?(conversationId: string): string | null;
   listProjectSessions?(roots: readonly string[]):
     Promise<SessionSummary[] | { rows: SessionSummary[]; complete: false } | undefined> |
     SessionSummary[] | { rows: SessionSummary[]; complete: false } | undefined;
-  loadSession(conversationId: string): Promise<AgentLoadedSession> | AgentLoadedSession;
+  loadSession(conversationId: string, indexedPath?: string): Promise<AgentLoadedSession> | AgentLoadedSession;
   getQuota(force?: boolean): Promise<AccountQuotaSnapshot>;
   listModels(force?: boolean): Promise<AgentModelOption[]>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo> | AgentRuntimeInfo;

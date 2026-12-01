@@ -84,8 +84,8 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
     if (pairingCode?.length !== 43 || !/^[A-Za-z0-9_-]+$/.test(pairingCode)) throw new Error('BDDEVCREW_PAIRING_CODE가 없거나 유효하지 않아.');
     const WS = require('ws');
     const headers: Record<string, string> = { Authorization: 'Bearer ' + pairingCode };
-    const connection = new WS(url, { headers, maxPayload: 8 * 1024 * 1024,
-      handshakeTimeout: 8000, followRedirects: false, perMessageDeflate: false });
+    const connection = new WS(url, { headers, maxPayload: 16 * 1024 * 1024,
+      handshakeTimeout: 8000, followRedirects: false, perMessageDeflate: url.protocol === 'wss:' });
     socket = connection;
     connection.on('open', () => connection.send(JSON.stringify({ since: cursor, clientId, daemonId })));
     connection.on('message', (incoming: Buffer) => {
@@ -145,7 +145,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
     });
   }
 
-  function invoke(method: string, payload?: unknown, timeout = 30_000) {
+  function invoke(method: string, payload?: unknown, timeout = method === 'pane-chat:translateThinking' ? 120_000 : 30_000) {
     return new Promise<unknown>((resolve, reject) => {
       if (probeError) { reject(probeError); return; }
       if (!ready && notifications.has(method)) { reject(new Error('데몬이 연결된 뒤 다시 입력해 줘.')); return; }

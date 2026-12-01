@@ -11,7 +11,7 @@ import {
   type CodexPluginConfig,
 } from '../../../src/plugins/agent-codex/types';
 import { CodexPluginBridge } from './bridge';
-import { listCodexProjectSessions } from './projectCatalog';
+import { findCodexSessionPath, listCodexProjectSessions } from './projectCatalog';
 import { CodexQuotaService } from './quota';
 import { resolveCodexHome } from './rpcClient';
 import { CodexRuntimeAssetProvider } from './runtimeAssets';
@@ -71,8 +71,9 @@ export const agentCodexHostPlugin: HostPluginModule<CodexPluginConfig> = {
       respondQuestion: (tabSessionId, requestId, answers) =>
         bridge.respondQuestion(tabSessionId, requestId, answers),
       listSessions: (limit = 30) => bridge.listSessions(limit),
+      resolveSessionPath: (id: string) => findCodexSessionPath(id, String(ctx.config.get().codexHome || '')),
       listProjectSessions: (roots) => listCodexProjectSessions(roots, String(ctx.config.get().codexHome || '')),
-      loadSession: (conversationId) => bridge.loadSession(conversationId),
+      loadSession: (conversationId, indexedPath) => bridge.loadSession(conversationId, indexedPath),
       getQuota: async (force = false) => {
         if (force) return quota.fetchLiveQuota(true);
         const cached = quota.getCachedSnapshot();
@@ -103,8 +104,8 @@ export const agentCodexHostPlugin: HostPluginModule<CodexPluginConfig> = {
     ctx.rpc.handle<{ limit?: number } | undefined>(CODEX_RPC.SESSIONS_LIST, (payload) =>
       adapterService.listSessions(payload?.limit ?? 30)
     );
-    ctx.rpc.handle<{ conversationId: string }>(CODEX_RPC.SESSIONS_LOAD, (payload) =>
-      adapterService.loadSession(payload.conversationId)
+    ctx.rpc.handle<{ conversationId: string; indexedPath?: string }>(CODEX_RPC.SESSIONS_LOAD, (payload) =>
+      adapterService.loadSession(payload.conversationId, payload.indexedPath)
     );
     ctx.rpc.handle<{ tabSessionId: string; conversationId: string }>(CODEX_RPC.SESSIONS_WATCH, () => null);
     ctx.rpc.handle<{ tabSessionId: string }, void>(CODEX_RPC.SESSIONS_UNWATCH, () => {});

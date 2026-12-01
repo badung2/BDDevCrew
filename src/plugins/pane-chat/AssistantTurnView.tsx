@@ -89,7 +89,8 @@ const thinkingTranslationCache = new Map<string, string>();
 // Client-side LIFO queue (1 RPC at a time) so opening a long chat never piles up 20 RPCs
 // against DaemonClient's 30s timeout and always translates the newest/retried block first.
 type TranslateJob = { run: () => Promise<void> };
-let activeClientTranslate = false;
+const MAX_CLIENT_TRANSLATE = 2;
+let activeClientTranslates = 0;
 const clientTranslateQueue: TranslateJob[] = [];
 
 function enqueueClientTranslate(fn: () => Promise<void>): () => void {
@@ -102,14 +103,15 @@ function enqueueClientTranslate(fn: () => Promise<void>): () => void {
   };
   clientTranslateQueue.push(job);
   const pump = () => {
-    if (activeClientTranslate) return;
-    const next = clientTranslateQueue.pop(); // LIFO: newest / manual retry first
-    if (!next) return;
-    activeClientTranslate = true;
-    void next.run().finally(() => {
-      activeClientTranslate = false;
-      pump();
-    });
+    while (activeClientTranslates < MAX_CLIENT_TRANSLATE && clientTranslateQueue.length > 0) {
+      const next = clientTranslateQueue.pop(); // LIFO: newest / manual retry first
+      if (!next) break;
+      activeClientTranslates++;
+      void next.run().finally(() => {
+        activeClientTranslates--;
+        pump();
+      });
+    }
   };
   pump();
   return () => {
@@ -259,7 +261,7 @@ const ThinkingBlockView: React.FC<{
   }, [open, isActive, displayText]);
 
   return (
-    <div ref={containerRef} className="text-[12.5px] md-stream-fade">
+    <div ref={containerRef} className={isActive ? 'text-[12.5px] md-stream-fade' : 'text-[12.5px]'}>
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -316,7 +318,7 @@ const ThinkingBlockView: React.FC<{
         <div
           key={translationPhaseKey}
           ref={thinkingScrollRef}
-          className="mt-1.5 pl-3 py-1 border-l-2 whitespace-pre-wrap break-words text-[12px] leading-relaxed max-h-56 overflow-y-auto scroll-thin md-stream-fade"
+          className={`mt-1.5 pl-3 py-1 border-l-2 whitespace-pre-wrap break-words text-[12px] leading-relaxed max-h-56 overflow-y-auto scroll-thin${isActive ? ' md-stream-fade' : ''}`}
           style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
         >
           {isActive
@@ -362,7 +364,7 @@ const ToolBlockRow: React.FC<{ tool: ToolCallItem; defaultOpen?: boolean }> = ({
   }, [open, running, smoothOutput]);
 
   return (
-    <div className="text-[12.5px] md-stream-fade">
+    <div className={running ? 'text-[12.5px] md-stream-fade' : 'text-[12.5px]'}>
       <button
         type="button"
         onClick={() => {
@@ -403,7 +405,7 @@ const ToolBlockRow: React.FC<{ tool: ToolCallItem; defaultOpen?: boolean }> = ({
       {open && hasOutput && (
         <pre
           ref={outputScrollRef}
-          className="mt-1 ml-4 p-2.5 rounded-xl border text-[11px] font-mono overflow-x-auto max-h-40 whitespace-pre-wrap break-words scroll-thin md-stream-fade"
+          className={`mt-1 ml-4 p-2.5 rounded-xl border text-[11px] font-mono overflow-x-auto max-h-40 whitespace-pre-wrap break-words scroll-thin${running ? ' md-stream-fade' : ''}`}
           style={{
             background: 'var(--sidebar)',
             borderColor: 'var(--border)',
@@ -432,7 +434,7 @@ export const StepsChecklistView: React.FC<{
   const doneCount = items.filter((i) => i.status === 'done').length;
   return (
     <div
-      className="rounded-xl border px-3 py-2.5 space-y-1.5 md-stream-fade"
+      className={`rounded-xl border px-3 py-2.5 space-y-1.5${isTurnStreaming ? ' md-stream-fade' : ''}`}
       style={{
         background: 'var(--card)',
         borderColor: pinned ? 'color-mix(in srgb, var(--accent) 36%, var(--border))' : 'var(--border)',
@@ -590,6 +592,7 @@ export interface AssistantTurnViewProps {
   isSessionRunning?: boolean;
   cwd?: string;
   groupId?: string;
+  onA2uiPin?: () => void;
   onA2uiAction?: (action: A2uiAction) => void;
   browser?: boolean;
 }
@@ -605,6 +608,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
   isSessionRunning = false,
   cwd,
   groupId,
+  onA2uiPin,
   onA2uiAction,
   browser = false,
 }) => {
@@ -783,7 +787,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
       return (
         <div
           key={block.id || idx}
-          className="rounded-xl border px-3.5 py-2.5 space-y-1.5 md-stream-fade"
+          className={`rounded-xl border px-3.5 py-2.5 space-y-1.5${isStreaming ? ' md-stream-fade' : ''}`}
           style={{
             background: 'color-mix(in srgb, var(--accent) 5%, var(--card))',
             borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))',
@@ -816,7 +820,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
           remote={remoteWorkspace}
           browser={browser}
           onClick={handleProseClick}
-          onA2uiAction={onA2uiAction}
+          onA2uiAction={onA2uiAction} onPin={onA2uiPin}
         />
       </div>
     );
@@ -849,7 +853,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
       ) : (
         /* 2. 완료된 턴: 순정 Antigravity처럼 작업 과정을 깔끔하게 접고 펼침 */
         workBlocks.length > 0 && (
-          <div className="md-stream-fade">
+          <div>
             <button
               type="button"
               onClick={() => setWorkExpanded((v) => !v)}
@@ -861,7 +865,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
             </button>
             {workExpanded && (
               <div
-                className="mt-1.5 pl-3 border-l-2 space-y-2 md-stream-fade"
+                className="mt-1.5 pl-3 border-l-2 space-y-2"
                 style={{ borderColor: 'var(--border)' }}
               >
                 {workBlocks.map((b, i) => renderBlockItem(b, i, false))}
@@ -874,7 +878,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
       {/* 3. 최종 응답 마크다운 */}
       {finalTextBlock && (
         <AssistantAnswer text={finalTextBlock.text} canRenderA2ui={canRenderA2ui} streaming={isStreamingTurn} hideSurfaces={hideInlineA2ui} cwd={cwd}
-          remote={remoteWorkspace} browser={browser} onClick={handleProseClick} onA2uiAction={onA2uiAction} />
+          remote={remoteWorkspace} browser={browser} onClick={handleProseClick} onA2uiAction={onA2uiAction} onPin={onA2uiPin} />
       )}
 
       {lightbox && (

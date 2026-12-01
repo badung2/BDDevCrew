@@ -48,6 +48,8 @@ const CODEX_THREAD_CONFIG: Record<string, unknown> = {
   'tools.update_plan.enabled': true,
   mcp_optional_startup_grace_ms: 10_000,
   'features.concurrent_reasoning_summaries': true,
+  'features.multi_agent': false,
+  'features.collab': false,
 };
 
 interface CodexPolicyMapping {
@@ -577,7 +579,7 @@ export class CodexPluginBridge {
     }
   }
 
-  async loadSession(threadId: string): Promise<{ messages: ChatMessage[]; metrics: SessionMetrics | null }> {
+  async loadSession(threadId: string, indexedPath?: string): Promise<{ messages: ChatMessage[]; metrics: SessionMetrics | null }> {
     try {
       const client = this.getClient();
       await client.ensureStarted();
@@ -660,7 +662,7 @@ export class CodexPluginBridge {
       const lastText = [...(lastAssistant?.blocks || [])].reverse().find((b) => b.type === 'text');
       if (lastAssistant && lastText?.type === 'text') {
         const { latestAssistantResponseAt } = readCodexProfileActivity(
-          resolveCodexHome(this.getConfig().codexHome), resp.thread?.path ?? undefined, lastText.text,
+          resolveCodexHome(this.getConfig().codexHome), indexedPath ?? resp.thread?.path ?? undefined, lastText.text,
         );
         if (latestAssistantResponseAt !== undefined) {
           lastAssistant.createdAt = Math.min(lastAssistant.createdAt, latestAssistantResponseAt);
@@ -749,12 +751,27 @@ export class CodexPluginBridge {
 
       // Start or resume thread
       if (!state || (requestedThreadId && state.threadId !== requestedThreadId)) {
+        const threadConfig: Record<string, unknown> = {
+          ...CODEX_THREAD_CONFIG,
+          ...(!req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
+            ? {
+                mcp_servers: {
+                  crew_orchestrator: {
+                    command: process.execPath,
+                    args: [req.crewMcpBridgePath],
+                    env: { CREW_MCP_URL: req.crewMcpUrl, CREW_MCP_TOKEN: req.crewMcpToken },
+                  },
+                },
+              }
+            : {}),
+        };
         const threadParams: Record<string, unknown> = {
           cwd,
-          config: CODEX_THREAD_CONFIG,
+          config: threadConfig,
           approvalPolicy: policies.approvalPolicy,
           approvalsReviewer: policies.approvalsReviewer,
-          sandbox: policies.sandbox,
+          sandbox: req.readOnlyGuard ? 'read-only' : policies.sandbox,
+          ...(req.systemPromptAppend ? { developerInstructions: req.systemPromptAppend } : {}),
           ...(effectiveModel && effectiveModel !== 'default' ? { model: effectiveModel } : {}),
         };
 

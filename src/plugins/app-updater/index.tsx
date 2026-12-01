@@ -507,13 +507,6 @@ export const appUpdaterClient: ClientPluginModule<AppUpdaterConfig> = {
       }
     });
 
-    // Titlebar update badge & popover
-    ctx.slots.register('titlebar.actions', {
-      id: 'app-updater-badge',
-      zone: 'right',
-      order: 8,
-      Component: TitlebarUpdateControl,
-    });
 
     // Settings section
     ctx.slots.register('settings.section', {

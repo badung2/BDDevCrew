@@ -561,22 +561,6 @@ export const paneWebviewClient: ClientPluginModule = {
       },
     });
 
-    ctx.slots.register('titlebar.actions', {
-      id: 'quick-split',
-      zone: 'right',
-      order: 20,
-      Component: () => (
-        <button
-          type="button"
-          onClick={() => ctx.workspace.openTab('webview', { url: getDefaultUrl() }, { split: 'h' })}
-          className="p-1.5 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors"
-          style={{ color: 'var(--muted)' }}
-          title="옆에 웹뷰 분할 열기 (⌘T)"
-        >
-          <Globe size={15} />
-        </button>
-      ),
-    });
 
     ctx.slots.register('sidebar.section', {
       id: 'quick-webview',

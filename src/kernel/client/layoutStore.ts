@@ -210,24 +210,26 @@ function splitLeafInTree(
   targetGroupId: string,
   dir: SplitDir,
   newGroupId: string,
-  side: 'before' | 'after' = 'after'
+  side: 'before' | 'after' = 'after',
+  ratio = 0.5
 ): LayoutNode {
   if (node.type === 'leaf') {
     if (node.groupId !== targetGroupId) return node;
     const newLeaf: LayoutNode = { type: 'leaf', groupId: newGroupId };
+    const clamped = Math.max(0.15, Math.min(0.85, Number.isFinite(ratio) ? ratio : 0.5));
     return {
       type: 'split',
       id: uid('split'),
       dir,
-      ratio: 0.5,
+      ratio: clamped,
       a: side === 'before' ? newLeaf : node,
       b: side === 'before' ? node : newLeaf,
     };
   }
   return {
     ...node,
-    a: splitLeafInTree(node.a, targetGroupId, dir, newGroupId, side),
-    b: splitLeafInTree(node.b, targetGroupId, dir, newGroupId, side),
+    a: splitLeafInTree(node.a, targetGroupId, dir, newGroupId, side, ratio),
+    b: splitLeafInTree(node.b, targetGroupId, dir, newGroupId, side, ratio),
   };
 }
 
@@ -311,14 +313,15 @@ export interface LayoutStoreState {
   openTab: (
     paneType: string,
     init?: Record<string, unknown>,
-    opts?: { groupId?: string; split?: SplitDir; side?: 'before' | 'after' }
+    opts?: { groupId?: string; split?: SplitDir; side?: 'before' | 'after'; ratio?: number }
   ) => string | null;
   splitGroup: (
     groupId: string,
     dir: SplitDir,
     paneType?: string,
     init?: Record<string, unknown>,
-    side?: 'before' | 'after'
+    side?: 'before' | 'after',
+    ratio?: number
   ) => string | null;
   addTabToGroup: (groupId: string, paneType: string, init?: Record<string, unknown>) => string | null;
   convertTab: (groupId: string, tabId: string, paneType: string, init?: Record<string, unknown>) => void;
@@ -511,12 +514,12 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => {
       const s = get();
       const targetGroup = opts?.groupId && s.groups[opts.groupId] ? opts.groupId : s.focusedGroupId;
       if (opts?.split) {
-        return get().splitGroup(targetGroup, opts.split, paneType, init, opts.side || 'after');
+        return get().splitGroup(targetGroup, opts.split, paneType, init, opts.side || 'after', opts.ratio);
       }
       return get().addTabToGroup(targetGroup, paneType, init);
     },
 
-    splitGroup: (groupId, dir, paneType, init, side = 'after') => {
+    splitGroup: (groupId, dir, paneType, init, side = 'after', ratio = 0.5) => {
       const s = get();
       const targetType = paneType || (useSlotRegistry.getState().paneTypes['launcher'] ? 'launcher' : CORE_EMPTY_PANE_TYPE);
       const sourceGroup = s.groups[groupId];
@@ -528,7 +531,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => {
 
       const newTab = createTabFromRegistry(targetType, mergedInit) || createFallbackTab();
       const newGroupId = uid('grp');
-      const nextLayout = splitLeafInTree(s.layout, groupId, dir, newGroupId, side);
+      const nextLayout = splitLeafInTree(s.layout, groupId, dir, newGroupId, side, ratio);
       set({
         layout: nextLayout,
         groups: {

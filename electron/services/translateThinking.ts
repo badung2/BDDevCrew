@@ -3,15 +3,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const CACHE_MAX = 300;
+const CACHE_MAX = 400;
 const SQLITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SQLITE_PRUNE_EVERY = 50;
-const OLLAMA_CHUNK_LIMIT = 2400;
-const GTX_CHUNK_LIMIT = 3400;
-const OLLAMA_TIMEOUT_MS = 18_000;
-const OLLAMA_COOLDOWN_MS = 30_000;
-const GTX_TIMEOUT_MS = 8_000;
+// Keep Ollama CPU chunks compact (~750 chars) so each chunk finishes in ~10-15s and preserves sentence boundaries.
+const OLLAMA_CHUNK_LIMIT = 750;
+const GTX_CHUNK_LIMIT = 2200;
+const MAX_TRANSLATE_CHARS = 64_000;
+const OLLAMA_MIN_TIMEOUT_MS = 30_000;
+const OLLAMA_MAX_TIMEOUT_MS = 60_000;
+const OLLAMA_COOLDOWN_MS = 20_000;
+const GTX_TIMEOUT_MS = 15_000;
 const RETRY_DELAY_MS = 450;
+const GTX_CONCURRENCY = 3;
+const CPU_COUNT = Math.max(1, os.cpus().length);
+// Use ~75% of logical threads (capped at 12) for llama.cpp CPU inference (~2x faster on 16-thread hosts without saturating).
+const OLLAMA_NUM_THREAD = Math.max(4, Math.min(12, Math.floor(CPU_COUNT * 0.75)));
+// Default 1 slot for Ollama when OLLAMA_NUM_PARALLEL=1 (avoids server-queue false timeouts); override via env up to 3 when parallel slots enabled.
+const OLLAMA_CONCURRENCY = Math.max(1, Math.min(3, Number(process.env.BDDEVCREW_OLLAMA_CONCURRENCY || process.env.OLLAMA_NUM_PARALLEL || 1) || 1));
 
 const OLLAMA_URL = (process.env.BDDEVCREW_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL = process.env.BDDEVCREW_TRANSLATE_MODEL || 'kanana-translate';
@@ -36,25 +45,73 @@ const cache = new Map<string, { translated: string; engine: 'ollama' | 'gtx' }>(
 const inFlight = new Map<string, Promise<TranslateThinkingResult>>();
 let ollamaDownUntil = 0;
 
-// Serialize local LLM inference (1 slot) so CPU is never thrashed by concurrent blocks
-let activeSlots = 0;
-const waitQueue: Array<() => void> = [];
+// Bounded concurrency slots for Ollama requests so CPU stays responsive.
+let activeOllamaSlots = 0;
+const ollamaWaitQueue: Array<() => void> = [];
 
-async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeSlots >= 1) {
-    await new Promise<void>((resolve) => waitQueue.push(resolve));
+async function withOllamaSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeOllamaSlots >= OLLAMA_CONCURRENCY) {
+    await new Promise<void>((resolve) => ollamaWaitQueue.push(resolve));
   }
-  activeSlots++;
+  activeOllamaSlots++;
   try {
     return await fn();
   } finally {
-    activeSlots--;
-    const next = waitQueue.pop(); // LIFO: prioritize latest / retried block
+    activeOllamaSlots--;
+    const next = ollamaWaitQueue.pop(); // LIFO: prioritize latest / retried block
     if (next) next();
   }
 }
 
-function splitChunks(text: string, limit: number): string[] {
+async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function splitLongUnit(unit: string, limit: number): string[] {
+  if (unit.length <= limit) return [unit];
+  // Prefer line breaks, then sentence boundaries (. ! ? 。), then whitespace, preserving exact separators.
+  const segments = unit.split(/(?<=\n)|(?<=[.!?。]\s+)/);
+  const chunks: string[] = [];
+  let buf = '';
+  for (const seg of segments) {
+    if (!seg) continue;
+    if (buf.length + seg.length <= limit) {
+      buf += seg;
+      continue;
+    }
+    if (buf) {
+      chunks.push(buf);
+      buf = '';
+    }
+    if (seg.length <= limit) {
+      buf = seg;
+      continue;
+    }
+    let pos = 0;
+    while (pos < seg.length) {
+      let end = Math.min(seg.length, pos + limit);
+      if (end < seg.length) {
+        const ws = seg.lastIndexOf(' ', end);
+        if (ws > pos + Math.floor(limit * 0.5)) end = ws + 1;
+      }
+      chunks.push(seg.slice(pos, end));
+      pos = end;
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks;
+}
+
+export function splitChunks(text: string, limit: number): string[] {
   if (text.length <= limit) return [text];
   const paragraphs = text.split(/(\n\n+)/);
   const chunks: string[] = [];
@@ -67,9 +124,7 @@ function splitChunks(text: string, limit: number): string[] {
       if (part.length <= limit) {
         buf = part;
       } else {
-        for (let i = 0; i < part.length; i += limit) {
-          chunks.push(part.slice(i, i + limit));
-        }
+        chunks.push(...splitLongUnit(part, limit));
         buf = '';
       }
     }
@@ -79,6 +134,7 @@ function splitChunks(text: string, limit: number): string[] {
 }
 
 async function translateChunkOllama(chunk: string): Promise<string> {
+  const timeoutMs = Math.max(OLLAMA_MIN_TIMEOUT_MS, Math.min(OLLAMA_MAX_TIMEOUT_MS, Math.ceil(chunk.length * 60)));
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -88,7 +144,8 @@ async function translateChunkOllama(chunk: string): Promise<string> {
       keep_alive: '30m',
       options: {
         temperature: 0.1,
-        num_predict: Math.min(1536, Math.max(256, Math.ceil(chunk.length * 1.4))),
+        num_thread: OLLAMA_NUM_THREAD,
+        num_predict: Math.min(1536, Math.max(256, Math.ceil(chunk.length * 1.6))),
         stop: ['<|eot_id|>', '<|end_of_text|>'],
       },
       messages: [
@@ -96,7 +153,7 @@ async function translateChunkOllama(chunk: string): Promise<string> {
         { role: 'user', content: chunk },
       ],
     }),
-    signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
     throw new Error(`Ollama HTTP ${res.status}`);
@@ -106,7 +163,6 @@ async function translateChunkOllama(chunk: string): Promise<string> {
   if (!content) throw new Error('Empty Ollama response');
   return content;
 }
-
 function maskProtectedSpans(text: string): { masked: string; tokens: string[] } {
   const tokens: string[] = [];
   const hold = (match: string) => {
@@ -155,22 +211,17 @@ async function fetchChunkGtxOnce(chunk: string): Promise<string> {
 async function translateViaGtx(text: string): Promise<string> {
   const { masked, tokens } = maskProtectedSpans(text);
   const chunks = splitChunks(masked, GTX_CHUNK_LIMIT);
-  const out: string[] = [];
-  for (const chunk of chunks) {
-    if (!chunk.trim()) {
-      out.push(chunk);
-      continue;
-    }
+  const out = await mapWithConcurrency(chunks, GTX_CONCURRENCY, async (chunk) => {
+    if (!chunk.trim()) return chunk;
     try {
-      out.push(await fetchChunkGtxOnce(chunk));
+      return await fetchChunkGtxOnce(chunk);
     } catch {
       await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-      out.push(await fetchChunkGtxOnce(chunk));
+      return await fetchChunkGtxOnce(chunk);
     }
-  }
+  });
   return restoreProtectedSpans(out.join(''), tokens);
 }
-
 interface SqliteLikeDb {
   exec(sql: string): void;
   prepare(sql: string): {
@@ -264,7 +315,7 @@ function setCache(key: string, value: { translated: string; engine: 'ollama' | '
 export async function translateThinkingToKorean(rawText: string): Promise<TranslateThinkingResult> {
   const text = typeof rawText === 'string' ? rawText.trim() : '';
   if (!text) return { ok: true, translated: '', skipped: true };
-  if (text.length > 32_000) {
+  if (text.length > MAX_TRANSLATE_CHARS) {
     return { ok: false, error: '추론 텍스트가 너무 길어 번역을 생략했습니다.' };
   }
   if (!/[A-Za-z]/.test(text)) {
@@ -289,30 +340,39 @@ export async function translateThinkingToKorean(rawText: string): Promise<Transl
   const pending = inFlight.get(text);
   if (pending) return pending;
 
-  const task = withSlot(async (): Promise<TranslateThinkingResult> => {
+  const task = (async (): Promise<TranslateThinkingResult> => {
     try {
-      // 1. Primary: Home server local Ollama (Kanana-1.5-2.1B-Instruct)
+      // 1. Primary: Home server local Ollama (Kanana-1.5-2.1B-Instruct) with sentence-safe chunking
       if (Date.now() >= ollamaDownUntil) {
-        try {
-          const chunks = splitChunks(text, OLLAMA_CHUNK_LIMIT);
-          const out: string[] = [];
-          for (const chunk of chunks) {
-            if (!chunk.trim()) {
-              out.push(chunk);
-              continue;
-            }
-            out.push(await translateChunkOllama(chunk));
+        const chunks = splitChunks(text, OLLAMA_CHUNK_LIMIT);
+        let ollamaSucceeded = 0;
+        let connectionFailed = false;
+        const out = await mapWithConcurrency(chunks, OLLAMA_CONCURRENCY, async (chunk) => {
+          if (!chunk.trim()) return chunk;
+          if (connectionFailed || Date.now() < ollamaDownUntil) {
+            return await translateViaGtx(chunk);
           }
-          const translated = out.join('');
-          setCache(text, { translated, engine: 'ollama' });
-          return { ok: true, translated, engine: 'ollama' };
-        } catch {
-          // Cool down briefly so offline Ollama never slows down chat or retries
-          ollamaDownUntil = Date.now() + OLLAMA_COOLDOWN_MS;
-        }
+          try {
+            const translatedChunk = await withOllamaSlot(() => translateChunkOllama(chunk));
+            ollamaSucceeded++;
+            return translatedChunk;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            // Connection refused / offline -> cool down Ollama; single-chunk timeout -> fallback only this chunk to GTX
+            if (/ECONNREFUSED|fetch failed|Ollama HTTP 5/i.test(msg)) {
+              connectionFailed = true;
+              ollamaDownUntil = Date.now() + OLLAMA_COOLDOWN_MS;
+            }
+            return await translateViaGtx(chunk);
+          }
+        });
+        const translated = out.join('');
+        const engine: 'ollama' | 'gtx' = ollamaSucceeded > 0 ? 'ollama' : 'gtx';
+        setCache(text, { translated, engine });
+        return { ok: true, translated, engine };
       }
 
-      // 2. Non-blocking fallback: Google free gtx endpoint
+      // 2. Non-blocking fallback: Google free gtx endpoint (parallel chunks)
       const translated = await translateViaGtx(text);
       setCache(text, { translated, engine: 'gtx' });
       return { ok: true, translated, engine: 'gtx' };
@@ -324,7 +384,7 @@ export async function translateThinkingToKorean(rawText: string): Promise<Transl
     } finally {
       inFlight.delete(text);
     }
-  });
+  })();
 
   inFlight.set(text, task);
   return task;

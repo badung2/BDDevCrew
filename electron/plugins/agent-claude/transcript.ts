@@ -274,6 +274,7 @@ export function listRecentClaudeSessions(limit = 30, configDir?: string, project
     out.push({
       adapterId: 'agent-claude',
       conversationId: entry.sessionId,
+      ...(projectRoots ? { transcriptPath: entry.filePath } : {}),
       source: 'cli',
       title: entry.title,
       projectId: entry.cwd || 'claude',
@@ -294,9 +295,18 @@ export function listRecentClaudeSessions(limit = 30, configDir?: string, project
 export function loadClaudeTranscript(
   sessionId: string,
   quotaSnapshot?: AccountQuotaSnapshot,
-  configDir?: string
+  configDir?: string,
+  indexedPath?: string,
 ): { messages: ChatMessage[]; metrics: SessionMetrics | null } {
-  const filePath = findClaudeTranscriptPath(sessionId, configDir);
+  let filePath: string | null = null;
+  if (indexedPath && path.basename(indexedPath) === sessionId + '.jsonl') {
+    try {
+      const root = fs.realpathSync.native(path.join(resolveClaudeConfigDir(configDir), 'projects'));
+      const candidate = fs.realpathSync.native(indexedPath);
+      if (projectPathContains(root, candidate) && fs.statSync(candidate).isFile()) filePath = candidate;
+    } catch { /* Fall back to the native lookup. */ }
+  }
+  filePath ??= findClaudeTranscriptPath(sessionId, configDir);
   if (!filePath) return { messages: [], metrics: null };
 
   let raw = '';

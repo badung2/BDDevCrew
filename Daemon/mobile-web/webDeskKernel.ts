@@ -326,7 +326,7 @@ export async function createWebDeskKernelBridge(options: {
       if (frame.event === 'agent:state.changed') {
         void syncAgentState().catch(() => {});
       }
-      if (/^(agent:|agent-|terminal:|daemon:(?:replay-gap|reconnected)$|daemon-projects:|pane-artifact:|workspace:remote-changed$)/.test(frame.event)) {
+      if (/^(agent:|agent-|terminal:|daemon:(?:replay-gap|reconnected)$|daemon-projects:|pane-artifact:|workflow:|subagent:|workspace:remote-changed$)/.test(frame.event)) {
         emitBus(frame.event, frame.payload, 'daemon');
       }
       return;

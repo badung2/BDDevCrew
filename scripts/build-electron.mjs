@@ -25,6 +25,7 @@ await Promise.all([
     ...common,
     entryPoints: [path.join(root, 'Daemon', name === 'daemon' ? 'main.ts' : 'bootstrap.ts')],
     outfile: path.join(outDir, name + '.cjs'),
+    define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
   })),
   esbuild.build({
     ...common,

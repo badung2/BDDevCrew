@@ -182,6 +182,7 @@ export interface SessionMetrics {
 }
 
 export interface SessionSummary {
+  transcriptPath?: string;
   adapterId?: string;
   conversationId: string;
   source: 'cli' | 'app';

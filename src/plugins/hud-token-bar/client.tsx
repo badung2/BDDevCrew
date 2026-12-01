@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { EyeOff, Gauge } from 'lucide-react';
 import {
   BUILTIN_PLUGIN_IDS,
@@ -9,113 +9,10 @@ import {
   type DeskClientContext,
   type PaneComponentProps,
 } from '../../kernel/client';
-import { useChatSessionStore } from '../pane-chat/chatStore';
 import { HUD_TOKEN_BAR_MANIFEST, type HudTokenBarConfig } from './manifest';
-import { buildGlobalProviderSummaries, openGlobalTokenBandPane } from './quotaModel';
+import { openGlobalTokenBandPane } from './quotaModel';
 import { TokenBandPane } from './TokenBandPane';
 import { TokenBarWidget } from './TokenBarWidget';
-
-const SidebarTokenBandEntryButton: React.FC = () => {
-  const groups = useLayoutStore((s) => s.groups);
-  const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
-  const availableAdapters = useChatSessionStore((s) => s.availableAdapters);
-  const accountQuotaByAdapter = useChatSessionStore((s) => s.accountQuotaByAdapter);
-  const legacyAgyQuota = useChatSessionStore((s) => s.accountQuota);
-
-  const focusedGroup = groups[focusedGroupId];
-  const activeTab = focusedGroup?.tabs.find((t) => t.id === focusedGroup.activeTabId);
-  const isFocused = activeTab?.paneType === 'token-band';
-
-  const providers = useMemo(
-    () => buildGlobalProviderSummaries(availableAdapters, accountQuotaByAdapter, legacyAgyQuota),
-    [availableAdapters, accountQuotaByAdapter, legacyAgyQuota]
-  );
-
-  const highestPct = useMemo(() => {
-    let best: number | null = null;
-    for (const p of providers) {
-      if (p.maxUsedPct != null && (best == null || p.maxUsedPct > best)) best = p.maxUsedPct;
-    }
-    return best;
-  }, [providers]);
-
-  const anyDanger = providers.some((p) => p.hasDanger);
-  const anyWarning = providers.some((p) => p.hasWarning);
-
-  return (
-    <button
-      type="button"
-      onClick={() => openGlobalTokenBandPane({ splitIfMissing: false })}
-      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] cursor-pointer transition-colors hover:bg-[var(--surface-active)]"
-      style={{
-        background: isFocused ? 'var(--surface-active)' : undefined,
-        color: isFocused ? 'var(--fg)' : 'var(--fg-soft)',
-        fontWeight: isFocused ? 600 : 500,
-      }}
-      title="전역 토큰 밴드 보드 열기 (⌘⇧U)"
-    >
-      <span className="flex items-center gap-2 min-w-0">
-        <Gauge size={14} style={{ color: anyDanger ? 'var(--danger)' : anyWarning ? 'var(--warn)' : 'var(--accent)' }} className="shrink-0" />
-        <span className="truncate">토큰 밴드</span>
-      </span>
-      <span className="flex items-center gap-1 shrink-0">
-        <span className="flex items-center gap-0.5">
-          {providers.map((p) => (
-            <span
-              key={p.adapterId}
-              className="w-1.5 h-1.5 rounded-full"
-              style={{
-                background: p.hasDanger ? 'var(--danger)' : p.allBuckets.length > 0 ? p.meta.accent : 'var(--border-strong)',
-                opacity: p.allBuckets.length > 0 ? 1 : 0.45,
-              }}
-              title={`${p.meta.shortName}: ${p.maxUsedPct != null ? `최대 ${p.maxUsedPct}% 사용` : '미조회'}`}
-            />
-          ))}
-        </span>
-        {highestPct != null && (
-          <span
-            className="num text-[10.5px] font-semibold ml-0.5"
-            style={{ color: anyDanger ? 'var(--danger)' : anyWarning ? 'var(--warn)' : 'var(--muted)' }}
-          >
-            {highestPct}%
-          </span>
-        )}
-      </span>
-    </button>
-  );
-};
-
-const TitlebarTokenBandButton: React.FC = () => {
-  const availableAdapters = useChatSessionStore((s) => s.availableAdapters);
-  const accountQuotaByAdapter = useChatSessionStore((s) => s.accountQuotaByAdapter);
-  const legacyAgyQuota = useChatSessionStore((s) => s.accountQuota);
-
-  const providers = useMemo(
-    () => buildGlobalProviderSummaries(availableAdapters, accountQuotaByAdapter, legacyAgyQuota),
-    [availableAdapters, accountQuotaByAdapter, legacyAgyQuota]
-  );
-
-  const anyDanger = providers.some((p) => p.hasDanger);
-  const anyWarning = providers.some((p) => p.hasWarning);
-
-  return (
-    <button
-      type="button"
-      onClick={() => openGlobalTokenBandPane({ splitIfMissing: true })}
-      className="relative p-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[var(--surface)] app-no-drag"
-      style={{ color: anyDanger ? 'var(--danger)' : anyWarning ? 'var(--warn)' : 'var(--muted)' }}
-      title="전역 토큰 밴드 통합 보드 열기 (⌘⇧U)"
-    >
-      <Gauge size={15} />
-      {(anyDanger || anyWarning) && (
-        <span
-          className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-          style={{ background: anyDanger ? 'var(--danger)' : 'var(--warn)' }}
-        />
-      )}
-    </button>
-  );
-};
 
 export const hudTokenBarClientPlugin: ClientPluginModule<HudTokenBarConfig> = {
   activate(ctx: DeskClientContext<HudTokenBarConfig>) {
@@ -169,22 +66,6 @@ export const hudTokenBarClientPlugin: ClientPluginModule<HudTokenBarConfig> = {
         return null;
       },
       Component: BoundTokenBandPane,
-    });
-
-    // 3. First-class Sidebar Top Entry (right under Plugin Studio)
-    ctx.slots.register('sidebar.section', {
-      id: 'token-band-nav',
-      zone: 'top',
-      order: 2,
-      Component: SidebarTokenBandEntryButton,
-    });
-
-    // 4. Titlebar Quick Open Button
-    ctx.slots.register('titlebar.actions', {
-      id: 'token-band-titlebar',
-      zone: 'right',
-      order: 14,
-      Component: TitlebarTokenBandButton,
     });
 
     // 5. Global Command & Shortcut (⌘⇧U)

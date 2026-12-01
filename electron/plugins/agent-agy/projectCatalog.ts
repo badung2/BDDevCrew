@@ -61,6 +61,7 @@ export function listAntigravityProjectSessions(
     const transcript = resolveTranscriptPath(id);
     const observed = transcript ? readTailMetrics(transcript) : undefined;
     byId.set(id, {
+      transcriptPath: transcript ?? undefined,
       adapterId: 'agent-agy', conversationId: id, source, title: title.trim().normalize('NFC').slice(0, 256) || '이름 없는 Antigravity 세션',
       projectId: cwd, projectLabel: path.basename(cwd), cwd, updatedAt, currentContext: observed?.currentContext || 0,
       model: observed?.model || 'antigravity', latestUserRequestAt: latestUserRequestAt ?? observed?.latestUserRequestAt,

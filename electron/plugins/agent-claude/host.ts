@@ -14,7 +14,7 @@ import { ClaudePluginBridge } from './bridge';
 import { resolveClaudeConfigDir } from './env';
 import { ClaudeQuotaService } from './quota';
 import { ClaudeRuntimeAssetProvider } from './runtimeAssets';
-import { listRecentClaudeSessions, loadClaudeTranscript } from './transcript';
+import { findClaudeTranscriptPath, listRecentClaudeSessions, loadClaudeTranscript } from './transcript';
 
 export const agentClaudeHostPlugin: HostPluginModule<ClaudePluginConfig> = {
   activate(ctx: DeskHostContext<ClaudePluginConfig>) {
@@ -83,9 +83,10 @@ export const agentClaudeHostPlugin: HostPluginModule<ClaudePluginConfig> = {
       respondQuestion: (tabSessionId, requestId, answers) =>
         bridge.respondQuestion(tabSessionId, requestId, answers),
       listSessions: (limit = 30) => listRecentClaudeSessions(limit, String(ctx.config.get().configDir || '')),
+      resolveSessionPath: (id: string) => findClaudeTranscriptPath(id, String(ctx.config.get().configDir || '')),
       listProjectSessions: (roots) => listRecentClaudeSessions(0, String(ctx.config.get().configDir || ''), roots),
-      loadSession: (conversationId) =>
-        loadClaudeTranscript(conversationId, quota.getCachedSnapshot(), String(ctx.config.get().configDir || '')),
+      loadSession: (conversationId, indexedPath) =>
+        loadClaudeTranscript(conversationId, quota.getCachedSnapshot(), String(ctx.config.get().configDir || ''), indexedPath),
       getQuota: async (force = false) => {
         if (force) return quota.fetchLiveQuota(true);
         const cached = quota.getCachedSnapshot();
@@ -113,8 +114,8 @@ export const agentClaudeHostPlugin: HostPluginModule<ClaudePluginConfig> = {
     ctx.rpc.handle<{ limit?: number } | undefined>(CLAUDE_RPC.SESSIONS_LIST, (payload) =>
       adapterService.listSessions(payload?.limit ?? 30)
     );
-    ctx.rpc.handle<{ conversationId: string }>(CLAUDE_RPC.SESSIONS_LOAD, (payload) =>
-      adapterService.loadSession(payload.conversationId)
+    ctx.rpc.handle<{ conversationId: string; indexedPath?: string }>(CLAUDE_RPC.SESSIONS_LOAD, (payload) =>
+      adapterService.loadSession(payload.conversationId, payload.indexedPath)
     );
     ctx.rpc.handle<{ tabSessionId: string; conversationId: string }>(CLAUDE_RPC.SESSIONS_WATCH, (payload) => {
       const loaded = loadClaudeTranscript(

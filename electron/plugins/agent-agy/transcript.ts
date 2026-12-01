@@ -1,3 +1,4 @@
+import { projectPathContains } from '../../../src/shared/projectProtocol';
 import { canonicalSessionCwd } from '../sessionCwd';
 import { readNativeAgySteps } from './nativeTranscript';
 import { execFileSync } from 'node:child_process';
@@ -494,8 +495,18 @@ export function analyzeSingleSession(
   };
 }
 
-export function loadTranscriptMessages(conversationId: string): ChatMessage[] {
-  const transcriptPath = resolveTranscriptPath(conversationId);
+export function loadTranscriptMessages(conversationId: string, indexedPath?: string): ChatMessage[] {
+  let transcriptPath: string | null = null;
+  if (indexedPath && UUID_RE.test(conversationId) && /^transcript(?:_full)?[.]jsonl$/.test(path.basename(indexedPath))) {
+    try {
+      const candidate = fs.realpathSync.native(indexedPath);
+      if (BRAIN_ROOTS.some(({ root }) => {
+        try { return projectPathContains(path.join(fs.realpathSync.native(root), conversationId), candidate); }
+        catch { return false; }
+      }) && fs.statSync(candidate).isFile()) transcriptPath = candidate;
+    } catch { /* Fall back to the native lookup. */ }
+  }
+  transcriptPath ??= resolveTranscriptPath(conversationId);
   const steps = transcriptPath ? safeReadSteps(transcriptPath) : [];
   const lastLogged = steps.reduce((last, step) => Math.max(last, step.step_index ?? -1), -1);
   if (steps.length === 0 || lastLogged >= 0) {

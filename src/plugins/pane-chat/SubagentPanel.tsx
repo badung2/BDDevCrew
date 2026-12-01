@@ -22,7 +22,7 @@ export function SubagentPanel({ messages, connected = true }: { messages: ChatMe
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [running, connected]);
-  if (!agents.length) return null;
+  if (!running) return null;
   return <details className="crew-subagents" open>
     <summary><GitBranch size={15} aria-hidden="true" /><strong>서브에이전트</strong>
       <span className="crew-subagents-count">{connected ? `실행 ${running} · 전체 ${agents.length}` : '연결 끊김 · 상태 확인 불가'}</span>

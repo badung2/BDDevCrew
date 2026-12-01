@@ -747,3 +747,6 @@ html[data-crew-mobile="true"] .xterm {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }

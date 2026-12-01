@@ -321,6 +321,8 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
       if (env.payload?.type === 'done') {
         void refreshSessions();
         void refreshActiveTurns();
+      } else if (env.payload?.type === 'session_title') {
+        void refreshSessions();
       } else if (env.payload?.type === 'session_init') {
         void refreshActiveTurns();
       }
@@ -329,6 +331,8 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
       if (env.payload?.type === 'done') {
         void refreshSessions();
         void refreshActiveTurns();
+      } else if (env.payload?.type === 'session_title') {
+        void refreshSessions();
       } else if (env.payload?.type === 'session_init') {
         void refreshActiveTurns();
       }

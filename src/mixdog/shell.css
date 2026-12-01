@@ -87,8 +87,8 @@
 .dock-scm-context-menu button.dock-scm-context-pin { flex: 0 0 28px; justify-content: center; padding: 0; color: var(--mx-text-muted); }
 .dock-scm-context-menu button.dock-scm-context-pin[aria-pressed="true"] { color: var(--mx-text); }
 .mixdog-session-panel {
-  width: 252px;
-  flex: 0 0 252px;
+  width: 328px;
+  flex: 0 0 328px;
   background: var(--sidebar);
   border: 1px solid var(--border);
   border-radius: var(--mx-sheet-radius) 0 0 var(--mx-sheet-radius);

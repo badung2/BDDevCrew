@@ -621,22 +621,6 @@ export const paneTerminalClient: ClientPluginModule = {
       },
     });
 
-    ctx.slots.register('titlebar.actions', {
-      id: 'quick-split',
-      zone: 'right',
-      order: 10,
-      Component: () => (
-        <button
-          type="button"
-          onClick={() => ctx.workspace.openTab('terminal', undefined, { split: 'h' })}
-          className="p-1.5 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors"
-          style={{ color: 'var(--muted)' }}
-          title="옆에 터미널 분할 열기 (⌘⇧T)"
-        >
-          <TerminalIcon size={15} />
-        </button>
-      ),
-    });
 
     ctx.slots.register('sidebar.section', {
       id: 'quick-terminal',

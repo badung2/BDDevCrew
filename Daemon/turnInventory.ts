@@ -1,22 +1,24 @@
 import type { Handler, Publish } from './runtime';
 import type { AgentEvent } from '../src/shared/types';
-import { hasRecordedCrewQuestion, readLeadingCrewTitle } from '../src/shared/crewTitle';
+import { extractStandaloneCrewTitle, hasRecordedCrewQuestion, readLeadingCrewTitle } from '../src/shared/crewTitle';
 
 type TitleRecord = (adapterId: string, conversationId: string, title: string | null) => void;
-type Probe = { pending: string; settled: boolean; title: string | null };
+type Probe = { pending: string; settled: boolean; title: string | null; tailBuf: string };
 type Turn = {
   tabSessionId: string;
   adapterId: string;
   conversationId?: string;
   ticket: symbol;
+  cwd?: string;
+  requestedAt: number;
   crewTitle?: Probe;
 };
 
-export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRecord) {
+export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRecord, recordSession?: (adapterId: string, conversationId: string, cwd: string, at: number, completed: boolean) => void) {
   const runs = new Map<string, Turn>();
   const reserved = new Set<string>();
   const keyFor = (adapterId: string, conversationId: string) => JSON.stringify([adapterId, conversationId]);
-  const list = () => [...runs.values()].map(({ ticket: _ticket, crewTitle: _crewTitle, ...turn }) => turn);
+  const list = () => [...runs.values()].map(({ ticket: _ticket, crewTitle: _crewTitle, cwd: _cwd, requestedAt: _requestedAt, ...turn }) => turn);
 
   function persist(run: Turn) {
     if (run.crewTitle && run.conversationId) {
@@ -39,6 +41,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
     if (e.type === 'session_init' && typeof e.agyConversationId === 'string') {
       running.conversationId = e.agyConversationId;
       persist(running);
+      if (running.cwd) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, false);
     }
 
     const probe = running.crewTitle;
@@ -61,16 +64,56 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
         const body = raw.slice(0, leading.start) + raw.slice(leading.end);
         if (body) publish(topic, { ...e, delta: body }, targetConnectionId);
       } else {
-        publish(topic, { ...e, delta: raw }, targetConnectionId);
+        const late = extractStandaloneCrewTitle(raw);
+        if (late) {
+          probe.title = late.title;
+          persist(running);
+          publish(topic, {
+            type: 'session_title', tabSessionId: running.tabSessionId, adapterId: running.adapterId,
+            title: late.title, crewGenerated: true,
+          } satisfies AgentEvent, targetConnectionId);
+          const body = raw.slice(0, late.start) + raw.slice(late.end);
+          if (body) publish(topic, { ...e, delta: body }, targetConnectionId);
+        } else {
+          publish(topic, { ...e, delta: raw }, targetConnectionId);
+        }
       }
       return;
+    }
+    if (probe && e.type === 'text_delta' && probe.settled && !probe.title) {
+      const combined = probe.tailBuf + e.delta;
+      const openIdx = combined.lastIndexOf('<title>');
+      const partialOpen = openIdx < 0 && /<(?:t(?:i(?:t(?:l(?:e)?)?)?)?)?$/.test(combined);
+      if ((openIdx >= 0 && combined.indexOf('</title>', openIdx) < 0 && combined.length - openIdx < 160) || (partialOpen && combined.length < 320)) {
+        probe.tailBuf = combined;
+        return;
+      }
+      probe.tailBuf = '';
+      const late = extractStandaloneCrewTitle(combined);
+      if (late) {
+        probe.title = late.title;
+        persist(running);
+        publish(topic, {
+          type: 'session_title', tabSessionId: running.tabSessionId, adapterId: running.adapterId,
+          title: late.title, crewGenerated: true,
+        } satisfies AgentEvent, targetConnectionId);
+        const body = combined.slice(0, late.start) + combined.slice(late.end);
+        if (body) publish(topic, { ...e, delta: body }, targetConnectionId);
+        return;
+      }
+      if (combined !== e.delta) {
+        publish(topic, { ...e, delta: combined }, targetConnectionId);
+        return;
+      }
     }
 
     if (e.type === 'done') {
       // Flush a malformed or incomplete leading prefix unchanged; neutral title stays durable.
-      if (probe?.pending) publish(topic, {
-        type: 'text_delta', tabSessionId: running.tabSessionId, adapterId: running.adapterId, delta: probe.pending,
+      const leftover = (probe?.pending || '') + (probe?.tailBuf || '');
+      if (leftover) publish(topic, {
+        type: 'text_delta', tabSessionId: running.tabSessionId, adapterId: running.adapterId, delta: leftover,
       } satisfies AgentEvent, targetConnectionId);
+      if (running.cwd && running.conversationId) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, !e.error);
       runs.delete(running.tabSessionId);
     }
     publish(topic, p, targetConnectionId);
@@ -87,8 +130,8 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
     if (typeof saved === 'string' && reserved.has(keyFor(adapterId, saved))) throw new Error('휴대폰에서 이 대화를 사용하는 중이야.');
     const probe: Probe | undefined = request?.requestCrewTitle === true && !saved && !previous &&
       typeof request.prompt === 'string' && hasRecordedCrewQuestion(request.prompt)
-      ? { pending: '', settled: false, title: null } : undefined;
-    runs.set(id, { tabSessionId: id, adapterId, conversationId: typeof saved === 'string' ? saved.slice(0, 160) : previous?.conversationId, ticket, crewTitle: probe });
+      ? { pending: '', settled: false, title: null, tailBuf: '' } : undefined;
+    runs.set(id, { tabSessionId: id, adapterId, conversationId: typeof saved === 'string' ? saved.slice(0, 160) : previous?.conversationId, ticket, crewTitle: probe, cwd: typeof request.cwd === 'string' ? request.cwd : undefined, requestedAt: Date.now() });
     const rollback = () => {
       if (runs.get(id)?.ticket !== ticket) return;
       if (previous) runs.set(id, previous); else runs.delete(id);

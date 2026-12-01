@@ -17,6 +17,7 @@ export interface PaneChatConfig extends Record<string, unknown> {
   translateThinking: boolean;
   chatWidth: 'narrow' | 'medium' | 'wide';
   a2uiEnabled: boolean;
+  a2uiAutoPin: boolean;
 }
 
 export const PANE_CHAT_MANIFEST: PluginManifest = {
@@ -155,6 +156,15 @@ export const PANE_CHAT_MANIFEST: PluginManifest = {
       widget: 'toggle',
       defaultValue: false,
       keywords: ['A2UI', '응답 패널', '생성형 UI', '구조화 응답'],
+    },
+    {
+      key: 'a2uiAutoPin',
+      label: 'A2UI 자동 고정',
+      description: '응답의 A2UI 카드를 입력창 위에 자동으로 고정합니다. 꺼도 카드에서 직접 고정할 수 있습니다.',
+      group: '채팅 표시 · 워크스페이스',
+      type: 'boolean',
+      widget: 'toggle',
+      defaultValue: true,
     },
     {
       key: 'chatWidth',

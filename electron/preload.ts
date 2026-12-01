@@ -40,6 +40,16 @@ const envInfo = (ipcRenderer.sendSync(IPC.ENV_SYNC) as DeskKernelBridge['env'] |
 };
 
 let introspectionSubCount = 0;
+const busSubscribers = new Set<{ pattern: string; handler: (env: EventEnvelope) => void }>();
+let busListening = false;
+const onBusEvent = (_ev: Electron.IpcRendererEvent, env: EventEnvelope) => {
+  if (!env) return;
+  for (const sub of busSubscribers) {
+    if (matchesTopicPattern(sub.pattern, env.topic)) {
+      try { sub.handler(env); } catch { /* isolate subscriber errors */ }
+    }
+  }
+};
 
 const deskKernel: DeskKernelBridge = {
   env: Object.freeze(envInfo),
@@ -57,14 +67,18 @@ const deskKernel: DeskKernelBridge = {
       ipcRenderer.send(IPC.BUS_PUBLISH, topic, payload, sourcePluginId);
     },
     subscribe: (pattern: string, handler: (env: EventEnvelope) => void) => {
-      const wrapped = (_ev: Electron.IpcRendererEvent, env: EventEnvelope) => {
-        if (env && matchesTopicPattern(pattern, env.topic)) {
-          handler(env);
-        }
-      };
-      ipcRenderer.on(IPC.BUS_EVENT, wrapped);
+      const entry = { pattern, handler };
+      busSubscribers.add(entry);
+      if (!busListening) {
+        busListening = true;
+        ipcRenderer.on(IPC.BUS_EVENT, onBusEvent);
+      }
       return () => {
-        ipcRenderer.removeListener(IPC.BUS_EVENT, wrapped);
+        busSubscribers.delete(entry);
+        if (busSubscribers.size === 0 && busListening) {
+          busListening = false;
+          ipcRenderer.removeListener(IPC.BUS_EVENT, onBusEvent);
+        }
       };
     },
   },

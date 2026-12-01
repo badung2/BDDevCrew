@@ -21,6 +21,7 @@ import { LOCAL_HOST, getSavedRemote, readConnection, saveServer, writeConnection
 import { agentConfig, isAgentSetting } from '../Daemon/agentSettings';
 import { PROJECT_RPC } from '../src/shared/projectProtocol';
 import { FILE_EXPLORER_RPC } from '../src/shared/fileExplorerProtocol';
+import { SUBAGENT_RPC, WORKFLOW_RPC } from '../src/shared/workflowProtocol';
 import { CHAT_REMOTE_FILES } from '../src/shared/chatRemoteFiles';
 import { AGY_RPC } from '../src/plugins/agent-agy/types';
 import { CLAUDE_RPC } from '../src/plugins/agent-claude/types';
@@ -205,7 +206,7 @@ app.whenReady().then(async () => {
       if (topic === 'agent:state.changed' || topic === 'daemon:replay-gap') {
         void syncAgentState(runtime).catch((error) => writeError('ui', 'agent-state', error));
       }
-      if (/^(agent:|agent-|terminal:|daemon:(?:replay-gap|reconnected)$|daemon-projects:|pane-artifact:|workspace:remote-changed$)/.test(topic)) kernel?.bus.publish(topic, payload, 'daemon');
+      if (/^(agent:|agent-|terminal:|daemon:(?:replay-gap|reconnected)$|daemon-projects:|pane-artifact:|workflow:|subagent:|workspace:remote-changed$)/.test(topic)) kernel?.bus.publish(topic, payload, 'daemon');
     });
   };
   const cli = process.argv.indexOf('--connect');
@@ -272,7 +273,7 @@ app.whenReady().then(async () => {
       invokeRemoteScoped(() => active, method, payload, requireHostId));
   };
   routeRemote(Object.values(CHAT_REMOTE_FILES));
-  for (const method of [...Object.values(PROJECT_RPC), ...Object.values(FILE_EXPLORER_RPC)]) {
+  for (const method of [...Object.values(PROJECT_RPC), ...Object.values(FILE_EXPLORER_RPC), ...Object.values(WORKFLOW_RPC), ...Object.values(SUBAGENT_RPC)]) {
     kernel.rpc.handle('daemon-host-scope', method, async (payload, caller) => {
       const state = active!;
       if (method.startsWith('file-explorer:') && (!mainWindow || switching || caller.webContentsId !== mainWindow.webContents.id)) throw new Error('파일 탐색기 창이 바뀌었어.');

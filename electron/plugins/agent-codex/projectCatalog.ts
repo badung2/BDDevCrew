@@ -153,6 +153,19 @@ function *rollouts(folder: string, depth = 0): Iterable<string> {
   }
 }
 
+export function findCodexSessionPath(id: string, configuredHome?: string): string | null {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return null;
+  const home = resolveCodexHome(configuredHome);
+  try {
+    const file = stateRows(home).live.find(row => row.id === id)?.rollout;
+    if (file && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+  } catch { /* Fall back to the native rollout filename. */ }
+  for (const file of rollouts(path.join(home, 'sessions'))) {
+    if (path.basename(file).endsWith('-' + id + '.jsonl')) return file;
+  }
+  return null;
+}
+
 export function listCodexProjectSessions(roots: readonly string[], configuredHome?: string): SessionSummary[] | undefined {
   const home = resolveCodexHome(configuredHome);
   if (!fs.statSync(home, { throwIfNoEntry: false })?.isDirectory()) return [];
@@ -191,6 +204,7 @@ export function listCodexProjectSessions(roots: readonly string[], configuredHom
     seen.add(r.id);
     const title = (defaults.get(r.id) || r.title || '이름 없는 Codex 세션').replace(/\s+/g, ' ').trim();
     return [{
+      transcriptPath: r.rollout,
       adapterId: 'agent-codex', conversationId: r.id, source: 'cli', title: safeTruncateUtf16(title, 256),
       cwd, projectId: cwd, projectLabel: path.basename(cwd), updatedAt: r.updatedAt,
       currentContext: 0, model: r.model || 'codex', ...readCodexProfileActivity(home, r.rollout),

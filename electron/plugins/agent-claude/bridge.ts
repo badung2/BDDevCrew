@@ -702,6 +702,12 @@ export class ClaudePluginBridge {
         permMode,
         resumeSessionId: requestedSessionId,
         configKey,
+        systemPromptAppend: req.systemPromptAppend,
+        isSubagent: req.isSubagent,
+        readOnlyGuard: req.readOnlyGuard,
+        crewMcpUrl: req.crewMcpUrl,
+        crewMcpToken: req.crewMcpToken,
+        crewMcpBridgePath: req.crewMcpBridgePath,
       });
       if (!opened.ok) {
         if (CLAUDE_AUTH_RE.test(opened.error)) {
@@ -763,6 +769,12 @@ export class ClaudePluginBridge {
     permMode: string;
     resumeSessionId: string | null;
     configKey: string;
+    systemPromptAppend?: string;
+    isSubagent?: boolean;
+    readOnlyGuard?: boolean;
+    crewMcpUrl?: string;
+    crewMcpToken?: string;
+    crewMcpBridgePath?: string;
   }): Promise<{ ok: true; worker: ClaudeWorkerSession } | { ok: false; error: string }> {
     const cfg = this.getConfig();
     const gen = this.nextGen++;
@@ -833,6 +845,22 @@ export class ClaudePluginBridge {
         // Optional user settings file; ignore if absent or unreadable.
       }
 
+      // Always block Claude's built-in subagent tools so all delegation routes through BDDevCrew workflow agents
+      const mergedDisallowed = new Set<string>([
+        ...disallowedTools,
+        'Agent', 'Task', 'TeamCreate', 'TeamDelete', 'SendMessage',
+        ...(opts.readOnlyGuard ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'] : []),
+      ]);
+      const effectiveDisallowed = [...mergedDisallowed];
+      const crewMcp = !opts.isSubagent && opts.crewMcpBridgePath && opts.crewMcpUrl && opts.crewMcpToken
+        ? {
+            crew_orchestrator: {
+              command: process.execPath,
+              args: [opts.crewMcpBridgePath],
+              env: { CREW_MCP_URL: opts.crewMcpUrl, CREW_MCP_TOKEN: opts.crewMcpToken },
+            },
+          }
+        : undefined;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const queryOptions: Record<string, any> = {
         cwd: opts.cwd,
@@ -841,9 +869,12 @@ export class ClaudePluginBridge {
         env: buildClaudeSpawnEnv({ configDir: cfg.configDir, isResume }),
         includePartialMessages: true,
         thinking: { type: 'adaptive', display: 'summarized' },
-        systemPrompt: { type: 'preset', preset: 'claude_code' },
+        systemPrompt: opts.systemPromptAppend
+          ? { type: 'preset', preset: 'claude_code', append: opts.systemPromptAppend }
+          : { type: 'preset', preset: 'claude_code' },
         tools: { type: 'preset', preset: 'claude_code' },
-        ...(disallowedTools.length > 0 ? { disallowedTools } : {}),
+        ...(effectiveDisallowed.length > 0 ? { disallowedTools: effectiveDisallowed } : {}),
+        ...(crewMcp ? { mcpServers: crewMcp } : {}),
         permissionMode: opts.permMode,
         ...(opts.permMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         ...(isResume ? { resume: sessionId } : { sessionId }),

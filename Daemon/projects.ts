@@ -114,9 +114,12 @@ export function registerProjects(add: Register, options: {
   publish?: (topic: string, payload: unknown) => void;
   sessionSources?: () => ProjectSessionSource[];
   mobileOnlySessions?: (projectId: string) => SessionSummary[];
+  isExcludedSession?: (adapterId: string, conversationId: string) => boolean;
+  onSessionRemoved?: (adapterId: string, conversationId: string) => void;
 } = {}) {
   const filename = options.filename || DEFAULT_CATALOG;
-  const listSessions = createProjectSessionCatalog(filename + '.sessions.json', options.sessionSources ?? (() => []), writeCatalog);
+  const sessions = createProjectSessionCatalog(filename + '.sessions.sqlite', options.sessionSources ?? (() => []), options.isExcludedSession);
+  const listSessions = sessions.list;
   const read = (): ProjectEntry[] => {
     if (options.seed && !fs.existsSync(filename)) {
       const seed = options.seed();
@@ -217,6 +220,9 @@ export function registerProjects(add: Register, options: {
       throw new WorkspacePathError('세션 표시 설정 한도를 넘었어.');
     }
     writeCatalog(visibilityPath, current);
+    if (visibility === 'removed') {
+      try { options.onSessionRemoved?.(adapterId, conversationId); } catch { /* ignore */ }
+    }
     options.publish?.(PROJECTS_CHANGED, {});
     return current;
   };
@@ -261,6 +267,9 @@ export function registerProjects(add: Register, options: {
   };
   return {
     list: mobileList,
+    close: sessions.close,
+    sessionPath: sessions.path,
+    record: (adapterId: string, row: SessionSummary) => sessions.record(read(), adapterId, row),
     async change(projectId: string, adapterId: string, conversationId: string, visibility: 'visible' | 'hidden' | 'removed', active: () => boolean) {
       const entries = await mobileList(projectId, true);
       if (!entries.some(row => row.projectId === projectId && row.adapterId === adapterId && row.conversationId === conversationId)) {

@@ -3,7 +3,7 @@ import { Bot, Clock, Gauge, Layers3, MessageSquare, MoreHorizontal, Settings, Sh
 import { RailPinIcon } from './mixdog/RailPinIcon';
 import botsHtml from './mixdog/bots.html?raw';
 import schedulesHtml from './mixdog/schedules.html?raw';
-import workflowsHtml from './mixdog/workflows.html?raw';
+import { WorkflowsPane } from './plugins/workflow/WorkflowsPane';
 import './mixdog/shell.css';
 import { GlobalContextMenu } from './components/ContextMenu';
 import { SplitTree } from './components/SplitTree';
@@ -79,7 +79,7 @@ export const App: React.FC = () => {
   const moreButton = useRef<HTMLButtonElement>(null);
   const menuPicker = useRef<HTMLDivElement>(null);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
-  const staticPanel = activeMenu === 'bots' ? botsHtml : activeMenu === 'schedules' ? schedulesHtml : activeMenu === 'workflows' ? workflowsHtml : null;
+  const staticPanel = activeMenu === 'bots' ? botsHtml : activeMenu === 'schedules' ? schedulesHtml : null;
   const selectMenu = (id: MenuId) => {
     const mobile = window.matchMedia('(max-width: 600px)').matches;
     setMobileSessionsOpen(mobile && (activeMenu !== id || !mobileSessionsOpen));
@@ -207,7 +207,7 @@ export const App: React.FC = () => {
         className="app-titlebar shrink-0 flex items-center select-none app-drag"
       >
         <div
-          className="h-full w-[244px] flex items-center justify-between px-3 shrink-0"
+          className="h-full w-[320px] flex items-center justify-between px-3 shrink-0"
           style={{ paddingLeft: isMac ? '78px' : '12px' }}
         >
           <div className="flex items-center gap-1 app-no-drag"><SlotOutlet slotId="titlebar.actions" zone="left" compactError /></div>
@@ -273,6 +273,7 @@ export const App: React.FC = () => {
           </aside>
         )}
 
+        <WorkflowsPane active={activeMenu === 'workflows'} mobileOpen={mobileSessionsOpen} />
         {staticPanel && <aside className="mixdog-session-panel mixdog-static-panel" data-active="true" data-open={mobileSessionsOpen}
           aria-label={`${menuItems.find(({ id }) => id === activeMenu)?.label} 미리보기`}
           dangerouslySetInnerHTML={{ __html: staticPanel }} />}

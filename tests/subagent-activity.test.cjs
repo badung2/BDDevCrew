@@ -42,10 +42,13 @@ test('Claude 백그라운드 도구 반환은 완료로 간주하지 않는다',
 });
 test('Antigravity 위임 도구를 공통 이벤트로 전달한다', () => {
   const events=[]; const bridge=Object.create(AgyPluginBridge.prototype); bridge.emit=e=>events.push(e);
-  bridge.sessionToTab=new Map([['external','s']]);bridge.tabBindings=new Map([['s',{emittedToolIds:new Set(),inTurn:true}]]);
+  bridge.sessionToTab=new Map([['external','s']]);bridge.tabBindings=new Map([['s',{emittedToolIds:new Set(),delegationCalls:new Map(),inTurn:true}]]);
   bridge.handleSessionUpdate('external',{sessionUpdate:'tool_call',toolCallId:'t',name:'delegate_to_agent',rawInput:{description:'조사'},status:'in_progress'});
-  assert.equal(events[0].type,'subagent_update');assert.equal(events[0].agent.status,'unknown');
+  assert.equal(events[0].type,'subagent_update');assert.equal(events[0].agent.status,'running');
   assert.equal(events[1].type,'tool_use');
+  bridge.ensureWatcher=()=>{}; bridge.quota={getCachedSnapshot:()=>null};
+  bridge.handleSessionUpdate('external',{sessionUpdate:'tool_call_update',toolCallId:'t',status:'completed'});
+  assert.equal(events[2].agent.status,'unknown');
 });
 test('Codex가 보고한 에이전트별 상태만 표시한다', () => {
   const events=[]; const bridge=Object.create(CodexPluginBridge.prototype); bridge.emit=e=>events.push(e);

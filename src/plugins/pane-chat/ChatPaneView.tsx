@@ -43,6 +43,8 @@ import {
   type ContextMenuItemDescriptor,
   type DeskClientContext,
   type PaneComponentProps,
+  type RuntimeAssetsProjection,
+  type RuntimeContextAsset,
 } from '../../kernel/client';
 import type { ChatMessage, ChatMode, SessionMetrics } from '../../shared/types';
 import { CREW_PLUGIN_RPC, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
@@ -61,7 +63,7 @@ import { PermissionPromptCard } from './PermissionPromptCard';
 import { useChatSessionStore, type ChatTabState, type QueuedPromptItem } from './chatStore';
 import type { PaneChatConfig } from './manifest';
 import {
-  BUILTIN_SLASH_COMMANDS,
+  builtinSlashCommandsForAdapter,
   formatModelDisplayLabel,
   groupModelsIntoFamilies,
   type SlashCommandItem,
@@ -679,42 +681,60 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
   const modelFamilies = useMemo(() => groupModelsIntoFamilies(availableModels, adapterId), [availableModels, adapterId]);
 
+  const [scannedRuntimeAssets, setScannedRuntimeAssets] = useState<RuntimeContextAsset[] | null>(null);
+  const lastAssetsScanRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  useEffect(() => {
+    setScannedRuntimeAssets(null);
+    lastAssetsScanRef.current = { key: '', at: 0 };
+  }, [adapterId, state.cwd]);
+  const effectiveRuntimeAssets = scannedRuntimeAssets ?? runtimeAssets;
+
   const allSlashItems = useMemo<Array<SlashCommandItem & { crew?: boolean }>>(() => {
-    const items: Array<SlashCommandItem & { crew?: boolean }> = [...BUILTIN_SLASH_COMMANDS];
+    const builtinList = builtinSlashCommandsForAdapter(adapterId);
+    const items: Array<SlashCommandItem & { crew?: boolean }> = [...builtinList];
     for (const skill of crewPlugins.skills) {
       if (skill.enabled === true) items.push({ command: `/${skill.name}`, description: skill.description || '크루 스킬', category: '스킬', crew: true });
     }
     const seen = new Set(items.map((i) => i.command.toLowerCase()));
-    const builtinSet = new Set(BUILTIN_SLASH_COMMANDS.map((i) => i.command.toLowerCase()));
+    const builtinSet = new Set(builtinList.map((i) => i.command.toLowerCase()));
 
-    // Merge live official commands/skills announced by `agy acp`
-    for (const acpCmd of availableCommands) {
-      const cmd = acpCmd.name.startsWith('/') ? acpCmd.name : `/${acpCmd.name}`;
-      const key = cmd.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({
-        command: cmd,
-        description: acpCmd.description || 'agy 명령어 · 스킬',
-        category: builtinSet.has(key) ? '내장 명령' : '스킬',
-      });
+    // Merge live official commands/skills announced by `agy acp` (Antigravity only)
+    if (adapterId === BUILTIN_PLUGIN_IDS.AGENT_AGY) {
+      for (const acpCmd of availableCommands) {
+        const cmd = acpCmd.name.startsWith('/') ? acpCmd.name : `/${acpCmd.name}`;
+        const key = cmd.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          command: cmd,
+          description: acpCmd.description || 'agy 명령어 · 스킬',
+          category: builtinSet.has(key) ? '내장 명령' : '스킬',
+        });
+      }
     }
 
-    if (Array.isArray(runtimeAssets)) {
-      for (const asset of runtimeAssets) {
+    const harnessSkillLabel =
+      adapterId === BUILTIN_PLUGIN_IDS.AGENT_CLAUDE
+        ? '설치된 Claude 스킬'
+        : adapterId === BUILTIN_PLUGIN_IDS.AGENT_CODEX
+          ? '설치된 Codex 스킬'
+          : '설치된 agy 스킬';
+
+    if (Array.isArray(effectiveRuntimeAssets)) {
+      for (const asset of effectiveRuntimeAssets) {
         if (asset.kind !== 'skill' || !asset.enabled) continue;
         const cmd = `/${asset.name}`;
         if (seen.has(cmd.toLowerCase())) continue;
         seen.add(cmd.toLowerCase());
         items.push({
           command: cmd,
-          description: asset.description || '설치된 agy 스킬',
+          description: asset.description || harnessSkillLabel,
           category: '스킬',
         });
       }
     }
     return items;
-  }, [availableCommands, runtimeAssets, crewPlugins.skills]);
+  }, [adapterId, availableCommands, effectiveRuntimeAssets, crewPlugins.skills]);
 
   const slashMatch = useMemo(() => {
     if (slashDismissed) return null;
@@ -744,6 +764,23 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const slashActive = slashMatch !== null;
   const mentionActive = mentionMatch !== null;
   useEffect(() => { if (slashActive || mentionActive) refreshCrewPlugins(); }, [slashActive, mentionActive, refreshCrewPlugins]);
+  useEffect(() => {
+    if (!slashActive || !adapterAvailable) return;
+    const scanKey = `${adapterId}::${state.cwd || ''}`;
+    const now = Date.now();
+    if (lastAssetsScanRef.current.key === scanKey && now - lastAssetsScanRef.current.at < 3000) return;
+    lastAssetsScanRef.current = { key: scanKey, at: now };
+    let cancelled = false;
+    void ctx.rpc
+      .invoke<RuntimeAssetsProjection>(agentRpc(adapterId, 'assets.scan'), { cwd: state.cwd })
+      .then((proj) => {
+        if (!cancelled && proj && Array.isArray(proj.assets)) {
+          setScannedRuntimeAssets(proj.assets);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [adapterAvailable, adapterId, ctx.rpc, slashActive, state.cwd]);
 
   const crewMentionItems = useMemo(() => {
     if (mentionMatch === null) return [];

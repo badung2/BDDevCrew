@@ -331,7 +331,15 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
   { command: '/learn', description: '교정 사항이나 설정을 규칙으로 영구 저장합니다', category: '내장 명령' },
   { command: '/schedule', description: '반복 스케줄 또는 일회성 타이머를 설정합니다', category: '내장 명령' },
   { command: '/browser', description: '웹 탐색 및 브라우저 자동화를 실행합니다', category: '내장 명령' },
-  { command: '/usage', description: '계정 모델 사용량 및 한도를 조회합니다', category: '내장 명령' },
-  { command: '/help', description: 'agy CLI 도움말을 확인합니다', category: '내장 명령' },
-  { command: '/changelog', description: '최신 업데이트 변경 내역을 봅니다', category: '내장 명령' },
 ];
+
+const CLAUDE_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  { command: '/compact', description: '대화 컨텍스트를 압축해 토큰 사용량을 줄입니다', category: '내장 명령' },
+];
+
+/** Returns built-in slash commands actually supported by the active harness. */
+export function builtinSlashCommandsForAdapter(adapterId: string): readonly SlashCommandItem[] {
+  if (adapterId === 'agent-claude') return CLAUDE_SLASH_COMMANDS;
+  if (adapterId === 'agent-codex') return [];
+  return BUILTIN_SLASH_COMMANDS;
+}

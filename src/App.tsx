@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Clock, Gauge, Layers3, MessageSquare, MoreHorizontal, Settings, ShieldAlert } from 'lucide-react';
 import { RailPinIcon } from './mixdog/RailPinIcon';
-import botsHtml from './mixdog/bots.html?raw';
-import schedulesHtml from './mixdog/schedules.html?raw';
+import { BotsPane } from './plugins/bots/BotsPane';
+import { SchedulesPane } from './plugins/schedules/SchedulesPane';
 import { WorkflowsPane } from './plugins/workflow/WorkflowsPane';
 import './mixdog/shell.css';
 import { GlobalContextMenu } from './components/ContextMenu';
@@ -24,6 +24,13 @@ import { useContextMenuStore } from './store/contextMenuStore';
 import { version as packageVersion } from '../package.json';
 
 declare const __BUILD_MINUTE_KST__: string;
+
+function formatBuildMinuteLocal(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;
+}
 
 const ALL_CLIENT_PLUGINS: readonly BuiltinPluginPackage[] = [
   ...AGENT_CLIENT_PLUGINS,
@@ -79,7 +86,6 @@ export const App: React.FC = () => {
   const moreButton = useRef<HTMLButtonElement>(null);
   const menuPicker = useRef<HTMLDivElement>(null);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
-  const staticPanel = activeMenu === 'bots' ? botsHtml : activeMenu === 'schedules' ? schedulesHtml : null;
   const selectMenu = (id: MenuId) => {
     const mobile = window.matchMedia('(max-width: 600px)').matches;
     setMobileSessionsOpen(mobile && (activeMenu !== id || !mobileSessionsOpen));
@@ -278,16 +284,15 @@ export const App: React.FC = () => {
                   else window.open(url, '_blank', 'noopener,noreferrer');
                 }}
               >
-                ver.{bridge?.env.appVersion || packageVersion}-{__BUILD_MINUTE_KST__}
+                ver.{bridge?.env.appVersion || packageVersion}-{formatBuildMinuteLocal(__BUILD_MINUTE_KST__)}
               </button>
             </div>
           </aside>
         )}
 
         <WorkflowsPane active={activeMenu === 'workflows'} mobileOpen={mobileSessionsOpen} />
-        {staticPanel && <aside className="mixdog-session-panel mixdog-static-panel" data-active="true" data-open={mobileSessionsOpen}
-          aria-label={`${menuItems.find(({ id }) => id === activeMenu)?.label} 미리보기`}
-          dangerouslySetInnerHTML={{ __html: staticPanel }} />}
+        <BotsPane active={activeMenu === 'bots'} mobileOpen={mobileSessionsOpen} />
+        <SchedulesPane active={activeMenu === 'schedules'} mobileOpen={mobileSessionsOpen} />
         <main className="mixdog-workspace-pane flex-1 min-w-0 min-h-0 relative">
           <div className="absolute inset-0 flex">
             {bootPhase === 'hydrated' ? <SplitTree node={layout} /> : <div className="flex-1 flex items-center justify-center text-[12px]" style={{ color: 'var(--muted)' }}>워크스페이스 커널 준비 중...</div>}

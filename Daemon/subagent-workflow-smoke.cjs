@@ -243,7 +243,7 @@ async function run() {
 
     // 3. Static wiring invariants (bus topics, remote toggle ACL, mobile bar filtering, zero bridge.events)
     const daemonMain = fs.readFileSync(path.join(repoRoot, 'Daemon/main.ts'), 'utf8');
-    assert.ok(daemonMain.includes("!method.startsWith('workflow:')"), 'Remote workflow:agent.toggle must be allowed');
+    assert.ok(daemonMain.includes("!method.startsWith('workflow:')") || daemonMain.includes("/^(workflow|bot|schedule):/.test(method)"), 'Remote workflow:agent.toggle must be allowed');
     const electronMain = fs.readFileSync(path.join(repoRoot, 'electron/main.ts'), 'utf8');
     assert.ok(electronMain.includes('workflow:|subagent:'), 'Desktop bus bridge must forward workflow & subagent events');
     const webKernel = fs.readFileSync(path.join(repoRoot, 'Daemon/mobile-web/webDeskKernel.ts'), 'utf8');

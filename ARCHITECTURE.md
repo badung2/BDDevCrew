@@ -1,6 +1,6 @@
 # BDDevCrew 아키텍처
 
-last_read_kst: 2026-12-02T11:29:30+09:00
+last_read_kst: 2026-12-02T13:14:20+09:00
 last_updated_kst: 2026-12-02T11:29:30+09:00
 
 BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프로젝트는 `org/`에 보존한다. React/Vite 화면은 Electron에서 실행한다. `electron/main.ts`는 호스트 전환, `Daemon/`은 RPC·원격 데몬·포터블 빌드를 담당한다.

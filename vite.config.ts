@@ -6,8 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: './',
   define: {
-    __BUILD_MINUTE_KST__: JSON.stringify(new Date(Date.now() + 9 * 60 * 60 * 1000)
-      .toISOString().slice(0, 16).replace(/\D/g, '')),
+    __BUILD_MINUTE_KST__: JSON.stringify(new Date().toISOString()),
   },
   server: {
     port: 5178,

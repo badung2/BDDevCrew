@@ -98,6 +98,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   const [dragging, setDragging] = useState<string | null>(null);
   const [dragTarget, setDragTarget] = useState<{ id: string; placement: 'before' | 'after' } | null>(null);
   const [catalogError, setCatalogError] = useState('');
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [picker, setPicker] = useState<{ path?: string; browseOnly?: boolean } | null>(null);
   const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
@@ -829,9 +830,26 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
                       </button>
                     </div>
                   </div>
-                  {!(pg.id in collapsedMap ? collapsedMap[pg.id] : Boolean(pg.collapsed)) && items.length > 0 && (
-                    <div className="pl-4 space-y-0.5">{items.map((sess) => renderSessionRow(sess, pg.id))}</div>
-                  )}
+                  {!(pg.id in collapsedMap ? collapsedMap[pg.id] : Boolean(pg.collapsed)) && items.length > 0 && (() => {
+                    const isExpanded = Boolean(expandedProjects[pg.id]);
+                    const visibleItems = isExpanded ? items : items.slice(0, 5);
+                    const hiddenCount = items.length - 5;
+                    return (
+                      <div className="pl-4 space-y-0.5">
+                        {visibleItems.map((sess) => renderSessionRow(sess, pg.id))}
+                        {hiddenCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedProjects((prev) => ({ ...prev, [pg.id]: !isExpanded }))}
+                            className="w-full text-left px-2.5 py-1 rounded-lg text-[11.5px] cursor-pointer hover:bg-[var(--surface-active)] transition-colors"
+                            style={{ color: 'var(--muted)' }}
+                          >
+                            {isExpanded ? '접기' : `더보기 (${hiddenCount}개 더)`}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}

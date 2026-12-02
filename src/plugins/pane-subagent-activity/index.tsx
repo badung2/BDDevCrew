@@ -45,7 +45,7 @@ function formatTokens(n: number): string {
 function MessageDetails({ thinking, tools, streaming = false }: { thinking?: string; tools?: ToolCallItem[]; streaming?: boolean }) {
   return <div className="mt-2 space-y-1.5">
     {thinking && <div className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
-      <div className="mb-1 text-[10px] font-semibold" style={{ color: 'var(--muted)' }}>??</div>
+      <div className="mb-1 text-[10px] font-semibold" style={{ color: 'var(--muted)' }}>추론</div>
       <div className={`${streaming ? 'md-stream-fade ' : ''}max-h-48 overflow-y-auto scroll-thin whitespace-pre-wrap break-words`}>{thinking}</div>
     </div>}
     {tools?.map((tool) => <div key={tool.id} className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
@@ -62,13 +62,13 @@ function MessageDetails({ thinking, tools, streaming = false }: { thinking?: str
 function ChatBubble({ label, text, thinking, tools, streaming, user }: { label: string; text: string; thinking?: string; tools?: ToolCallItem[]; streaming?: boolean; user?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const hasDetails = !user && Boolean(thinking || tools?.length);
-  const summary = [thinking ? '??' : '', tools?.length ? `?? ${tools.length}?` : ''].filter(Boolean).join(' ? ');
+  const summary = [thinking ? '추론' : '', tools?.length ? `도구 ${tools.length}개` : ''].filter(Boolean).join(' · ');
   return <div className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed" style={{ background: user ? 'color-mix(in srgb, var(--accent) 8%, var(--card))' : 'var(--card)', borderColor: streaming ? 'var(--accent)' : 'var(--border)' }}>
     <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold" style={{ color: streaming ? 'var(--accent)' : 'var(--muted)' }}>
       <span className="flex items-center gap-1">{streaming && <Loader2 size={10} className="animate-spin" />}{label}</span>
       {hasDetails && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 cursor-pointer" style={{ background: 'var(--surface)' }}><span>{summary}</span>{expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>}
     </div>
-    {hasDetails ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="block w-full text-left whitespace-pre-wrap break-words cursor-pointer">{text || '?? ??'}</button> : <div>{text}</div>}
+    {hasDetails ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="block w-full text-left whitespace-pre-wrap break-words cursor-pointer">{text || '상세 보기'}</button> : <div>{text}</div>}
     {hasDetails && expanded && <MessageDetails thinking={thinking} tools={tools} streaming={streaming} />}
   </div>;
 }
@@ -341,15 +341,15 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
             }
             lastScrollTopRef.current = el.scrollTop;
           }} className="h-full overflow-y-auto scroll-thin text-[12px]">
-          <div ref={chatContentRef} className="p-2.5 space-y-2">
+          <div ref={chatContentRef} className="p-2.5 pb-11 space-y-2">
             {loadingTranscript[selectedRun.id] && selectedMessages.length === 0 && (
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>원본 대화 불러오는 중…</div>
             )}
             {selectedMessages.map((msg) => (
-              <ChatBubble key={msg.id} label={msg.role === 'user' ? '??? / ??' : selectedRun.agentName} text={msg.text} thinking={msg.thinking} tools={msg.tools} user={msg.role !== 'assistant'} />
+              <ChatBubble key={msg.id} label={msg.role === 'user' ? '브리프 / 지시' : selectedRun.agentName} text={msg.text} thinking={msg.thinking} tools={msg.tools} user={msg.role !== 'assistant'} />
             ))}
             {isActiveSubagentStatus(selectedRun.status) && (selectedStream?.text || selectedStream?.thinking || selectedStream?.tools.length) && (
-              <ChatBubble key={`stream-${selectedRun.id}`} label={`??? ??? (${selectedRun.stage})`} text={selectedStream.text} thinking={selectedStream.thinking} tools={selectedStream.tools} streaming />
+              <ChatBubble key={`stream-${selectedRun.id}`} label={`실시간 스트림 (${selectedRun.stage})`} text={selectedStream.text} thinking={selectedStream.thinking} tools={selectedStream.tools} streaming />
             )}
             {selectedRun.pendingApproval && (
               <PermissionPromptCard
@@ -366,18 +366,16 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
             )}
           </div>
           </div>
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-3" style={{ background: 'linear-gradient(to bottom, var(--bg), transparent)' }} />
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-3" style={{ background: 'linear-gradient(to top, var(--bg), transparent)' }} />
-          </div>
           {scrollAway && (
-            <div className="flex justify-center py-1">
+            <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
               <button type="button" onClick={() => { stickToBottomRef.current = true; setScrollAway(false); scrollToBottom(); }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors hover:bg-[var(--surface)]"
+                className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors hover:bg-[var(--surface)]"
                 style={{ background: 'var(--card)', borderColor: 'var(--border)', color: 'var(--fg-soft)' }} title="클릭하여 채팅 맨 아래로 이동">
                 <ArrowDown size={13} className="shrink-0" /><span>맨 아래로</span>
               </button>
             </div>
           )}
+          </div>
 
           {/* Direct follow-up composer (steer/queue while running, resume when finished + auto notify Lead) */}
           <form onSubmit={(e) => void handleSendDirect(e)} className="shrink-0 p-2 border-t space-y-1" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>

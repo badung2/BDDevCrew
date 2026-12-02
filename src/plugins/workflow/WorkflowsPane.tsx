@@ -15,7 +15,8 @@ function routeSummary(agent: WorkflowAgent): string {
   if (agent.kind === 'lead') return '채팅창 선택 모델 사용';
   if (!agent.harnessId || !agent.model) return '미지정 (꺼짐)';
   const h = shortHarness(agent.harnessId);
-  const ef = agent.effort && agent.effort !== 'default' ? ` · ${agent.effort}` : '';
+  const efLabel = agent.effort ? ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max', ultra: 'Ultra' }[agent.effort.toLowerCase()] || agent.effort) : '';
+  const ef = efLabel && agent.effort !== 'default' ? ` · ${efLabel}` : '';
   return `${h} · ${agent.model}${ef}${!agent.enabled ? ' (꺼짐)' : ''}`;
 }
 
@@ -48,9 +49,21 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
 
   useEffect(() => {
     if (!active) return;
-    void ensureLoaded();
+    void ensureLoaded(true);
     void refreshHarnessModels();
   }, [active, ensureLoaded, refreshHarnessModels]);
+
+  const openPackEditor = async (wf: WorkflowPack) => {
+    await ensureLoaded(true);
+    const fresh = useWorkflowStore.getState().workflows.find((p) => p.id === wf.id) || wf;
+    setEditingPack(fresh);
+  };
+
+  const openAgentEditor = async (agent: WorkflowAgent) => {
+    await ensureLoaded(true);
+    const fresh = useWorkflowStore.getState().agents.find((a) => a.id === agent.id) || agent;
+    setEditingAgent(fresh);
+  };
 
   if (!active) return null;
 
@@ -64,7 +77,7 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
       <div key={agent.id} className="flex items-center gap-1">
         <button
           type="button"
-          onClick={() => setEditingAgent(agent)}
+          onClick={() => void openAgentEditor(agent)}
           className="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row flex-1 min-w-0 cursor-pointer"
           title={agent.description}
         >
@@ -114,7 +127,7 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
               </div>
               <div className="schedules-list">
                 {workflows.map((wf) => (
-                  <button key={wf.id} type="button" className="schedules-row utilities-row sidebar-resource-row cursor-pointer" onClick={() => setEditingPack(wf)} title={wf.description}>
+                  <button key={wf.id} type="button" className="schedules-row utilities-row sidebar-resource-row cursor-pointer" onClick={() => void openPackEditor(wf)} title={wf.description}>
                     <span className="sidebar-resource-icon"><Layers3 size={15} /></span>
                     <span className="schedules-row-copy utilities-row-copy min-w-0">
                       <b className="truncate">{wf.name}</b>
@@ -153,6 +166,7 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
 
       {editingPack && (
         <WorkRuleDialog
+          key={editingPack === 'new' ? 'new' : `${editingPack.id}:${editingPack.updatedAt}`}
           pack={editingPack === 'new' ? null : editingPack}
           busy={busy}
           onClose={() => setEditingPack(null)}
@@ -164,6 +178,7 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
 
       {editingAgent && (
         <AgentEditorDialog
+          key={editingAgent === 'new' ? 'new' : `${editingAgent.id}:${editingAgent.updatedAt}`}
           agent={editingAgent === 'new' ? null : editingAgent}
           modelsByHarness={modelsByHarness}
           busy={busy}

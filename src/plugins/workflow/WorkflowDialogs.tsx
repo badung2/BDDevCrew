@@ -123,7 +123,6 @@ export const AgentEditorDialog: React.FC<{
   onReset?: (id: string) => Promise<void>;
 }> = ({ agent, modelsByHarness, busy, onClose, onSave, onDelete, onReset }) => {
   const isLead = agent?.kind === 'lead';
-  const isBuiltinHelper = agent?.kind === 'builtin';
   const readOnlyLocked = Boolean(agent && LOCKED_READONLY_IDS.has(agent.id));
   const [name, setName] = useState(agent?.name || '');
   const [description, setDescription] = useState(agent?.description || '');
@@ -162,7 +161,7 @@ export const AgentEditorDialog: React.FC<{
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isLead && !isBuiltinHelper && !name.trim()) { setError('에이전트 이름을 입력해 줘.'); return; }
+    if (!name.trim()) { setError('에이전트 이름을 입력해 줘.'); return; }
     setError('');
     try {
       await onSave({
@@ -202,7 +201,7 @@ export const AgentEditorDialog: React.FC<{
           )}
           {isLead ? (
             <div className="rounded-xl border px-3 py-2 text-[11.5px]" style={{ borderColor: 'var(--border)', background: 'var(--surface)', color: 'var(--muted)' }}>
-              리드 에이전트는 현재 채팅창에서 선택한 하네스·모델·추론을 그대로 사용합니다. 여기서는 리드 추가 지침만 편집할 수 있습니다.
+              리드 에이전트는 현재 채팅창에서 선택한 하네스·모델·추론을 그대로 사용합니다. 여기서는 이름·역할 설명·리드 추가 지침을 편집할 수 있습니다.
             </div>
           ) : (
             <div className="grid grid-cols-3 gap-2">
@@ -240,34 +239,34 @@ export const AgentEditorDialog: React.FC<{
               <label className="block space-y-1">
                 <span className="text-[11.5px] font-medium">추론 강도</span>
                 <select value={effort} disabled={!harnessId || !model} onChange={(e) => setEffort(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                  {effortOptions.map((ef) => <option key={ef} value={ef}>{ef === 'default' ? '기본' : ef}</option>)}
+                  {effortOptions.map((ef) => <option key={ef} value={ef}>{ef === 'default' ? '기본' : ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max', ultra: 'Ultra' }[ef.toLowerCase()] || ef)}</option>)}
                 </select>
               </label>
             </div>
           )}
           {!isLead && (
             <section className="space-y-2 rounded-xl border p-3" style={{ borderColor: 'var(--border)' }}>
-              <div className="text-[12px] font-medium">??? ??? ??</div>
-              {!harnessId ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>???? ?? ?????</p> : (
+              <div className="text-[12px] font-medium">허용할 하네스 자산</div>
+              {!harnessId ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>하네스를 먼저 선택하세요</p> : (
                 <>
-                  <p className="text-[11px]" style={{ color: 'var(--muted)' }}>?? ??? ??? crew_orchestrator MCP? ?? ?????.</p>
+                  <p className="text-[11px]" style={{ color: 'var(--muted)' }}>체크한 항목만 서브에이전트에 허용됩니다. 필수 자산은 해제할 수 없습니다.</p>
                   {([
                     { kind: 'mcp' as const, assetKind: 'mcp', label: 'MCP', selected: allowedMcps, setSelected: setAllowedMcps },
-                    { kind: 'skill' as const, assetKind: 'skill', label: '??', selected: allowedSkills, setSelected: setAllowedSkills },
-                    { kind: 'plugin' as const, assetKind: 'plugin-bundle', label: '????', selected: allowedPlugins, setSelected: setAllowedPlugins },
+                    { kind: 'skill' as const, assetKind: 'skill', label: '스킬', selected: allowedSkills, setSelected: setAllowedSkills },
+                    { kind: 'plugin' as const, assetKind: 'plugin-bundle', label: '플러그인', selected: allowedPlugins, setSelected: setAllowedPlugins },
                   ]).map(({ kind, assetKind, label, selected, setSelected }) => {
                     const names = [...new Set((runtimeAssets || []).filter((asset) => asset.kind === assetKind).map((asset) => asset.name))]
                       .sort((a, b) => Number(isMandatorySubagentAsset(kind, b)) - Number(isMandatorySubagentAsset(kind, a)) || a.localeCompare(b));
                     return (
                       <fieldset key={kind} className="space-y-1">
                         <legend className="text-[11.5px] font-medium">{label}</legend>
-                        {names.length === 0 ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>??? ?? ??</p> : names.map((name) => {
+                        {names.length === 0 ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>설치된 항목 없음</p> : names.map((name) => {
                           const mandatory = isMandatorySubagentAsset(kind, name);
                           return (
                             <label key={name} className="flex items-center gap-2 text-[11.5px]">
                               <input type="checkbox" checked={mandatory || selected.includes(name)} disabled={mandatory} onChange={(e) => setSelected((current) => e.target.checked ? [...current, name] : current.filter((item) => item !== name))} className="accent-[var(--accent)]" />
                               <span>{name}</span>
-                              {mandatory && <span className="rounded px-1 text-[10px]" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>??</span>}
+                              {mandatory && <span className="rounded px-1 text-[10px]" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>필수</span>}
                             </label>
                           );
                         })}
@@ -278,19 +277,21 @@ export const AgentEditorDialog: React.FC<{
               )}
             </section>
           )}
-          <div className="grid grid-cols-2 gap-2">
+          <div className={isLead ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
             <label className="block space-y-1">
               <span className="text-[11.5px] font-medium">이름</span>
-              <input value={name} disabled={isLead || isBuiltinHelper} onChange={(e) => setName(e.target.value)} placeholder="예: DB Architect" className="w-full px-2.5 py-1.5 rounded-lg border text-[12px] bg-transparent" style={{ borderColor: 'var(--border)' }} />
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="예: DB Architect" className="w-full px-2.5 py-1.5 rounded-lg border text-[12px] bg-transparent" style={{ borderColor: 'var(--border)' }} />
             </label>
-            <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium">권한 정책</span>
-              <select value={readOnlyLocked ? 'read' : permission} disabled={readOnlyLocked || isLead} onChange={(e) => setPermission(e.target.value as WorkflowAgentPermission)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                <option value="inherit">리드 권한 상속</option>
-                <option value="read">읽기 전용 (쓰기 차단)</option>
-                <option value="read-write">읽기/쓰기</option>
-              </select>
-            </label>
+            {!isLead && (
+              <label className="block space-y-1">
+                <span className="text-[11.5px] font-medium">권한 정책</span>
+                <select value={readOnlyLocked ? 'read' : permission} disabled={readOnlyLocked} onChange={(e) => setPermission(e.target.value as WorkflowAgentPermission)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
+                  <option value="inherit">리드 권한 상속</option>
+                  <option value="read">읽기 전용 (쓰기 차단)</option>
+                  <option value="read-write">읽기/쓰기</option>
+                </select>
+              </label>
+            )}
           </div>
           <label className="block space-y-1">
             <span className="text-[11.5px] font-medium">역할 설명 (리드가 언제 호출할지 판단하는 기준)</span>

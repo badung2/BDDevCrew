@@ -76,12 +76,12 @@ const EMPTY_MESSAGES: ChatMessage[] = [];
 const EMPTY_QUEUE: QueuedPromptItem[] = [];
 
 const EFFORT_LABELS: Record<string, string> = {
-  low: '낮음',
-  medium: '보통',
-  high: '높음',
-  xhigh: '매우 높음',
-  max: '최대',
-  ultra: '울트라',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'xHigh',
+  max: 'Max',
+  ultra: 'Ultra',
 };
 
 const MODE_OPTIONS: Array<{ value: ChatMode; label: string; desc: string }> = [

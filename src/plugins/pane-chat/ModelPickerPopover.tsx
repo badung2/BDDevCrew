@@ -306,7 +306,7 @@ function OpenPicker({
                 <button key={variant.key} type="button" aria-pressed={selected} title={variant.tierLabel}
                   onClick={() => apply(effortRow, variant)}
                   className={`cursor-pointer rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap hover:bg-[var(--surface-active)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${selected ? `${rowHighlight} text-[var(--fg)]` : 'text-[var(--fg-soft)]'}`}>
-                  {variant.tierKey === 'medium' ? '중간' : TIER_KO[variant.tierKey] || variant.tierLabel || variant.rawLabel}
+                  {TIER_KO[variant.tierKey] || variant.tierLabel || variant.rawLabel}
                 </button>
               );
             })}

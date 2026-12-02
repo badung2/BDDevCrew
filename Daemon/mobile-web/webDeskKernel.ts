@@ -10,6 +10,9 @@ import {
   type PluginBootstrapBundle,
   type PluginBootstrapItem,
   type PluginNodeSnapshot,
+  type SlotKind,
+  type SlotOccupancyEntry,
+  type SlotSurface,
 } from '../../src/kernel/shared/types';
 
 export const MOBILE_HOST_ID = 'mobile-remote';
@@ -141,6 +144,8 @@ export async function createWebDeskKernelBridge(options: {
   let reconnectTimer: number | undefined;
   let reconnectDelay = 1200;
   let eventCounter = 0;
+  const startedAt = Date.now();
+  let introspectionSeq = 0;
   const clientId = randomUuid();
 
   let connectionSnap: MobileConnectionSnapshot = {
@@ -326,7 +331,7 @@ export async function createWebDeskKernelBridge(options: {
       if (frame.event === 'agent:state.changed') {
         void syncAgentState().catch(() => {});
       }
-      if (/^(agent:|agent-|terminal:|daemon:(?:replay-gap|reconnected)$|daemon-projects:|pane-artifact:|workflow:|subagent:|workspace:remote-changed$)/.test(frame.event)) {
+      if (/^(agent:|agent-|terminal:|daemon:(?:replay-gap|reconnected)$|daemon-projects:|pane-artifact:|workflow:|subagent:|bot:|workspace:remote-changed$)/.test(frame.event)) {
         emitBus(frame.event, frame.payload, 'daemon');
       }
       return;
@@ -642,7 +647,7 @@ export async function createWebDeskKernelBridge(options: {
         origin: 'builtin',
         sourcePath: null,
         lifecycleState: item.lifecycleState,
-        impactClass: item.manifest.impactClass,
+        impactClass: item.manifest.impactClass ?? 'instant',
         enabledInConfig: item.enabled,
         locked: false,
         hostActive: item.enabled,
@@ -659,19 +664,37 @@ export async function createWebDeskKernelBridge(options: {
         occupiedSlots: [],
         currentConfig: item.config,
         disposableCount: { host: 0, client: 0 },
-        health: { activationMs: 1, lastReloadMs: null, errorCount: 0, lastError: null },
+        health: { activationMs: 1, lastReloadMs: null, errorCount: 0, lastError: null, recentErrors: [] },
       };
     });
+    const slot = (slotId: SlotKind, surface: SlotSurface): SlotOccupancyEntry => ({
+      slotId, label: slotId, surface, cardinality: 'multi', mounts: [],
+    });
+    const slots = {
+      'titlebar.actions': slot('titlebar.actions', 'titlebar'),
+      'sidebar.section': slot('sidebar.section', 'sidebar'),
+      'pane.type': slot('pane.type', 'pane-body'),
+      'pane.header.action': slot('pane.header.action', 'pane-tabbar'),
+      'pane.widget': slot('pane.widget', 'chat'),
+      'context-menu.item': slot('context-menu.item', 'overlay'),
+      'settings.section': slot('settings.section', 'settings'),
+      'overlay.layer': slot('overlay.layer', 'overlay'),
+    };
     return {
+      seq: ++introspectionSeq,
       timestamp: Date.now(),
       bootMode: 'normal',
-      configFilePath: 'mobile-browser',
-      plugins,
-      slotBindings: {},
+      profile: { configFilePath: 'mobile-browser', synced: false, overrideCount: 0, mountCount: 0, lastSavedAt: null },
+      kernel: {
+        appVersion: envObj.appVersion, kernelApiVersion: envObj.kernelApiVersion, uptimeMs: Date.now() - startedAt,
+        totalSlotsCount: Object.keys(slots).length, occupiedSlotsCount: 0, busEventsPerSec: 0, busSparkline: [], memoryRssMb: 0,
+      },
+      plugins: Object.fromEntries(plugins.map((plugin) => [plugin.id, plugin])),
+      slots,
       serviceBindings: {},
-      eventEdges: [],
-      recentEvents: [],
-      runtimeAssets: {},
+      eventEdges: {},
+      recentPulses: [],
+      runtimeAssetsByAdapter: {},
     };
   }
 

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -967,6 +968,139 @@ function formatA2uiContextValue(value: unknown): string {
   return String(value ?? '');
 }
 
+interface ParsedTaskNotification {
+  origin?: string;
+  taskId: string;
+  tag: string;
+  agent: string;
+  status: string;
+  userInstruction?: string;
+  summary?: string;
+  result?: string;
+}
+
+function parseTaskNotifications(text: string): ParsedTaskNotification[] | null {
+  if (!text || !text.includes('<task-notification')) return null;
+  const blockRe = /<task-notification(?:\s+origin="([^"]*)")?>([\s\S]*?)<\/task-notification>/g;
+  const items: ParsedTaskNotification[] = [];
+  let remainder = text;
+  let match: RegExpExecArray | null;
+  const readTag = (body: string, name: string): string | undefined => {
+    const m = body.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`));
+    return m ? m[1].trim() : undefined;
+  };
+  while ((match = blockRe.exec(text)) !== null) {
+    const body = match[2] || '';
+    items.push({
+      origin: match[1] || undefined,
+      taskId: readTag(body, 'task-id') || '',
+      tag: readTag(body, 'tag') || '',
+      agent: readTag(body, 'agent') || 'subagent',
+      status: readTag(body, 'status') || 'done',
+      userInstruction: readTag(body, 'user-instruction'),
+      summary: readTag(body, 'summary'),
+      result: readTag(body, 'result'),
+    });
+    remainder = remainder.replace(match[0], '');
+  }
+  if (items.length === 0 || remainder.trim().length > 0) return null;
+  return items;
+}
+
+const TASK_NOTIF_STATUS_KO: Record<string, { label: string; color: string }> = {
+  done: { label: '완료', color: '#22c55e' },
+  partial: { label: '부분 완료', color: '#f59e0b' },
+  failed: { label: '실패', color: 'var(--danger)' },
+  cancelled: { label: '취소', color: 'var(--muted)' },
+};
+
+const TaskNotificationItemCard: React.FC<{ item: ParsedTaskNotification }> = ({ item }) => {
+  const [expanded, setExpanded] = useState(false);
+  const statusKey = item.status.toLowerCase();
+  const meta = TASK_NOTIF_STATUS_KO[statusKey] || { label: item.status, color: 'var(--muted)' };
+  const hasBody = Boolean(item.result || item.summary || item.userInstruction);
+  const renderedResult = useMemo(
+    () => (expanded && item.result ? renderSanitizedMarkdown(item.result) : ''),
+    [expanded, item.result]
+  );
+  return (
+    <div
+      className="rounded-xl border overflow-hidden transition-colors"
+      style={{
+        background: 'var(--card)',
+        borderColor: item.origin === 'user-direct'
+          ? 'color-mix(in srgb, var(--accent) 42%, var(--border))'
+          : 'var(--border)',
+      }}
+    >
+      <button
+        type="button"
+        disabled={!hasBody}
+        aria-expanded={hasBody ? expanded : undefined}
+        onClick={() => hasBody && setExpanded((v) => !v)}
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[12px] cursor-pointer disabled:cursor-default hover:bg-[var(--surface)] transition-colors"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {statusKey === 'done' ? (
+            <CheckCircle2 size={13} className="shrink-0" style={{ color: meta.color }} />
+          ) : statusKey === 'failed' ? (
+            <XCircle size={13} className="shrink-0" style={{ color: meta.color }} />
+          ) : statusKey === 'cancelled' ? (
+            <MinusCircle size={13} className="shrink-0" style={{ color: meta.color }} />
+          ) : (
+            <AlertTriangle size={13} className="shrink-0" style={{ color: meta.color }} />
+          )}
+          <span
+            className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded text-[10px] font-semibold shrink-0"
+            style={{ background: 'var(--surface)', color: 'var(--muted)' }}
+          >
+            <Bot size={10} />
+            <span>{item.agent}</span>
+          </span>
+          {item.tag && (
+            <span className="font-mono text-[11px] truncate" style={{ color: 'var(--fg-soft)' }}>
+              {item.tag}
+            </span>
+          )}
+          {item.origin === 'user-direct' && (
+            <span
+              className="px-1.5 py-[1px] rounded text-[10px] font-semibold shrink-0"
+              style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent)' }}
+            >
+              직접 지시 반영
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[11px] font-medium" style={{ color: meta.color }}>
+            {meta.label}
+          </span>
+          {hasBody && (expanded ? <ChevronDown size={13} style={{ color: 'var(--muted)' }} /> : <ChevronRight size={13} style={{ color: 'var(--muted)' }} />)}
+        </div>
+      </button>
+      {expanded && hasBody && (
+        <div className="px-3 pb-2.5 pt-2 border-t space-y-2 text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
+          {item.userInstruction && (
+            <div className="rounded-lg border px-2.5 py-1.5 text-[11.5px]" style={{ borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))', background: 'var(--card)' }}>
+              <div className="text-[10px] font-semibold mb-0.5" style={{ color: 'var(--accent)' }}>사용자 직접 지시</div>
+              <div className="whitespace-pre-wrap break-words">{item.userInstruction}</div>
+            </div>
+          )}
+          {item.summary && (
+            <div className="whitespace-pre-wrap break-words" style={{ color: 'var(--fg-soft)' }}>{item.summary}</div>
+          )}
+          {item.result && (
+            <div
+              className="md-body max-h-96 overflow-y-auto scroll-thin text-[12px] leading-relaxed"
+              dangerouslySetInnerHTML={{ __html: renderedResult }}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const UserMessageBubble: React.FC<{
   message: ChatMessage;
   previousAssistantText?: string;
@@ -974,6 +1108,7 @@ export const UserMessageBubble: React.FC<{
   const [copied, setCopied] = useState(false);
   const [showRawAction, setShowRawAction] = useState(false);
 
+  const taskNotifications = useMemo(() => parseTaskNotifications(message.text), [message.text]);
   const a2uiAction = useMemo(() => parseA2uiActionPrompt(message.text), [message.text]);
   const a2uiLabel = useMemo(
     () => (a2uiAction ? findA2uiActionLabel(previousAssistantText, a2uiAction) : null),
@@ -985,6 +1120,30 @@ export const UserMessageBubble: React.FC<{
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
   };
+
+  if (taskNotifications) {
+    return (
+      <div className="space-y-1.5 group/user-msg">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
+            서브에이전트 보고 {taskNotifications.length > 1 ? `${taskNotifications.length}건` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="p-1 rounded-md hover:bg-[var(--surface)] cursor-pointer opacity-0 group-hover/user-msg:opacity-80 hover:!opacity-100 transition-opacity shrink-0"
+            style={{ color: 'var(--muted)' }}
+            title="원본 알림 복사"
+          >
+            {copied ? <Check size={12} style={{ color: '#22c55e' }} /> : <Copy size={12} />}
+          </button>
+        </div>
+        {taskNotifications.map((item, i) => (
+          <TaskNotificationItemCard key={item.taskId || `${item.tag}-${i}`} item={item} />
+        ))}
+      </div>
+    );
+  }
 
   if (a2uiAction) {
     const contextEntries = Object.entries(a2uiAction.action.context);

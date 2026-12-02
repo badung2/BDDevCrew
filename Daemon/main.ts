@@ -5,7 +5,7 @@ import { createRuntime } from './runtime';
 import { localIpcCaller, type RuntimeCaller } from './runtimeCaller';
 import { WorkspacePathError } from './projects';
 import { createRequestMemo } from './requestMemo';
-import { writeError } from './log';
+import { formatLocalTimestamp, writeError } from './log';
 import { DEFAULT_SERV_PORT, LOCAL_SERV_PATH, reserveDaemon } from './localServ';
 import { createMobileHttp, MOBILE_WS_PATH } from './mobileHttp';
 import path from 'node:path';
@@ -18,7 +18,7 @@ type Emit = (message: any) => void;
 
 async function main() {
   const local = process.argv.includes('--local');
-  if (!local) console.log(`[${runningVersion}]-[${typeof __BUILD_TIME__ === 'undefined' ? '빌드 시각 미상' : __BUILD_TIME__}]`);
+  if (!local) console.log(`[${runningVersion}]-[${typeof __BUILD_TIME__ === 'undefined' ? '빌드 시각 미상' : formatLocalTimestamp(__BUILD_TIME__, false)}]`);
   const port = Number(process.env.BDDEVCREW_PORT || DEFAULT_SERV_PORT);
   if (!local && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw new Error('Invalid BDDEVCREW_PORT');
   const localEndpoint = reserveDaemon(local ? null : port);
@@ -33,8 +33,18 @@ async function main() {
   let bytes = 0;
   const events: Array<{ frame: any; bytes: number }> = [];
   const requests = createRequestMemo();
+  const HIGH_FREQ_EVENT_RE = /^(?:subagent:(?:delta|stream)|agent(?:-[a-z0-9]+)?:event|terminal:data)$/;
+  const streamEventCounts = new Map<string, number>();
+  const flushStreamEvents = () => {
+    if (local || streamEventCounts.size === 0) return;
+    const summary = Array.from(streamEventCounts.entries()).map(([k, n]) => `${k}×${n}`).join(', ');
+    streamEventCounts.clear();
+    console.log(formatLocalTimestamp(), 'TX', '[stream]', summary);
+  };
+  const streamLogTimer = !local ? setInterval(flushStreamEvents, 10_000) : null;
+  streamLogTimer?.unref?.();
   const trace = (direction: string, method: string, result = '') => {
-    if (!local) console.log(new Date().toISOString(), direction, method, result);
+    if (!local) console.log(formatLocalTimestamp(), direction, method, result);
   };
   const runtime = await createRuntime((topic, payload, targetConnectionId) => {
     if (targetConnectionId) {
@@ -52,7 +62,10 @@ async function main() {
       events.length = 0;
       bytes = 0;
     }
-    if (subscribers.size) trace('TX', topic, 'event');
+    if (subscribers.size) {
+      if (HIGH_FREQ_EVENT_RE.test(topic)) streamEventCounts.set(topic, (streamEventCounts.get(topic) || 0) + 1);
+      else trace('TX', topic, 'event');
+    }
     for (const emit of subscribers.keys()) emit(frame);
   });
   const dispatch = async (msg: Frame, emit: Emit, caller: RuntimeCaller) => {
@@ -69,7 +82,7 @@ async function main() {
       || typeof msg.method !== 'string' || !/^[a-z][a-z0-9-]*:[a-zA-Z0-9.-]{1,65}$/.test(msg.method)) return;
     const { id, method } = msg as Required<Frame>;
     // Authentication and OS dialogs stay local. Remote uses accounts already signed in on host.
-    if (!trustedLocal && (method.includes(':auth.') || (method.endsWith('.toggle') && !method.startsWith('workflow:')))) {
+    if (!trustedLocal && (method.includes(':auth.') || (method.endsWith('.toggle') && !/^(workflow|bot|schedule):/.test(method)))) {
       emit({ id, error: '이 설정은 서버에서 직접 변경해야 해.' });
       return;
     }
@@ -91,6 +104,8 @@ async function main() {
   const shutdown = async () => {
     if (stopped) return;
     stopped = true;
+    if (streamLogTimer) clearInterval(streamLogTimer);
+    flushStreamEvents();
     close();
     const deadline = setTimeout(() => process.exit(1), 3500);
     deadline.unref();

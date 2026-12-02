@@ -1,4 +1,8 @@
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { composeBotSystemPrompt, createBotStore, registerBotRpc } from './bots';
+import { createBotScheduler, type BotScheduler } from './botScheduler';
+import { BOT_BUS, botIdFromHomeSession } from '../src/shared/botProtocol';
 import { applyTranscriptWindow, createTranscriptLoadCache } from './transcriptWindow';
 import { createWorkflowStore, registerWorkflowRpc } from './workflows';
 import { composeLeadWorkflowPrompt } from './workflowSeeds';
@@ -46,6 +50,16 @@ export async function createRuntime(publish: Publish) {
   const management = createManagement();
   disposers.push(config.startExternalWatcher());
   const projectHistoryProviders = new Map<string, AgentAdapterHostService>();
+  const botStore = createBotStore();
+  disposers.push(() => botStore.close());
+  let botScheduler: BotScheduler | undefined;
+  const publishBotState = () => publish(BOT_BUS.CHANGED, botStore.getStateSnapshot());
+  const leadTurnSettings = new Map<string, { workflowId: string; orchestrationMode: string }>();
+  type BotHomeBinding = {
+    botId: string; tabSessionId: string; adapterId: string; bridgeTabId: string; startedAt: number; active: boolean;
+  };
+  const botHomes = new Map<string, BotHomeBinding>();
+  const bridgeBotHomes = new Map<string, BotHomeBinding>();
   const workflowStore = createWorkflowStore();
   workflowStore.markInterruptedRunsOnBoot();
   registerWorkflowRpc((method, handler) => methods.set(method, handler), publish, workflowStore);
@@ -110,7 +124,9 @@ export async function createRuntime(publish: Publish) {
   disposers.push(() => { orchestrator.dispose(); crewMcp.close(); });
   const transcriptCache = createTranscriptLoadCache();
   disposers.push(() => transcriptCache.clear());
-  const workspaceViews = registerWorkspaceViews(methods, publish);
+  const workspaceMethods: Parameters<typeof registerWorkspaceViews>[0] = new Map();
+  const workspaceViews = registerWorkspaceViews(workspaceMethods, publish);
+  for (const [name, handler] of workspaceMethods) methods.set(name, handler);
   disposers.push(() => workspaceViews.dispose());
   connectionDisposers.push((id) => workspaceViews.closeCaller(id));
 
@@ -126,7 +142,54 @@ export async function createRuntime(publish: Publish) {
       methods.set(name, (p, caller) => {
         if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new Error('하네스가 비활성화되어 있어.');
         if (name === id + ':prompt.send') {
-          if (!p?.isSubagent && typeof p?.tabSessionId === 'string') {
+          const botId = typeof p?.tabSessionId === 'string' ? botIdFromHomeSession(p.tabSessionId) : null;
+          if (typeof p?.tabSessionId === 'string' && (!p.isSubagent || botId)) {
+            const tabSessionId: string = p.tabSessionId;
+            let send = fn;
+            let botPrompt = '';
+            if (botId) {
+              const bot = botStore.getBot(botId);
+              if (!bot?.enabled || bot.homeSessionId !== tabSessionId) throw new Error('Bot is missing or disabled');
+              if (bot.harnessId && bot.harnessId !== id) throw new Error('Bot is assigned to another harness');
+              const now = Date.now();
+              const binding = botHomes.get(tabSessionId);
+              const cleared = !binding?.active && botStore.checkAndAutoClear(botId, now);
+              const homeAdapterId = botStore.getHomeAdapterId(botId);
+              const externalSessionId = cleared || (homeAdapterId && homeAdapterId !== id) ? null : bot.homeExternalSessionId;
+              const rotate = !binding || binding.adapterId !== id || cleared
+                || (!externalSessionId && (!binding.active || bot.lastActiveAt === null));
+              if (binding?.active && rotate) throw new Error('Cancel the active bot turn before starting a new session');
+              // Null provider IDs alone do not invalidate a resident worker/thread.
+              // Rotate only the internal binding; keep chat RPCs and events on the same public tab ID.
+              const home = rotate ? {
+                botId, tabSessionId, adapterId: id, bridgeTabId: `bot-home-bridge-${randomUUID()}`,
+                startedAt: now, active: false,
+              } : binding;
+              p = { ...p, isSubagent: false, externalSessionId, agyConversationId: externalSessionId };
+              botPrompt = composeBotSystemPrompt(bot, false);
+              send = async (request, source) => {
+                if (rotate) {
+                  if (binding) bridgeBotHomes.delete(binding.bridgeTabId);
+                  botHomes.set(tabSessionId, home);
+                  bridgeBotHomes.set(home.bridgeTabId, home);
+                }
+                const startedAt = Math.max(now, (bot.lastActiveAt ?? 0) + 1);
+                const alreadyActive = home.active;
+                home.startedAt = startedAt;
+                home.active = true;
+                botStore.recordHomeActivity(botId, id, startedAt);
+                try {
+                  const result = await fn({ ...request, tabSessionId: home.bridgeTabId }, source);
+                  if ((result as { ok?: boolean } | undefined)?.ok !== true && home.startedAt === startedAt) home.active = alreadyActive;
+                  return result;
+                } catch (error) {
+                  if (home.startedAt === startedAt) home.active = alreadyActive;
+                  throw error;
+                } finally {
+                  publishBotState();
+                }
+              };
+            }
             const prefKey = String(p?.projectId || p?.cwd || 'default');
             const pref = workflowStore.getProjectPref(prefKey);
             const wfId = typeof p?.workflowId === 'string' && p.workflowId ? p.workflowId : pref.workflowId;
@@ -135,13 +198,17 @@ export async function createRuntime(publish: Publish) {
             const availableSubagents = allAgents.filter((a) => a.kind === 'subagent' && a.enabled && a.harnessId && a.model);
             const exploreAgent = allAgents.find((a) => a.id === 'explore');
             const exploreAvailable = Boolean(exploreAgent?.enabled && exploreAgent.harnessId && exploreAgent.model);
-            const systemPromptAppend = composeLeadWorkflowPrompt({
-              workflow: workflowStore.getWorkflow(wfId) || workflowStore.getWorkflow('default'),
+            const workflow = workflowStore.getWorkflow(wfId) || workflowStore.getWorkflow('default');
+            const systemPromptAppend = [composeLeadWorkflowPrompt({
+              workflow,
               leadAgent: allAgents.find((a) => a.kind === 'lead') || null,
               orchestrationMode: orchMode,
               availableSubagents,
               exploreAvailable,
-            });
+            }), botPrompt].filter(Boolean).join('\n\n');
+            const nextSettings = { workflowId: wfId, orchestrationMode: orchMode };
+            const previous = leadTurnSettings.get(tabSessionId);
+            const changed = previous && (previous.workflowId !== wfId || previous.orchestrationMode !== orchMode);
             const mcpCred = crewMcp.getPort() > 0
               ? crewMcp.issueSessionToken({
                   parentSessionId: p.tabSessionId,
@@ -164,9 +231,18 @@ export async function createRuntime(publish: Publish) {
             const enriched = {
               ...p,
               systemPromptAppend,
+              ...(changed && typeof p.prompt === 'string' ? {
+                prompt: '[작업 규칙 · 위임 모드 변경 알림]\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요.\n\n'
+                  + systemPromptAppend + '\n\n---\n\n' + p.prompt,
+              } : {}),
               ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath } : {}),
             };
-            return turns.invoke(fn, id, enriched, caller);
+            return Promise.resolve(turns.invoke(send, id, enriched, caller)).then((result) => {
+              if ((result as { ok?: boolean } | undefined)?.ok === true) {
+                leadTurnSettings.set(tabSessionId, nextSettings);
+              }
+              return result;
+            });
           }
           return turns.invoke(fn, id, p, caller);
         }
@@ -185,7 +261,8 @@ export async function createRuntime(publish: Publish) {
             return title === undefined && messages === loaded.messages ? loaded : { ...loaded, ...(title === undefined ? {} : { crewTitle: title }), messages };
           }).then((loaded) => (loaded && Array.isArray(loaded.messages) ? applyTranscriptWindow(loaded, { limit, beforeIndex }) : loaded));
         }
-        return fn(p, caller);
+        const home = typeof p?.tabSessionId === 'string' ? botHomes.get(p.tabSessionId) : undefined;
+        return fn(home?.adapterId === id ? { ...p, tabSessionId: home.bridgeTabId } : p, caller);
       });
       return () => { methods.delete(name); };
     };
@@ -193,8 +270,27 @@ export async function createRuntime(publish: Publish) {
       pluginId: id, manifest,
       config: { get, getKey: (key: string) => get()[key] },
       bus: { publish: (topic: string, payload: unknown) => {
-        if (topic === 'agent:event' && payload && typeof payload === 'object' && orchestrator.handleAdapterEvent(payload as AgentEvent)) {
-          return;
+        if ((topic === 'agent:event' || topic === `${id}:event`) && payload && typeof payload === 'object') {
+          let event = payload as AgentEvent;
+          if ('tabSessionId' in event && event.tabSessionId?.startsWith('botrun-')) {
+            if (topic === 'agent:event') botScheduler?.handleAdapterEvent(event);
+            return;
+          }
+          if ('tabSessionId' in event && event.tabSessionId?.startsWith('bot-home-bridge-')) {
+            const home = bridgeBotHomes.get(event.tabSessionId);
+            if (!home || home.adapterId !== id) return;
+            if (topic === 'agent:event' && home.active) {
+              if (event.type === 'session_init' && botStore.recordHomeSession(home.botId, event.agyConversationId, home.startedAt)) {
+                publishBotState();
+              } else if (event.type === 'done') {
+                home.active = false;
+                if (botStore.recordHomeCompletion(home.botId, home.startedAt, Date.now())) publishBotState();
+              }
+            }
+            event = { ...event, tabSessionId: home.tabSessionId };
+            payload = event;
+          }
+          if (topic === 'agent:event' && orchestrator.handleAdapterEvent(event)) return;
         }
         if (topic !== 'agent-agy:assets.updated' || !management.isChanging()) turns.emit(topic, payload);
       } },
@@ -208,6 +304,20 @@ export async function createRuntime(publish: Publish) {
     } as unknown as DeskHostContext;
     await (plugin as HostPluginModule).activate(ctx);
   }
+
+  botScheduler = createBotScheduler({
+    store: botStore, publish,
+    getAdapter: (harnessId) => {
+      const manifest = harnessId ? agentManifests.find(({ id }) => id === harnessId)
+        : agentManifests.find(({ id, defaultEnabled }) => projectHistoryProviders.has(id) && config.isPluginEnabled(id, defaultEnabled));
+      return manifest && config.isPluginEnabled(manifest.id, manifest.defaultEnabled)
+        ? projectHistoryProviders.get(manifest.id) : undefined;
+    },
+    resolveCwd: (cwd) => requireServerPath(cwd || os.homedir(), 'directory'),
+  });
+  const scheduler = botScheduler;
+  disposers.push(() => scheduler.dispose());
+  registerBotRpc((method, handler) => methods.set(method, handler), publish, botStore, scheduler);
 
   methods.set('daemon:agent-settings', () => Object.fromEntries(agentManifests.map(({ id }) =>
     [id, agentConfig(id, config.getPluginConfig(id))])));

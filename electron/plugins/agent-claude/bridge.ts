@@ -857,7 +857,7 @@ export class ClaudePluginBridge {
             crew_orchestrator: {
               command: process.execPath,
               args: [opts.crewMcpBridgePath],
-              env: { CREW_MCP_URL: opts.crewMcpUrl, CREW_MCP_TOKEN: opts.crewMcpToken },
+              env: { ELECTRON_RUN_AS_NODE: '1', CREW_MCP_URL: opts.crewMcpUrl, CREW_MCP_TOKEN: opts.crewMcpToken },
             },
           }
         : undefined;

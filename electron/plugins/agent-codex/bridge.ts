@@ -759,7 +759,7 @@ export class CodexPluginBridge {
                   crew_orchestrator: {
                     command: process.execPath,
                     args: [req.crewMcpBridgePath],
-                    env: { CREW_MCP_URL: req.crewMcpUrl, CREW_MCP_TOKEN: req.crewMcpToken },
+                    env: { ELECTRON_RUN_AS_NODE: '1', CREW_MCP_URL: req.crewMcpUrl, CREW_MCP_TOKEN: req.crewMcpToken },
                   },
                 },
               }

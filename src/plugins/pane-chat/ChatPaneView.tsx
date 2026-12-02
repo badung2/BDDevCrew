@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowRight,
   AtSign,
+  Bot,
   Check,
   ChevronDown,
   ChevronUp,
@@ -52,7 +53,7 @@ import { parseA2uiFences, type A2uiSegment } from '../../shared/a2ui';
 import { ComposerAttachmentStrip } from './AttachmentThumbnail';
 import { ModelPickerPopover } from './ModelPickerPopover';
 import { WorkflowRulePicker } from './WorkflowRulePicker';
-import { useSubagentStore } from '../pane-subagent-activity/subagentStore';
+import { SUBAGENT_ACTIVITY_PANE, useSubagentStore } from '../pane-subagent-activity/subagentStore';
 import { QuestionPromptCard } from './QuestionPromptCard';
 import { PermissionPromptCard } from './PermissionPromptCard';
 import { useChatSessionStore, type ChatTabState, type QueuedPromptItem } from './chatStore';
@@ -1187,7 +1188,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
         shortcut: '⌘⇧D',
         onSelect: () => splitGroup(groupId, 'v', registeredPaneTypes['launcher'] ? 'launcher' : 'chat'),
       },
-      ...(registeredPaneTypes['terminal'] || registeredPaneTypes['webview'] || registeredPaneTypes[PROJECT_FILES_PANE]
+      ...(registeredPaneTypes['terminal'] || registeredPaneTypes['webview'] || registeredPaneTypes[PROJECT_FILES_PANE] || registeredPaneTypes[SUBAGENT_ACTIVITY_PANE]
         ? [
             { type: 'separator' as const },
             ...(registeredPaneTypes['terminal']
@@ -1216,6 +1217,14 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   label: '옆에 파일 탐색기 열기',
                   icon: <Files size={13} />,
                   onSelect: () => splitGroup(groupId, 'h', PROJECT_FILES_PANE, { cwd: state.cwd, projectOwnerKey: state.projectOwnerKey }),
+                }]
+              : []),
+            ...(registeredPaneTypes[SUBAGENT_ACTIVITY_PANE]
+              ? [{
+                  type: 'item' as const,
+                  label: '옆에 서브에이전트 모니터 열기',
+                  icon: <Bot size={13} />,
+                  onSelect: () => splitGroup(groupId, 'h', SUBAGENT_ACTIVITY_PANE, { parentSessionId: sessionId }),
                 }]
               : []),
           ]
@@ -2351,7 +2360,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                           : 'var(--border)',
                       color: pendingSubagentAttention.length > 0 ? 'var(--warn)' : 'var(--fg-soft)',
                     }}
-                    title="우측 30% 서브에이전트 활동내역 창 열기"
+                    title="서브에이전트 모니터 창 열기"
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeSubagentCount > 0 && pendingSubagentAttention.length === 0 ? 'animate-pulse' : ''}`}

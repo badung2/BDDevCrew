@@ -601,6 +601,7 @@ export class AgyPluginBridge {
               command: process.execPath,
               args: [req.crewMcpBridgePath],
               env: [
+                { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
                 { name: 'CREW_MCP_URL', value: req.crewMcpUrl },
                 { name: 'CREW_MCP_TOKEN', value: req.crewMcpToken },
               ],

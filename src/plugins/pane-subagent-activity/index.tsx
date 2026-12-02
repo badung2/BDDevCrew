@@ -126,7 +126,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
       <div className="shrink-0 px-3 py-2 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
         <div className="flex items-center gap-1.5 min-w-0">
           <Bot size={15} style={{ color: 'var(--accent)' }} className="shrink-0" />
-          <span className="text-[12.5px] font-semibold truncate">서브에이전트 활동내역</span>
+          <span className="text-[12.5px] font-semibold truncate">서브에이전트 모니터</span>
           <span className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium" style={{ background: 'var(--surface)', color: activeCount > 0 ? 'var(--accent)' : 'var(--muted)' }}>
             실행 {activeCount} · 전체 {scopedRuns.length}
           </span>
@@ -312,15 +312,15 @@ const clientModule: ClientPluginModule = {
     useSubagentStore.getState().ensureSubscribed();
     ctx.panes.registerType({
       type: SUBAGENT_ACTIVITY_PANE,
-      label: '서브에이전트 활동내역',
+      label: '서브에이전트 모니터',
       description: '활성 및 완료된 서브에이전트 작업 현황·원본 대화·승인·추가 지시',
       icon: Bot,
       accentColor: '#8b5cf6',
-      keepAlive: 'never',
+      keepAlive: 'group',
       showInLauncher: true,
       showInOmnibox: true,
-      order: 48,
-      createDefaultState: (init) => ({ title: '서브에이전트 활동내역', state: { ...(init || {}) } }),
+      order: 72,
+      createDefaultState: (init) => ({ title: '서브에이전트 모니터', state: { ...(init || {}) } }),
       Component: SubagentActivityPane,
     });
   },

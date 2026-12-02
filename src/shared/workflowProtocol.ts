@@ -3,6 +3,7 @@ import type { ChatMode, PermissionPrompt, QuestionPrompt } from './types';
 export type OrchestrationMode = 'balanced' | 'focused' | 'swarm' | 'none';
 export type WorkflowAgentKind = 'lead' | 'builtin' | 'subagent';
 export type WorkflowAgentPermission = 'inherit' | 'read' | 'read-write';
+export type SubagentSessionReuseMode = 'auto' | 'tag-only' | 'fresh';
 
 export interface WorkflowPack {
   id: string;
@@ -22,6 +23,7 @@ export interface WorkflowAgent {
   description: string;
   instructions: string;
   permission: WorkflowAgentPermission;
+  sessionReuseMode?: SubagentSessionReuseMode;
   harnessId: string | null;
   model: string | null;
   effort: string | null;
@@ -90,6 +92,15 @@ export interface SubagentRunRecord {
   resultSummary?: string | null;
   todo?: SubagentTodoSummary | null;
   tokenTotal: number;
+  lastContextUsed?: number;
+  contextWindow?: number;
+  lastUsedPct?: number;
+  lastCacheRead?: number;
+  lastCacheWrite?: number;
+  lastCacheHitPct?: number;
+  lastCallAt?: number | null;
+  reuseCount?: number;
+  turnCount?: number;
   worktreePath?: string | null;
   worktreeBranch?: string | null;
   startedAt: number;
@@ -126,18 +137,6 @@ export const SUBAGENT_RPC = {
 
 export const WORKFLOW_CHANGED = 'workflow:changed';
 
-/**
- * 서브에이전트에서 항상 필수 허용되는 크루·homeserver 자산 판별.
- * UI에서는 체크 해제 불가(disabled)로 고정되며, 하네스 격리 시에도 항상 유지된다.
- */
-export function isMandatorySubagentAsset(kind: 'mcp' | 'skill' | 'plugin', name: string): boolean {
-  const n = name.trim().toLowerCase();
-  if (!n) return false;
-  if (kind === 'mcp') {
-    return n === 'homeserver' || n === 'bd-home' || n === 'crew_orchestrator' || n.startsWith('crew_') || n.startsWith('crew-');
-  }
-  return n.startsWith('crew_') || n.startsWith('crew-') || n.includes('bddevcrew');
-}
 export const SUBAGENT_BUS = {
   DELTA: 'subagent:delta',
   STREAM: 'subagent:stream',

@@ -115,6 +115,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   }, [selectRun]);
 
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('active');
+  const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(Date.now);
   const [commandInput, setCommandInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -155,6 +156,24 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
     if (filter === 'done') return scopedRuns.filter((r) => !isActiveSubagentStatus(r.status));
     return scopedRuns;
   }, [scopedRuns, filter]);
+
+  const visibleGroups = useMemo(() => {
+    const byAgent = new Map<string, { agentId: string; name: string; runs: SubagentRunRecord[]; active: boolean; updatedAt: number }>();
+    for (const run of visibleRuns) {
+      const group = byAgent.get(run.agentId);
+      if (group) {
+        group.runs.push(run);
+        group.active ||= isActiveSubagentStatus(run.status);
+        if (run.updatedAt > group.updatedAt) {
+          group.updatedAt = run.updatedAt;
+          group.name = run.agentName || run.agentId;
+        }
+      } else {
+        byAgent.set(run.agentId, { agentId: run.agentId, name: run.agentName || run.agentId, runs: [run], active: isActiveSubagentStatus(run.status), updatedAt: run.updatedAt });
+      }
+    }
+    return [...byAgent.values()].sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || a.agentId.localeCompare(b.agentId));
+  }, [visibleRuns]);
 
   useEffect(() => {
     if (activeCount === 0) return;
@@ -258,7 +277,22 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
             <div className="text-[11px] mt-1 opacity-80">리드가 작업을 위임하면 이곳에 실시간으로 표시됩니다.</div>
           </div>
         ) : (
-          visibleRuns.map((run) => {
+          visibleGroups.map((group) => {
+            const expanded = groupExpanded[group.agentId] ?? group.active;
+            return (
+              <div key={group.agentId}>
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => setGroupExpanded((prev) => ({ ...prev, [group.agentId]: !expanded }))}
+                  className="w-full flex items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11.5px] font-medium cursor-pointer hover:bg-[var(--surface-active)]"
+                >
+                  {group.active ? <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} /> : <CheckCircle2 size={13} className="shrink-0" style={{ color: 'var(--muted)' }} />}
+                  <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                  <span className="rounded-full px-1.5 py-0.5 text-[10px] tabular-nums" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{group.runs.length}</span>
+                  {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+                </button>
+                {expanded && <div className="ml-3 space-y-1.5 pb-1">{group.runs.map((run) => {
             const active = isActiveSubagentStatus(run.status);
             const waiting = run.status === 'waiting_approval' || Boolean(run.pendingApproval || run.pendingQuestion);
             const selected = selectedRun?.id === run.id;
@@ -283,7 +317,6 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
                     ) : (
                       <AlertTriangle size={13} className="shrink-0" style={{ color: 'var(--danger)' }} />
                     )}
-                    <span className="text-[12px] font-semibold truncate">{run.agentName}</span>
                     <span className="text-[10.5px] font-mono truncate opacity-75">{run.tag}</span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -310,6 +343,9 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
                 <div className="text-[11px] truncate" style={{ color: 'var(--fg-soft)' }}>
                   {run.todo ? `[${run.todo.done}/${run.todo.total}] ${run.todo.current || run.stage}` : (run.briefSummary || run.stage)}
                 </div>
+              </div>
+            );
+          })}</div>}
               </div>
             );
           })

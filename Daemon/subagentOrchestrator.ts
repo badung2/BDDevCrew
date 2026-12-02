@@ -14,6 +14,7 @@ import { KeyedEventBatcher } from './eventBatcher';
 import type { Handler, Publish } from './runtime';
 import { applyTranscriptWindow } from './transcriptWindow';
 import { composeSubagentPrompt } from './workflowSeeds';
+import { REUSED_TASK_HEADER, defaultReuseModeForAgent, pickReusableSubagentRun } from './subagentReusePolicy';
 import type { WorkflowStore } from './workflows';
 
 const MAX_CONCURRENT = Math.max(1, Math.min(12, Number(process.env.BDDEVCREW_MAX_SUBAGENTS || 4) || 4));
@@ -190,6 +191,9 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     live.record.stage = 'requesting';
     live.record.turnStartedAt = Date.now();
     live.record.endedAt = null;
+    live.record.lastCacheRead = 0;
+    live.record.lastCacheWrite = 0;
+    live.record.lastCacheHitPct = 0;
     live.liveMessages.push(
       { id: `u-${Date.now()}`, role: 'user', text: prompt, createdAt: Date.now() },
       { id: `a-${Date.now() + 1}`, role: 'assistant', text: '', thinking: '', tools: [], blocks: [], createdAt: Date.now(), streaming: true }
@@ -314,15 +318,70 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
 
     const now = Date.now();
+    const effectiveCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : ctx.cwd;
+    const effectiveEffort = agentDef.effort || 'default';
+    const { mode } = resolveEffectiveMode(ctx.permissionMode, agentDef.permission);
+
+    // Self-adaptive session reuse: only when caller did not request a distinct explicit tag
+    // (preserves explicit tag -> send() contract while auto-reusing untagged/explore runs).
+    const reuseDecision = !requestedTag
+      ? pickReusableSubagentRun(
+          listRuns(ctx.parentSessionId),
+          {
+            parentSessionId: ctx.parentSessionId,
+            agentId: agentDef.id,
+            harnessId: agentDef.harnessId,
+            cwd: effectiveCwd,
+            model: agentDef.model,
+            effort: effectiveEffort,
+            permissionMode: mode,
+            reuseMode: agentDef.sessionReuseMode || defaultReuseModeForAgent(agentDef.id),
+          },
+          now
+        )
+      : { selected: null };
+    if (reuseDecision.selected) {
+      const targetRec = reuseDecision.selected;
+      let reusableLive = liveRuns.get(targetRec.id);
+      if (!reusableLive) {
+        reusableLive = {
+          record: { ...targetRec },
+          lastProgressAt: now,
+          currentText: '',
+          currentThinking: '',
+          pendingOrigin: 'lead',
+          pendingQueue: [],
+          pendingApproval: null,
+          pendingQuestion: null,
+          liveMessages: [],
+        };
+        liveRuns.set(targetRec.id, reusableLive);
+      }
+      reusableLive.record.briefSummary = rawPrompt.slice(0, 260);
+      reusableLive.record.reuseCount = (reusableLive.record.reuseCount || 0) + 1;
+      void dispatchSubagentTurn(reusableLive, REUSED_TASK_HEADER + fullPrompt, 'lead');
+      return JSON.stringify({
+        ok: true,
+        task_id: reusableLive.record.id,
+        tag: reusableLive.record.tag,
+        agent: agentDef.id,
+        harness: agentDef.harnessId,
+        model: agentDef.model,
+        effort: effectiveEffort,
+        status: 'resumed',
+        reused: true,
+        reuseCount: reusableLive.record.reuseCount,
+      });
+    }
+
     const runId = `sub-${crypto.randomUUID().slice(0, 12)}`;
     const tag = requestedTag || `${agentId}-${now.toString(36).slice(-4)}`;
-    const { mode } = resolveEffectiveMode(ctx.permissionMode, agentDef.permission);
     const record: SubagentRunRecord = {
       id: runId,
       parentSessionId: ctx.parentSessionId,
       parentAdapterId: ctx.parentAdapterId,
       projectId: ctx.projectId || null,
-      cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : ctx.cwd,
+      cwd: effectiveCwd,
       tag,
       agentId: agentDef.id,
       agentName: agentDef.name,
@@ -334,6 +393,15 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       stage: 'starting',
       briefSummary: rawPrompt.slice(0, 260),
       tokenTotal: 0,
+      lastContextUsed: 0,
+      contextWindow: 0,
+      lastUsedPct: 0,
+      lastCacheRead: 0,
+      lastCacheWrite: 0,
+      lastCacheHitPct: 0,
+      lastCallAt: null,
+      reuseCount: 0,
+      turnCount: 0,
       startedAt: now,
       turnStartedAt: now,
       endedAt: null,
@@ -415,7 +483,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     async handleExploreTool(ctx, args) {
       const query = String(args.query || '').trim();
       if (!query) return '오류: 탐색 질의(query)를 입력해 주세요.';
-      return spawnOrSend(ctx, { type: 'spawn', agent: 'explore', tag: `explore-${Date.now().toString(36).slice(-4)}`, prompt: query, cwd: args.cwd }, false);
+      return spawnOrSend(ctx, { type: 'spawn', agent: 'explore', prompt: query, cwd: args.cwd }, false);
     },
   };
 
@@ -625,8 +693,17 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       persistAndPublish(live);
       return true;
     }
-    if (ev.type === 'metrics' && ev.metrics?.sessionCumulative) {
-      live.record.tokenTotal = Math.max(live.record.tokenTotal, ev.metrics.sessionCumulative);
+    if (ev.type === 'metrics' && ev.metrics) {
+      if (ev.metrics.sessionCumulative) {
+        live.record.tokenTotal = Math.max(live.record.tokenTotal, ev.metrics.sessionCumulative);
+      }
+      if (typeof ev.metrics.currentContext === 'number') live.record.lastContextUsed = ev.metrics.currentContext;
+      if (typeof ev.metrics.contextWindow === 'number') live.record.contextWindow = ev.metrics.contextWindow;
+      if (typeof ev.metrics.usedPct === 'number') live.record.lastUsedPct = ev.metrics.usedPct;
+      if (typeof ev.metrics.lastCacheRead === 'number') live.record.lastCacheRead = ev.metrics.lastCacheRead;
+      if (typeof ev.metrics.lastCacheWrite === 'number') live.record.lastCacheWrite = ev.metrics.lastCacheWrite;
+      if (typeof ev.metrics.lastCacheHitPct === 'number') live.record.lastCacheHitPct = ev.metrics.lastCacheHitPct;
+      if (typeof ev.metrics.lastCallAt === 'number') live.record.lastCallAt = ev.metrics.lastCallAt;
       persistAndPublish(live);
       return true;
     }
@@ -673,6 +750,10 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       }
       const wasCancelled = live.record.status === 'cancelled';
       live.record.status = wasCancelled ? 'cancelled' : ev.error ? 'failed' : 'done';
+      if (live.record.status === 'done') {
+        live.record.turnCount = (live.record.turnCount || 0) + 1;
+        if (!live.record.lastCallAt) live.record.lastCallAt = Date.now();
+      }
       live.record.stage = live.record.status;
       if (ev.error) live.record.failureReason = ev.error;
       live.record.endedAt = Date.now();

@@ -9,6 +9,7 @@ import {
   type ProjectWorkflowPref,
   type SubagentRunRecord,
   type SubagentRunStatus,
+  type SubagentSessionReuseMode,
   type WorkflowAgent,
   type WorkflowAgentKind,
   type WorkflowAgentPermission,
@@ -16,6 +17,7 @@ import {
   type WorkflowStateSnapshot,
 } from '../src/shared/workflowProtocol';
 import { DEFAULT_AGENTS, DEFAULT_WORKFLOWS } from './workflowSeeds';
+import { defaultReuseModeForAgent } from './subagentReusePolicy';
 import type { Handler, Publish } from './runtime';
 
 const DEFAULT_DB_FILE = path.join(crewProfile, 'workflows.sqlite');
@@ -23,6 +25,7 @@ const VALID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const VALID_MODES = new Set<OrchestrationMode>(['balanced', 'focused', 'swarm', 'none']);
 const VALID_KINDS = new Set<WorkflowAgentKind>(['lead', 'builtin', 'subagent']);
 const VALID_PERMS = new Set<WorkflowAgentPermission>(['inherit', 'read', 'read-write']);
+const VALID_REUSE_MODES = new Set<SubagentSessionReuseMode>(['auto', 'tag-only', 'fresh']);
 
 function slugifyId(name: string, fallbackPrefix: string): string {
   const base = name
@@ -71,6 +74,7 @@ function mapAgent(row: Record<string, unknown>): WorkflowAgent {
     description: String(row.description || ''),
     instructions: String(row.instructions || ''),
     permission: (VALID_PERMS.has(row.permission as WorkflowAgentPermission) ? row.permission : 'inherit') as WorkflowAgentPermission,
+    sessionReuseMode: (VALID_REUSE_MODES.has(row.session_reuse_mode as SubagentSessionReuseMode) ? row.session_reuse_mode : defaultReuseModeForAgent(String(row.id))) as SubagentSessionReuseMode,
     harnessId: typeof row.harness_id === 'string' && row.harness_id ? row.harness_id : null,
     model: typeof row.model === 'string' && row.model ? row.model : null,
     effort: typeof row.effort === 'string' && row.effort ? row.effort : null,
@@ -116,6 +120,15 @@ function mapSubagentRun(row: Record<string, unknown>): SubagentRunRecord {
     resultSummary: typeof row.result_summary === 'string' ? row.result_summary : null,
     todo,
     tokenTotal: Number(row.token_total) || 0,
+    lastContextUsed: Number(row.last_context_used) || 0,
+    contextWindow: Number(row.context_window) || 0,
+    lastUsedPct: Number(row.last_used_pct) || 0,
+    lastCacheRead: Number(row.last_cache_read) || 0,
+    lastCacheWrite: Number(row.last_cache_write) || 0,
+    lastCacheHitPct: Number(row.last_cache_hit_pct) || 0,
+    lastCallAt: typeof row.last_call_at === 'number' ? row.last_call_at : null,
+    reuseCount: Number(row.reuse_count) || 0,
+    turnCount: Number(row.turn_count) || 0,
     worktreePath: typeof row.worktree_path === 'string' ? row.worktree_path : null,
     worktreeBranch: typeof row.worktree_branch === 'string' ? row.worktree_branch : null,
     startedAt: Number(row.started_at) || 0,
@@ -152,6 +165,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         description TEXT NOT NULL DEFAULT '',
         instructions TEXT NOT NULL DEFAULT '',
         permission TEXT NOT NULL DEFAULT 'inherit',
+        session_reuse_mode TEXT NOT NULL DEFAULT 'auto',
         harness_id TEXT,
         model TEXT,
         effort TEXT,
@@ -196,6 +210,15 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         result_summary TEXT,
         todo_json TEXT,
         token_total INTEGER NOT NULL DEFAULT 0,
+        last_context_used INTEGER NOT NULL DEFAULT 0,
+        context_window INTEGER NOT NULL DEFAULT 0,
+        last_used_pct REAL NOT NULL DEFAULT 0,
+        last_cache_read INTEGER NOT NULL DEFAULT 0,
+        last_cache_write INTEGER NOT NULL DEFAULT 0,
+        last_cache_hit_pct REAL NOT NULL DEFAULT 0,
+        last_call_at INTEGER,
+        reuse_count INTEGER NOT NULL DEFAULT 0,
+        turn_count INTEGER NOT NULL DEFAULT 0,
         worktree_path TEXT,
         worktree_branch TEXT,
         started_at INTEGER NOT NULL,
@@ -212,6 +235,33 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         opened.exec(`ALTER TABLE workflow_agents ADD COLUMN ${column} TEXT NOT NULL DEFAULT '[]'`);
       }
     }
+    if (!agentColumns.has('session_reuse_mode')) {
+      opened.exec('BEGIN IMMEDIATE');
+      try {
+        opened.exec("ALTER TABLE workflow_agents ADD COLUMN session_reuse_mode TEXT NOT NULL DEFAULT 'auto'");
+        opened.exec("UPDATE workflow_agents SET session_reuse_mode = 'fresh' WHERE id IN ('reviewer', 'advisor', 'security')");
+        opened.exec('COMMIT');
+      } catch (err) {
+        opened.exec('ROLLBACK');
+        throw err;
+      }
+    }
+    const runColumns = new Set(opened.prepare('PRAGMA table_info(subagent_runs)').all().map((column) => column.name));
+    for (const [column, ddl] of [
+      ['last_context_used', 'INTEGER NOT NULL DEFAULT 0'],
+      ['context_window', 'INTEGER NOT NULL DEFAULT 0'],
+      ['last_used_pct', 'REAL NOT NULL DEFAULT 0'],
+      ['last_cache_read', 'INTEGER NOT NULL DEFAULT 0'],
+      ['last_cache_write', 'INTEGER NOT NULL DEFAULT 0'],
+      ['last_cache_hit_pct', 'REAL NOT NULL DEFAULT 0'],
+      ['last_call_at', 'INTEGER'],
+      ['reuse_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['turn_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ] as const) {
+      if (!runColumns.has(column)) {
+        opened.exec(`ALTER TABLE subagent_runs ADD COLUMN ${column} ${ddl}`);
+      }
+    }
     const now = Date.now();
     const insertWf = opened.prepare(
       'INSERT OR IGNORE INTO workflows(id, name, description, body, is_builtin, is_hidden, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
@@ -220,10 +270,10 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       insertWf.run(wf.id, wf.name, wf.description, wf.body, wf.isBuiltin ? 1 : 0, wf.isHidden ? 1 : 0, wf.sortOrder, now);
     }
     const insertAg = opened.prepare(
-      'INSERT OR IGNORE INTO workflow_agents(id, kind, name, description, instructions, permission, harness_id, model, effort, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT OR IGNORE INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     for (const ag of DEFAULT_AGENTS) {
-      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.harnessId, ag.model, ag.effort, ag.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
+      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.sessionReuseMode || defaultReuseModeForAgent(ag.id), ag.harnessId, ag.model, ag.effort, ag.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
     }
     db = opened;
     return opened;
@@ -333,6 +383,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       const description = typeof input.description === 'string' ? input.description.trim().slice(0, 400) : existing.description;
       const instructions = typeof input.instructions === 'string' ? input.instructions.trim() : existing.instructions;
       const permission = input.permission && VALID_PERMS.has(input.permission) ? input.permission : existing.permission;
+      const sessionReuseMode = input.sessionReuseMode && VALID_REUSE_MODES.has(input.sessionReuseMode) ? input.sessionReuseMode : (existing.sessionReuseMode || defaultReuseModeForAgent(existing.id));
       const nextHarness = input.harnessId !== undefined ? harnessId : existing.harnessId;
       const nextModel = input.model !== undefined ? model : existing.model;
       const nextEffort = input.effort !== undefined ? effort : existing.effort;
@@ -343,8 +394,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
           ? Boolean(input.enabled && hasRoute)
           : (existing.enabled && hasRoute) || (!existing.harnessId && hasRoute);
       sql.prepare(
-        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, harness_id = ?, model = ?, effort = ?, allowed_mcps_json = ?, allowed_skills_json = ?, allowed_plugins_json = ?, allowed_crew_mcps_json = ?, allowed_crew_skills_json = ?, allowed_crew_connectors_json = ?, disallowed_tools_json = ?, enabled = ?, updated_at = ? WHERE id = ?'
-      ).run(name, description, instructions, permission, nextHarness, nextModel, nextEffort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, now, existing.id);
+        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, session_reuse_mode = ?, harness_id = ?, model = ?, effort = ?, allowed_mcps_json = ?, allowed_skills_json = ?, allowed_plugins_json = ?, allowed_crew_mcps_json = ?, allowed_crew_skills_json = ?, allowed_crew_connectors_json = ?, disallowed_tools_json = ?, enabled = ?, updated_at = ? WHERE id = ?'
+      ).run(name, description, instructions, permission, sessionReuseMode, nextHarness, nextModel, nextEffort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, now, existing.id);
       return getAgent(existing.id)!;
     }
     const name = String(input.name || '').trim().slice(0, 80);
@@ -354,11 +405,12 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const description = String(input.description || '').trim().slice(0, 400);
     const instructions = String(input.instructions || '').trim();
     const permission: WorkflowAgentPermission = input.permission && VALID_PERMS.has(input.permission) ? input.permission : 'inherit';
+    const sessionReuseMode: SubagentSessionReuseMode = input.sessionReuseMode && VALID_REUSE_MODES.has(input.sessionReuseMode) ? input.sessionReuseMode : defaultReuseModeForAgent(id);
     const enabled = Boolean(harnessId && model && input.enabled !== false);
     const maxOrder = (sql.prepare('SELECT COALESCE(MAX(sort_order), 20) AS m FROM workflow_agents').get() as { m?: number })?.m ?? 20;
     sql.prepare(
-      'INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, harness_id, model, effort, allowed_mcps_json, allowed_skills_json, allowed_plugins_json, allowed_crew_mcps_json, allowed_crew_skills_json, allowed_crew_connectors_json, disallowed_tools_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-    ).run(id, 'subagent', name, description, instructions, permission, harnessId, model, effort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, maxOrder + 1, now);
+      'INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, allowed_mcps_json, allowed_skills_json, allowed_plugins_json, allowed_crew_mcps_json, allowed_crew_skills_json, allowed_crew_connectors_json, disallowed_tools_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+    ).run(id, 'subagent', name, description, instructions, permission, sessionReuseMode, harnessId, model, effort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, maxOrder + 1, now);
     return getAgent(id)!;
   }
 
@@ -443,17 +495,30 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         id, parent_session_id, parent_adapter_id, parent_subagent_id, project_id, cwd, tag,
         agent_id, agent_name, harness_id, model, effort, permission_mode, status, stage,
         failure_reason, external_session_id, transcript_path, brief_summary, result_summary,
-        todo_json, token_total, worktree_path, worktree_branch, started_at, turn_started_at, ended_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        todo_json, token_total, last_context_used, context_window, last_used_pct,
+        last_cache_read, last_cache_write, last_cache_hit_pct, last_call_at, reuse_count, turn_count,
+        worktree_path, worktree_branch, started_at, turn_started_at, ended_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        tag = excluded.tag,
         status = excluded.status,
         stage = excluded.stage,
         failure_reason = excluded.failure_reason,
         external_session_id = COALESCE(excluded.external_session_id, subagent_runs.external_session_id),
         transcript_path = COALESCE(excluded.transcript_path, subagent_runs.transcript_path),
+        brief_summary = excluded.brief_summary,
         result_summary = COALESCE(excluded.result_summary, subagent_runs.result_summary),
         todo_json = COALESCE(excluded.todo_json, subagent_runs.todo_json),
         token_total = excluded.token_total,
+        last_context_used = excluded.last_context_used,
+        context_window = excluded.context_window,
+        last_used_pct = excluded.last_used_pct,
+        last_cache_read = excluded.last_cache_read,
+        last_cache_write = excluded.last_cache_write,
+        last_cache_hit_pct = excluded.last_cache_hit_pct,
+        last_call_at = COALESCE(excluded.last_call_at, subagent_runs.last_call_at),
+        reuse_count = excluded.reuse_count,
+        turn_count = excluded.turn_count,
         worktree_path = COALESCE(excluded.worktree_path, subagent_runs.worktree_path),
         worktree_branch = COALESCE(excluded.worktree_branch, subagent_runs.worktree_branch),
         turn_started_at = COALESCE(excluded.turn_started_at, subagent_runs.turn_started_at),
@@ -465,6 +530,9 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       run.permissionMode ?? 'accept-edits', run.status, run.stage ?? run.status, run.failureReason ?? null, run.externalSessionId ?? null,
       run.transcriptPath ?? null, run.briefSummary || '', run.resultSummary ?? null,
       run.todo ? JSON.stringify(run.todo) : null, run.tokenTotal || 0,
+      run.lastContextUsed || 0, run.contextWindow || 0, run.lastUsedPct || 0,
+      run.lastCacheRead || 0, run.lastCacheWrite || 0, run.lastCacheHitPct || 0,
+      run.lastCallAt ?? null, run.reuseCount || 0, run.turnCount || 0,
       run.worktreePath ?? null, run.worktreeBranch ?? null, run.startedAt ?? Date.now(), run.turnStartedAt ?? null,
       run.endedAt ?? null, run.updatedAt ?? Date.now()
     );

@@ -406,11 +406,14 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
   const subagentRunsById = useSubagentStore((s) => s.runsById);
   const ensureSubagentSub = useSubagentStore((s) => s.ensureSubscribed);
+  const refreshSubagentRuns = useSubagentStore((s) => s.refreshRuns);
   const openSubagentPane = useSubagentStore((s) => s.openActivityPane);
   const resolveSubagentPerm = useSubagentStore((s) => s.resolvePermission);
   const resolveSubagentQ = useSubagentStore((s) => s.resolveQuestion);
-  useEffect(() => { ensureSubagentSub(); }, [ensureSubagentSub]);
-  const pendingSubagentAttention = useMemo(() => Object.values(subagentRunsById).filter((r) => r.parentSessionId === sessionId && (r.pendingApproval || r.pendingQuestion)), [subagentRunsById, sessionId]);
+  useEffect(() => { ensureSubagentSub(); void refreshSubagentRuns(sessionId); }, [ensureSubagentSub, refreshSubagentRuns, sessionId]);
+  const sessionSubagentRuns = useMemo(() => Object.values(subagentRunsById).filter((r) => r.parentSessionId === sessionId), [subagentRunsById, sessionId]);
+  const activeSubagentCount = useMemo(() => sessionSubagentRuns.filter((r) => r.status === 'starting' || r.status === 'running' || r.status === 'waiting_approval').length, [sessionSubagentRuns]);
+  const pendingSubagentAttention = useMemo(() => sessionSubagentRuns.filter((r) => r.pendingApproval || r.pendingQuestion), [sessionSubagentRuns]);
   const lastMessage = messages[messages.length - 1];
   const prevMsgCountRef = useRef(0);
   useEffect(() => {
@@ -2335,6 +2338,34 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
                 {/* 워크플로우 작업 규칙 · 위임 모드 선택 + ? 기본값 안내 */} 
                 <WorkflowRulePicker projectKey={state.projectOwnerKey || state.cwd || 'default'} />
+                {hostId !== 'mobile-remote' && sessionSubagentRuns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openSubagentPane(sessionId)}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer hover:bg-[var(--surface)] shrink-0"
+                    style={{
+                      borderColor: pendingSubagentAttention.length > 0
+                        ? 'color-mix(in srgb, var(--warn) 55%, transparent)'
+                        : activeSubagentCount > 0
+                          ? 'color-mix(in srgb, var(--accent) 45%, transparent)'
+                          : 'var(--border)',
+                      color: pendingSubagentAttention.length > 0 ? 'var(--warn)' : 'var(--fg-soft)',
+                    }}
+                    title="우측 30% 서브에이전트 활동내역 창 열기"
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeSubagentCount > 0 && pendingSubagentAttention.length === 0 ? 'animate-pulse' : ''}`}
+                      style={{
+                        background: pendingSubagentAttention.length > 0
+                          ? 'var(--warn)'
+                          : activeSubagentCount > 0
+                            ? 'var(--ok)'
+                            : 'var(--muted)',
+                      }}
+                    />
+                    <span>서브에이전트 {sessionSubagentRuns.length}</span>
+                  </button>
+                )}
 
                 {/* 동적 플러그인 슬롯: chat:composer-badge (런타임 자산 배지, 외부 로컬 타이머 배지 등) */}
                 <div className="hidden @[480px]:flex items-center gap-1 shrink-0">

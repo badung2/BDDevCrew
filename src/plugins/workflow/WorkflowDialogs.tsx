@@ -163,9 +163,9 @@ export const AgentEditorDialog: React.FC<{
         description: description.trim(),
         instructions: instructions.trim(),
         permission: readOnlyLocked ? 'read' : permission,
-        harnessId: harnessId || null,
-        model: harnessId && model ? model : null,
-        effort: harnessId && model && effort && effort !== 'default' ? effort : null,
+        harnessId: isLead ? null : (harnessId || null),
+        model: isLead ? null : (harnessId && model ? model : null),
+        effort: isLead ? null : (harnessId && model && effort && effort !== 'default' ? effort : null),
         enabled: isLead ? true : Boolean(enabled && harnessId && model),
       });
       onClose();
@@ -191,40 +191,46 @@ export const AgentEditorDialog: React.FC<{
               <input type="checkbox" checked={enabled && Boolean(harnessId && model)} disabled={!harnessId || !model} onChange={(e) => setEnabled(e.target.checked)} className="w-4 h-4 accent-[var(--accent)] cursor-pointer" />
             </div>
           )}
-          <div className="grid grid-cols-3 gap-2">
-            <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium">하네스</span>
-              <select
-                value={harnessId}
-                onChange={(e) => {
-                  const nextH = e.target.value;
-                  setHarnessId(nextH);
-                  const list = modelsByHarness[nextH] || [];
-                  setModel(list[0]?.value || '');
-                  setEffort('default');
-                  if (nextH && list[0]?.value && !isLead) setEnabled(true);
-                }}
-                className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}
-              >
-                <option value="">{isLead ? '채팅창 선택 따름' : '미지정 (꺼짐)'}</option>
-                {HARNESS_OPTIONS.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
-              </select>
-            </label>
-            <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium">모델</span>
-              <select value={model} disabled={!harnessId} onChange={(e) => setModel(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                <option value="">모델 선택</option>
-                {harnessModels.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-                {model && !harnessModels.some((m) => m.value === model) && <option value={model}>{model}</option>}
-              </select>
-            </label>
-            <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium">추론 강도</span>
-              <select value={effort} disabled={!harnessId || !model} onChange={(e) => setEffort(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                {effortOptions.map((ef) => <option key={ef} value={ef}>{ef === 'default' ? '기본' : ef}</option>)}
-              </select>
-            </label>
-          </div>
+          {isLead ? (
+            <div className="rounded-xl border px-3 py-2 text-[11.5px]" style={{ borderColor: 'var(--border)', background: 'var(--surface)', color: 'var(--muted)' }}>
+              리드 에이전트는 현재 채팅창에서 선택한 하네스·모델·추론을 그대로 사용합니다. 여기서는 리드 추가 지침만 편집할 수 있습니다.
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block space-y-1">
+                <span className="text-[11.5px] font-medium">하네스</span>
+                <select
+                  value={harnessId}
+                  onChange={(e) => {
+                    const nextH = e.target.value;
+                    setHarnessId(nextH);
+                    const list = modelsByHarness[nextH] || [];
+                    setModel(list[0]?.value || '');
+                    setEffort('default');
+                    if (nextH && list[0]?.value) setEnabled(true);
+                  }}
+                  className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}
+                >
+                  <option value="">미지정 (꺼짐)</option>
+                  {HARNESS_OPTIONS.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11.5px] font-medium">모델</span>
+                <select value={model} disabled={!harnessId} onChange={(e) => setModel(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
+                  <option value="">모델 선택</option>
+                  {harnessModels.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                  {model && !harnessModels.some((m) => m.value === model) && <option value={model}>{model}</option>}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11.5px] font-medium">추론 강도</span>
+                <select value={effort} disabled={!harnessId || !model} onChange={(e) => setEffort(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
+                  {effortOptions.map((ef) => <option key={ef} value={ef}>{ef === 'default' ? '기본' : ef}</option>)}
+                </select>
+              </label>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1">
               <span className="text-[11.5px] font-medium">이름</span>

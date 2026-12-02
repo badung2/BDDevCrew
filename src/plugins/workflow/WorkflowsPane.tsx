@@ -12,10 +12,11 @@ function shortHarness(harnessId: string | null): string {
 }
 
 function routeSummary(agent: WorkflowAgent): string {
-  if (!agent.harnessId || !agent.model) return agent.kind === 'lead' ? '채팅창 기본값' : '미지정 (꺼짐)';
+  if (agent.kind === 'lead') return '채팅창 선택 모델 사용';
+  if (!agent.harnessId || !agent.model) return '미지정 (꺼짐)';
   const h = shortHarness(agent.harnessId);
   const ef = agent.effort && agent.effort !== 'default' ? ` · ${agent.effort}` : '';
-  return `${h} · ${agent.model}${ef}${!agent.enabled && agent.kind !== 'lead' ? ' (꺼짐)' : ''}`;
+  return `${h} · ${agent.model}${ef}${!agent.enabled ? ' (꺼짐)' : ''}`;
 }
 
 function agentIcon(id: string) {

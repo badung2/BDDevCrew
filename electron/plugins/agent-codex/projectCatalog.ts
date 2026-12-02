@@ -44,18 +44,22 @@ export function readCodexSessionActivity(rolloutPath: string | undefined, assist
   return times;
 }
 
-export function readCodexProfileActivity(home: string, rolloutPath: string | undefined, assistantText?: string) {
-  if (!rolloutPath || !path.isAbsolute(rolloutPath)) return {};
+export function resolveCodexProfileRollout(home: string, rolloutPath: string | undefined): string | undefined {
+  if (!rolloutPath || !path.isAbsolute(rolloutPath)) return;
   for (const directory of [path.join(home, 'sessions'), path.join(home, 'archived_sessions')]) {
     if (!projectPathContains(directory, rolloutPath)) continue;
     try {
       const file = fs.realpathSync.native(rolloutPath);
       if (projectPathContains(fs.realpathSync.native(directory), file)) {
-        return readCodexSessionActivity(file, assistantText);
+          return file;
       }
     } catch { /* Retained or archived metadata can outlive a local rollout file. */ }
   }
-  return {};
+}
+
+export function readCodexProfileActivity(home: string, rolloutPath: string | undefined, assistantText?: string) {
+  const file = resolveCodexProfileRollout(home, rolloutPath);
+  return file ? readCodexSessionActivity(file, assistantText) : {};
 }
 
 type RolloutMeta = {

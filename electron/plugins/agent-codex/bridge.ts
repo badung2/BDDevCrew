@@ -3,7 +3,8 @@ import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { allowsSubagentAsset, asRecord, isolationKey, SUBAGENT_INSTRUCTIONS, subagentSkillInstructions } from '../subagentIsolation';
 import { hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
 import { canonicalSessionCwd } from '../sessionCwd';
-import { readCodexProfileActivity, readCodexSessionActivity } from './projectCatalog';
+import { readCodexSessionActivity, resolveCodexProfileRollout } from './projectCatalog';
+import { readCodexRolloutMetrics } from './rolloutMetrics';
 import type { AgentModelCatalog } from '../../../src/shared/agentProtocol';
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -653,18 +654,28 @@ export class CodexPluginBridge {
           });
         }
       }
+      const rollout = resolveCodexProfileRollout(
+        resolveCodexHome(this.getConfig().codexHome), indexedPath ?? resp.thread?.path ?? undefined,
+      );
       const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant' && m.text.trim());
       const lastText = [...(lastAssistant?.blocks || [])].reverse().find((b) => b.type === 'text');
-      if (lastAssistant && lastText?.type === 'text') {
-        const { latestAssistantResponseAt } = readCodexProfileActivity(
-          resolveCodexHome(this.getConfig().codexHome), indexedPath ?? resp.thread?.path ?? undefined, lastText.text,
-        );
+      if (rollout && lastAssistant && lastText?.type === 'text') {
+        const { latestAssistantResponseAt } = readCodexSessionActivity(rollout, lastText.text);
         if (latestAssistantResponseAt !== undefined) {
           lastAssistant.createdAt = Math.min(lastAssistant.createdAt, latestAssistantResponseAt);
           lastAssistant.endedAt = latestAssistantResponseAt;
         }
       }
-      return { messages: messages.slice(-80), metrics: null };
+      const restored = await readCodexRolloutMetrics(rollout);
+      const qSnap = restored ? this.quota?.getCachedSnapshot() : undefined;
+      const metrics: SessionMetrics | null = restored ? {
+        ...restored,
+        conversationId: threadId,
+        model: resp.thread?.model || 'codex',
+        quotaBuckets: qSnap?.buckets ?? [],
+        quotaUpdatedAt: qSnap?.updatedAt ?? null,
+      } : null;
+      return { messages: messages.slice(-80), metrics };
     } catch {
       return { messages: [], metrics: null };
     }

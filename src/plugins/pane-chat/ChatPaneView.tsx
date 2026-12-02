@@ -1,3 +1,4 @@
+import { ContextGaugePopover, contextColor, contextPct } from './ContextGaugePopover';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -224,6 +225,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   }, [ctx.rpc, hostId, sessionId]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [contextGaugeOpen, setContextGaugeOpen] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -2329,6 +2331,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                     onClick={(e) => {
                       e.stopPropagation();
                       setModelMenuOpen(false);
+                      setContextGaugeOpen(false);
                       setPlusMenuOpen((v) => !v);
                     }}
                     className="p-1.5 rounded-full hover:bg-[var(--surface)] cursor-pointer transition-colors shrink-0"
@@ -2437,6 +2440,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                     onClick={(e) => {
                       e.stopPropagation();
                       setPlusMenuOpen(false);
+                      setContextGaugeOpen(false);
                       setModelMenuOpen((prev) => {
                         const next = !prev;
                         if (next) {
@@ -2541,6 +2545,15 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                <div className="relative">
+                  <button type="button" className="p-1 rounded-full hover:bg-[var(--surface)] cursor-pointer flex items-center justify-center" aria-haspopup="dialog" aria-expanded={contextGaugeOpen}
+                    title={metrics && metrics.currentContext > 0 ? `컨텍스트 ${contextPct(metrics)}% (${fmtKo(metrics.currentContext)} / ${fmtKo(metrics.contextWindow)})` : '컨텍스트 미측정'}
+                    aria-label={metrics && metrics.currentContext > 0 ? `컨텍스트 ${contextPct(metrics)}% (${fmtKo(metrics.currentContext)} / ${fmtKo(metrics.contextWindow)})` : '컨텍스트 미측정'}
+                    onClick={(e) => { e.stopPropagation(); setPlusMenuOpen(false); setModelMenuOpen(false); setContextGaugeOpen((v) => !v); }}>
+                    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--muted)" strokeOpacity="0.35" strokeWidth="2" />{metrics && metrics.currentContext > 0 && <circle cx="10" cy="10" r="8" fill="none" stroke={contextColor(contextPct(metrics))} strokeWidth="2" strokeLinecap="round" strokeDasharray={`${Math.min(100, contextPct(metrics)) * 50.265 / 100} 50.265`} transform="rotate(-90 10 10)" />}</svg>
+                  </button>
+                  {contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} onClose={() => setContextGaugeOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
+                </div>
                 {isRunning && !input.trim() && attachedImages.length === 0 ? (
                   <button
                     type="button"

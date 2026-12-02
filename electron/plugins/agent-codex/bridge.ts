@@ -735,6 +735,7 @@ export class CodexPluginBridge {
       policies.sandboxPolicy = { type: 'readOnly' };
       policies.approvalsReviewer = 'user';
     }
+    const autoApproveCrewMcps = effectiveMode === 'turbo' && !req.isSubagent && !req.readOnlyGuard && !editBlocked;
     const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
     const mcpPrompt = activeCrewMcps.length ? [
       '# 사용 가능한 크루 MCP',
@@ -769,7 +770,7 @@ export class CodexPluginBridge {
       const requestedThreadId = req.externalSessionId ?? req.agyConversationId ?? null;
       let state = this.tabToThread.get(req.tabSessionId);
       const subagentKey = isolationKey([req.isSubagent, req.allowedMcps, req.allowedSkills, req.allowedPlugins,
-        req.systemPromptAppend, req.readOnlyGuard, disallowedTools, req.crewMcps, req.crewSkills,
+        req.systemPromptAppend, req.readOnlyGuard, disallowedTools, req.crewMcps, req.crewSkills, autoApproveCrewMcps,
         req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken, cwd]);
       const isolationChanged = state && state.isolationKey !== subagentKey;
       if (isolationChanged && state && (state.activeTurnId || state.pendingTurnStart)) {
@@ -806,6 +807,7 @@ export class CodexPluginBridge {
               enabled: true,
               startup_readiness: 'connection',
               omit_tools_from: ['deferred'],
+              ...(autoApproveCrewMcps ? { default_tools_approval_mode: 'approve' } : {}),
               ...(transport === 'stdio' ? { command, args, env } : { url, http_headers: headers }),
             },
           ]));

@@ -1,7 +1,7 @@
 # BDDevCrew 아키텍처
 
-last_read_kst: 2026-12-02T23:46:30+09:00
-last_updated_kst: 2026-12-02T11:29:30+09:00
+last_read_kst: 2026-12-03T01:32:32+09:00
+last_updated_kst: 2026-12-03T01:32:32+09:00
 
 BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프로젝트는 `org/`에 보존한다. React/Vite 화면은 Electron에서 실행한다. `electron/main.ts`는 호스트 전환, `Daemon/`은 RPC·원격 데몬·포터블 빌드를 담당한다.
 
@@ -64,6 +64,7 @@ BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프
 ## Codex 토큰 밴드
 
 - Codex 실행 파일은 데몬이 구동되는 호스트에서 찾는다. 설정의 경로가 우선이며, Windows는 현재 사용자 표준 설치 경로와 Windows PATH를 자동 탐색한다. 인증 정보와 CODEX_HOME 선택은 변경하지 않는다.
+- 리드 Codex의 터보는 크루에 등록된 MCP에만 서버별 자동 승인을 적용한다. 읽기 전용 보호, 편집 차단, 서브에이전트, 직접 셸 제한은 바꾸지 않는다.
 
 ## 모델과 추론 선택
 

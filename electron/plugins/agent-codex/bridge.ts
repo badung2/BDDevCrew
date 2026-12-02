@@ -804,7 +804,7 @@ export class CodexPluginBridge {
             name, {
               enabled: true,
               startup_readiness: 'connection',
-              omit_tools_from: ['deferred', 'code_mode'],
+              omit_tools_from: ['deferred'],
               ...(transport === 'stdio' ? { command, args, env } : { url, http_headers: headers }),
             },
           ]));

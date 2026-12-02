@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -72,6 +72,9 @@ import { RemoteDirectoryPicker } from '../../remote/RemoteDirectoryPicker';
 import { PROJECT_FILES_PANE } from '../pane-project-files';
 import { uploadChatFile } from './remoteUploads';
 
+const INITIAL_MESSAGE_COUNT = 40;
+const MESSAGE_PAGE_SIZE = 30;
+const transcriptPositions = new Map<string, { startId: string; top: number; stick: boolean; anchorCount: number }>();
 const EMPTY_MESSAGES: ChatMessage[] = [];
 const EMPTY_QUEUE: QueuedPromptItem[] = [];
 
@@ -258,6 +261,12 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     return { messageId: last.id, surfaces };
   }, [messages, isRunning, a2uiPin, sessionId, cfg.a2uiAutoPin]);
 
+  const [messageWindow, setMessageWindow] = useState<{ sessionId: string; startId: string } | null>(null);
+  const savedPosition = transcriptPositions.get(sessionId);
+  const windowStartId = messageWindow?.sessionId === sessionId ? messageWindow.startId : savedPosition?.startId;
+  const windowIndex = windowStartId ? messages.findIndex((message) => message.id === windowStartId) : -1;
+  const visibleStart = windowIndex >= 0 ? windowIndex : Math.max(0, messages.length - INITIAL_MESSAGE_COUNT);
+  const pendingPrependRef = useRef<{ sessionId: string; height: number; top: number; anchor: HTMLElement | null; anchorTop: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
@@ -268,6 +277,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const scrollAnchorMsgCountRef = useRef(0);
   const [scrollAway, setScrollAway] = useState<{ active: boolean; newMessages: number; belowLines: number }>({ active: false, newMessages: 0, belowLines: 0 });
   const initialBottomSettledRef = useRef(false);
+  const currentWindowStartRef = useRef('');
+  if (messageWindow?.sessionId === sessionId || !currentWindowStartRef.current) currentWindowStartRef.current = messages[visibleStart]?.id ?? '';
+  const restoredSessionRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragDepthRef = useRef(0);
@@ -363,6 +375,71 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     );
   }, []);
 
+  useLayoutEffect(() => {
+    const saved = transcriptPositions.get(sessionId);
+    const el = scrollRef.current;
+    pendingPrependRef.current = null;
+    currentWindowStartRef.current = messages[visibleStart]?.id ?? '';
+    cancelSmoothScroll();
+    restoredSessionRef.current = saved && messages.length > 0 ? sessionId : null;
+    stickToBottomRef.current = saved?.stick ?? true;
+    initialBottomSettledRef.current = Boolean(restoredSessionRef.current);
+    scrollAnchorMsgCountRef.current = saved?.anchorCount ?? 0;
+    if (el && restoredSessionRef.current && saved) {
+      programmaticScrollUntilRef.current = performance.now() + 140;
+      el.scrollTop = saved.stick ? el.scrollHeight - el.clientHeight : saved.top;
+      lastScrollTopRef.current = el.scrollTop;
+      if (!saved.stick) updateScrollAway(messages.length);
+    }
+    return () => {
+      const current = scrollRef.current;
+      if (current && currentWindowStartRef.current) {
+        transcriptPositions.set(sessionId, {
+          startId: currentWindowStartRef.current, top: current.scrollTop,
+          stick: stickToBottomRef.current, anchorCount: scrollAnchorMsgCountRef.current,
+        });
+      }
+    };
+  // The cleanup deliberately captures the session while reading the latest scroll refs.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
+  // Keep the first visible message stable as new messages arrive or history is reconciled.
+  useLayoutEffect(() => {
+    if (messages[visibleStart] && (messageWindow?.sessionId !== sessionId || windowIndex < 0)) {
+      setMessageWindow({ sessionId, startId: messages[visibleStart].id });
+    }
+    const pending = pendingPrependRef.current;
+    if (pending) {
+      pendingPrependRef.current = null;
+      const el = scrollRef.current;
+      if (el && pending.sessionId === sessionId) {
+        programmaticScrollUntilRef.current = performance.now() + 140;
+        const anchor = pending.anchor;
+        if (anchor && el.contains(anchor)) {
+          el.scrollTop += anchor.getBoundingClientRect().top - pending.anchorTop;
+        } else {
+          el.scrollTop = pending.top + el.scrollHeight - pending.height;
+        }
+        lastScrollTopRef.current = el.scrollTop;
+      }
+    }
+  }, [sessionId, messages, visibleStart, messageWindow, windowIndex]);
+
+  const loadEarlierMessages = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || visibleStart <= 0 || pendingPrependRef.current) return;
+    cancelSmoothScroll();
+    if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
+    stickToBottomRef.current = false;
+    const anchor = el.querySelector<HTMLElement>('[data-msg-anchor-id]');
+    pendingPrependRef.current = {
+      sessionId, height: el.scrollHeight, top: el.scrollTop,
+      anchor, anchorTop: anchor?.getBoundingClientRect().top ?? 0,
+    };
+    setMessageWindow({ sessionId, startId: messages[Math.max(0, visibleStart - MESSAGE_PAGE_SIZE)].id });
+  }, [cancelSmoothScroll, messages, sessionId, visibleStart]);
+
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -382,8 +459,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     } else if (!stickToBottomRef.current) {
       updateScrollAway(messages.length);
     }
+    if (!isProgrammatic && curTop < lastScrollTopRef.current - 2 && curTop < 120) loadEarlierMessages();
     lastScrollTopRef.current = curTop;
-  }, [messages.length, updateScrollAway]);
+  }, [messages.length, updateScrollAway, loadEarlierMessages]);
 
   const handleTranscriptUserScrollIntent = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
@@ -393,16 +471,14 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
       stickToBottomRef.current = false;
       cancelSmoothScroll();
       updateScrollAway(messages.length);
+      if (scrollRef.current && scrollRef.current.scrollTop < 120) loadEarlierMessages();
     }
-  }, [cancelSmoothScroll, messages.length, updateScrollAway]);
+  }, [cancelSmoothScroll, messages.length, updateScrollAway, loadEarlierMessages]);
 
   useEffect(() => () => cancelSmoothScroll(), [cancelSmoothScroll]);
 
   useEffect(() => {
-    stickToBottomRef.current = true;
-    initialBottomSettledRef.current = false;
-    scrollAnchorMsgCountRef.current = 0;
-    setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
+    if (!restoredSessionRef.current) setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
   }, [sessionId]);
 
   const subagentRunsById = useSubagentStore((s) => s.runsById);
@@ -422,11 +498,16 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     const nextCount = messages.length;
     prevMsgCountRef.current = nextCount;
     const isInitialHydration = !initialBottomSettledRef.current && nextCount > 0;
-    const isBulkLoad = prevCount === 0 && nextCount > 1;
-    if (nextCount > prevCount && lastMessage?.role === 'user') {
+    const isBulkLoad = prevCount === 0 && nextCount > 1 && restoredSessionRef.current !== sessionId;
+    if (nextCount > prevCount && lastMessage?.role === 'user' && restoredSessionRef.current !== sessionId) {
       stickToBottomRef.current = true;
       scrollAnchorMsgCountRef.current = nextCount;
       setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
+    }
+    if (restoredSessionRef.current === sessionId) {
+      restoredSessionRef.current = null;
+      if (!stickToBottomRef.current) updateScrollAway(nextCount);
+      return;
     }
     if (isInitialHydration || isBulkLoad) {
       initialBottomSettledRef.current = true;
@@ -1326,6 +1407,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
         onClick={handleMarkdownClick}
         onScroll={handleTranscriptScroll}
         onWheel={handleTranscriptUserScrollIntent}
+        style={{ overflowAnchor: 'none' }}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scroll-thin"
       >
         <div ref={transcriptContentRef} className={`${colMaxWidthClass} mx-auto w-full px-6 py-6 space-y-6 min-w-0`}>
@@ -1361,6 +1443,15 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
             </div>
           )}
 
+          {visibleStart > 0 && (
+            <div className="flex justify-center">
+              <button type="button" onClick={loadEarlierMessages}
+                className="rounded-full border px-4 py-2 text-xs cursor-pointer hover:opacity-80"
+                style={{ borderColor: 'var(--border)', color: 'var(--muted)', background: 'var(--card)' }}>
+                이전 메시지 더 보기 ({visibleStart}개 남음)
+              </button>
+            </div>
+          )}
           {messages.length === 0 ? (
             <div className="pt-16 pb-8 flex flex-col items-center text-center gap-3">
               <div className="text-[20px] font-semibold tracking-tight" style={{ color: 'var(--fg)' }}>
@@ -1405,17 +1496,18 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
               </div>
             </div>
           ) : (
-            messages.map((m, idx) => {
+            messages.slice(visibleStart).map((m, visibleIndex) => {
+              const idx = visibleStart + visibleIndex;
               if (m.role === 'user') {
                 const prev = idx > 0 ? messages[idx - 1] : undefined;
                 const prevAssistantText = prev?.role === 'assistant'
                   ? (prev.blocks?.slice().reverse().find((b) => b.type === 'text' && b.text.trim()) as { type: 'text'; text: string } | undefined)?.text ?? prev.text
                   : undefined;
-                return <UserMessageBubble key={m.id} message={m} previousAssistantText={prevAssistantText} />;
+                return <div key={m.id} data-msg-anchor-id={m.id}><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
               }
               return (
+                <div key={sessionId + ":" + m.id} data-msg-anchor-id={m.id}>
                 <AssistantTurnView
-                  key={sessionId + ":" + m.id}
                   message={m}
                   isSessionRunning={isRunning && m.id === messages.at(-1)?.id}
                   transcriptView={cfg.transcriptView || 'normal'}
@@ -1434,6 +1526,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                     }, action)
                     : undefined}
                 />
+                </div>
               );
             })
           )}
@@ -2374,7 +2467,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                             : 'var(--muted)',
                       }}
                     />
-                    <span>서브에이전트 {activeSubagentCount > 0 ? activeSubagentCount : sessionSubagentRuns.length}</span>
+                    <span>Agents {activeSubagentCount > 0 ? activeSubagentCount : sessionSubagentRuns.length}</span>
                   </button>
                 )}
 

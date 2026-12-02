@@ -945,6 +945,17 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
 
     const sid = remoteToLocalTurn.get(ev.tabSessionId) || ev.tabSessionId;
 
+    if (ev.type === 'task_notification') {
+      set((prev) => {
+        const messages = prev.messagesBySession[sid] ?? [];
+        if (messages.some((message) => message.id === ev.id)) return prev;
+        const incoming = sanitizeChatHistory([{ id: ev.id, role: 'user', text: ev.text, createdAt: ev.createdAt }]);
+        if (!incoming.length) return prev;
+        return { messagesBySession: { ...prev.messagesBySession, [sid]: [...messages, ...incoming] } };
+      });
+      return;
+    }
+
     if (ev.type === 'subagent_update') {
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];

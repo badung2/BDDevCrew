@@ -5,6 +5,7 @@ import { createBotScheduler, type BotScheduler } from './botScheduler';
 import { BOT_BUS, botIdFromHomeSession } from '../src/shared/botProtocol';
 import { applyTranscriptWindow, createTranscriptLoadCache } from './transcriptWindow';
 import { createWorkflowStore, registerWorkflowRpc } from './workflows';
+import { createCrewPluginStore, registerCrewPluginRpc, resolveCrewPluginsForAgent, resolveCrewPluginsForLead } from './crewPlugins';
 import { composeLeadWorkflowPrompt } from './workflowSeeds';
 import { createCrewMcpServer } from './crewMcpServer';
 import { createSubagentOrchestrator } from './subagentOrchestrator';
@@ -60,6 +61,9 @@ export async function createRuntime(publish: Publish) {
   };
   const botHomes = new Map<string, BotHomeBinding>();
   const bridgeBotHomes = new Map<string, BotHomeBinding>();
+  const crewPluginStore = createCrewPluginStore();
+  registerCrewPluginRpc((method, handler) => methods.set(method, handler), crewPluginStore);
+  disposers.push(() => crewPluginStore.close());
   const workflowStore = createWorkflowStore();
   workflowStore.markInterruptedRunsOnBoot();
   registerWorkflowRpc((method, handler) => methods.set(method, handler), publish, workflowStore);
@@ -102,6 +106,7 @@ export async function createRuntime(publish: Publish) {
     store: workflowStore,
     publish,
     getAdapter: (adapterId) => projectHistoryProviders.get(adapterId),
+    resolveCrewPlugins: (agent) => resolveCrewPluginsForAgent(agent, crewPluginStore),
     sendToLead: async (lead) => {
       const sendHandler = methods.get(`${lead.adapterId}:prompt.send`);
       if (!sendHandler) return;
@@ -142,8 +147,10 @@ export async function createRuntime(publish: Publish) {
       methods.set(name, (p, caller) => {
         if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new Error('하네스가 비활성화되어 있습니다.');
         if (name === id + ':prompt.send') {
+          // Adapter RPCs are lead turns; subagents dispatch through getAdapter above.
+          p = { ...p, isSubagent: false, ...resolveCrewPluginsForLead(crewPluginStore) };
           const botId = typeof p?.tabSessionId === 'string' ? botIdFromHomeSession(p.tabSessionId) : null;
-          if (typeof p?.tabSessionId === 'string' && (!p.isSubagent || botId)) {
+          if (typeof p.tabSessionId === 'string') {
             const tabSessionId: string = p.tabSessionId;
             let send = fn;
             let botPrompt = '';

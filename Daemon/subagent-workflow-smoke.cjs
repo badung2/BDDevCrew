@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
 const { buildSync } = require('esbuild');
 
 async function run() {
@@ -20,6 +21,8 @@ async function run() {
       stdin: {
         contents: [
           "export * from './Daemon/workflows';",
+          "export * from './Daemon/crewPlugins';",
+          "export * from './src/shared/crewPluginProtocol';",
           "export * from './Daemon/crewMcpServer';",
           "export * from './Daemon/subagentOrchestrator';",
           "export * from './Daemon/projectSessionCatalog';",
@@ -34,17 +37,63 @@ async function run() {
     });
     const m = require(bundlePath);
 
+    // Central plugin RPCs, restart persistence, and allowlist resolution.
+    const pluginDbPath = path.join(profileDir, 'crew-plugins.sqlite');
+    let plugins = m.createCrewPluginStore(pluginDbPath);
+    const pluginRpc = new Map();
+    const registerPlugins = () => m.registerCrewPluginRpc((key, fn) => pluginRpc.set(key, fn), plugins);
+    registerPlugins();
+    assert.deepEqual([...pluginRpc.keys()].sort(), Object.values(m.CREW_PLUGIN_RPC).sort());
+    const rpc = (key, payload) => pluginRpc.get(m.CREW_PLUGIN_RPC[key])(payload);
+    assert.ok(rpc('STATE_GET').connectors.every((item) => !item.enabled && item.status === 'not_installed'));
+    const allowedMcp = rpc('MCP_SAVE', { name: 'Smoke MCP', transport: 'stdio', command: 'node', args: ['smoke.cjs'] });
+    const otherMcp = rpc('MCP_SAVE', { name: 'Other MCP', transport: 'http', url: 'https://example.invalid/mcp' });
+    assert.throws(() => rpc('MCP_SAVE', { ...allowedMcp, id: undefined, name: '  Crew_Orchestrator  ' }), /Reserved crew MCP name/);
+    assert.throws(() => rpc('MCP_SAVE', { ...allowedMcp, name: 'crew_orchestrator' }), /Reserved crew MCP name/);
+    const allowedSkill = rpc('SKILL_SAVE', { name: 'Smoke Skill', path: 'example/SKILL.md' });
+    const disabledSkill = rpc('SKILL_SAVE', { name: 'Disabled Skill', path: 'disabled/SKILL.md' });
+    rpc('SKILL_TOGGLE', { id: disabledSkill.id, enabled: false });
+    rpc('CONNECTOR_TOGGLE', { id: 'git-github', enabled: true });
+    assert.throws(() => rpc('MCP_SAVE', { name: 'Invalid', transport: 'http', url: 'file:///foo' }));
+    plugins.close();
+    const legacyPluginDb = new DatabaseSync(pluginDbPath);
+    legacyPluginDb.prepare('INSERT INTO crew_plugins(kind, id, config_json) VALUES (?, ?, ?)')
+      .run('mcp', 'reserved-legacy', JSON.stringify({ ...allowedMcp, id: 'reserved-legacy', name: '  CREW_ORCHESTRATOR  ' }));
+    legacyPluginDb.close();
+    plugins = m.createCrewPluginStore(pluginDbPath);
+    registerPlugins();
+    assert.equal(rpc('STATE_GET').connectors.find(({ id }) => id === 'git-github').enabled, true);
+    assert.equal(m.resolveCrewPluginsForLead(plugins).crewMcps.length, 2);
+    const resolved = m.resolveCrewPluginsForAgent({ allowedCrewMcps: [allowedMcp.id, 'reserved-legacy'], allowedCrewSkills: [disabledSkill.id] }, plugins);
+    assert.deepEqual(resolved.crewMcps.map(({ id }) => id), [allowedMcp.id]);
+    assert.deepEqual(resolved.crewSkills, []);
+    assert.equal(rpc('MCP_TOGGLE', { id: otherMcp.id, enabled: false }).enabled, false);
+    assert.equal(m.resolveCrewPluginsForLead(plugins).crewMcps.length, 1);
+    assert.equal(rpc('MCP_DELETE', { id: otherMcp.id }), true);
+    assert.equal(rpc('SKILL_DELETE', { id: disabledSkill.id }), true);
+
     // 1. Daemon SQLite persistence + restart recovery
     const dbPath = path.join(profileDir, 'workflows.sqlite');
+    const migrationStore = m.createWorkflowStore(dbPath);
+    migrationStore.openDb();
+    migrationStore.close();
+    const legacyDb = new DatabaseSync(dbPath);
+    for (const column of ['allowed_crew_mcps_json', 'allowed_crew_skills_json', 'allowed_crew_connectors_json', 'disallowed_tools_json']) {
+      legacyDb.exec(`ALTER TABLE workflow_agents DROP COLUMN ${column}`);
+    }
+    legacyDb.close();
     let store = m.createWorkflowStore(dbPath);
     const initial = store.getStateSnapshot();
     assert.ok(initial.workflows.some((w) => w.id === 'default' && !w.hidden));
     assert.ok(!initial.workflows.some((w) => w.id === 'headless'), 'headless should stay hidden from UI list');
     assert.ok(store.getWorkflow('headless')?.isHidden === true, 'headless pack must exist as hidden in SQLite');
     assert.ok(initial.agents.length >= 11, 'Expected >=11 seeded default agents');
+    assert.deepEqual(store.getAgent('worker').allowedCrewMcps, []);
 
     const customPack = store.saveWorkflow({ name: 'Smoke Custom Pack', description: 'temp', body: 'Always write tests.' });
     const customAgent = store.saveAgent({ name: 'Smoke Specialist', description: 'temp specialist', instructions: 'Focus on smoke tests.', permission: 'read', harnessId: 'agent-codex', model: 'gpt-5.4', effort: 'medium', enabled: true });
+    store.saveAgent({ id: customAgent.id, allowedCrewMcps: [allowedMcp.id], allowedCrewSkills: [allowedSkill.id],
+      allowedCrewConnectors: ['git-github'], disallowedTools: ['Shell'] });
     store.setProjectPref({ projectId: 'proj-smoke', workflowId: customPack.id, orchestrationMode: 'swarm' });
     const interruptedId = 'run-interrupted-1';
     const doneId = 'run-done-1';
@@ -70,6 +119,11 @@ async function run() {
     assert.equal(store.getProjectPref('proj-smoke').workflowId, customPack.id);
     assert.equal(store.getProjectPref('proj-smoke').orchestrationMode, 'swarm');
     assert.ok(store.getStateSnapshot().agents.some((a) => a.id === customAgent.id && a.permission === 'read'));
+    const reloadedAgent = store.getAgent(customAgent.id);
+    assert.deepEqual(reloadedAgent.allowedCrewMcps, [allowedMcp.id]);
+    assert.deepEqual(reloadedAgent.allowedCrewSkills, [allowedSkill.id]);
+    assert.deepEqual(reloadedAgent.allowedCrewConnectors, ['git-github']);
+    assert.deepEqual(reloadedAgent.disallowedTools, ['Shell']);
 
     // 2. Orchestrator + MCP loopback + stdio bridge child process + explore + 8 actions
     const events = [];
@@ -101,6 +155,7 @@ async function run() {
     };
     const rpcMap = new Map();
     const orch = m.createSubagentOrchestrator({
+      resolveCrewPlugins: (agent) => m.resolveCrewPluginsForAgent(agent, plugins),
       store,
       publish: (topic, payload) => events.push({ topic, payload }),
       getAdapter: (id) => adapters[id],
@@ -167,7 +222,8 @@ async function run() {
     };
 
     // Configure harness+model for worker & explore (default agents start unassigned until configured in Workflows)
-    store.saveAgent({ id: 'worker', harnessId: 'agent-claude', model: 'claude-sonnet-4-6', effort: 'high', enabled: true });
+    store.saveAgent({ id: 'worker', harnessId: 'agent-claude', model: 'claude-sonnet-4-6', effort: 'high', enabled: true,
+      allowedCrewMcps: [allowedMcp.id], allowedCrewSkills: [allowedSkill.id], disallowedTools: ['Shell'] });
     store.saveAgent({ id: 'explore', harnessId: 'agent-codex', model: 'gpt-5.4-mini', effort: 'low', enabled: true });
     // Spawn worker + read-only explore
     const wSpawn = await callMcp('agent', { type: 'spawn', agent: 'worker', tag: 'w-main', prompt: 'Implement module X' });
@@ -181,6 +237,11 @@ async function run() {
     assert.equal(dispatched[1].req.isSubagent, true);
     assert.equal(dispatched[1].req.readOnlyGuard, true);
     assert.equal(dispatched[1].req.mode, 'plan');
+    assert.deepEqual(dispatched[0].req.crewMcps.map(({ id }) => id), [allowedMcp.id]);
+    assert.deepEqual(dispatched[0].req.crewSkills.map(({ id }) => id), [allowedSkill.id]);
+    assert.deepEqual(dispatched[0].req.disallowedTools, ['Shell']);
+    assert.deepEqual(dispatched[1].req.crewMcps, []);
+    assert.deepEqual(dispatched[1].req.crewSkills, []);
 
     // Wire external session ID + verify left sidebar exclusion via real SQLite session catalog
     orch.handleAdapterEvent({ type: 'session_init', tabSessionId: wSpawn.task_id, adapterId: dispatched[0].id, agyConversationId: 'ext-sub-worker' });
@@ -244,7 +305,11 @@ async function run() {
     // 3. Static wiring invariants (bus topics, remote toggle ACL, mobile bar filtering, zero bridge.events)
     const daemonMain = fs.readFileSync(path.join(repoRoot, 'Daemon/main.ts'), 'utf8');
     assert.ok(daemonMain.includes("!method.startsWith('workflow:')") || daemonMain.includes("/^(workflow|bot|schedule):/.test(method)"), 'Remote workflow:agent.toggle must be allowed');
+    assert.match(daemonMain, /remoteCrewPluginMethods = new Set<string>\(Object\.values\(CREW_PLUGIN_RPC\)\)/);
+    assert.match(daemonMain, /method\.endsWith\('\.toggle'\)[^\n]*&& !remoteCrewPluginMethods\.has\(method\)/,
+      'Remote toggle ACL must allow the exact crew plugin RPC methods');
     const electronMain = fs.readFileSync(path.join(repoRoot, 'electron/main.ts'), 'utf8');
+    assert.ok(electronMain.includes('Object.values(CREW_PLUGIN_RPC)'), 'Desktop must route all crew plugin RPCs');
     assert.ok(electronMain.includes('workflow:|subagent:'), 'Desktop bus bridge must forward workflow & subagent events');
     const webKernel = fs.readFileSync(path.join(repoRoot, 'Daemon/mobile-web/webDeskKernel.ts'), 'utf8');
     assert.ok(webKernel.includes('workflow:|subagent:'), 'Mobile bus bridge must forward workflow & subagent events');
@@ -257,6 +322,7 @@ async function run() {
 
     mcp.close();
     orch.dispose();
+    plugins.close();
     store.close();
     console.log('SUBAGENT_WORKFLOW_SMOKE_OK');
   } finally {

@@ -1,9 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import type { AgentModelOption } from '../../shared/agentProtocol';
 import { isMandatorySubagentAsset, type WorkflowAgent, type WorkflowAgentPermission, type WorkflowPack } from '../../shared/workflowProtocol';
 import { useIntrospectionStore } from '../../kernel/client';
+import { CREW_PLUGIN_RPC, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
+import { crewInvoke, Switch } from '../sidebar-plugins/PluginsPane';
 import { HARNESS_OPTIONS } from './workflowStore';
 
 const MAX_IMPORT_BYTES = 256 * 1024;
@@ -101,234 +103,46 @@ export const WorkRuleDialog: React.FC<{
 };
 
 export const AgentEditorDialog: React.FC<{
-  agent: WorkflowAgent | null;
-  modelsByHarness: Record<string, AgentModelOption[]>;
-  busy: boolean;
-  onClose: () => void;
-  onSave: (input: {
-    id?: string;
-    name?: string;
-    description?: string;
-    instructions?: string;
-    permission?: WorkflowAgentPermission;
-    harnessId?: string | null;
-    model?: string | null;
-    effort?: string | null;
-    enabled?: boolean;
-    allowedMcps?: string[];
-    allowedSkills?: string[];
-    allowedPlugins?: string[];
-  }) => Promise<void>;
-  onDelete?: (id: string) => Promise<void>;
-  onReset?: (id: string) => Promise<void>;
+  agent: WorkflowAgent | null; modelsByHarness: Record<string, AgentModelOption[]>; busy: boolean;
+  onClose: () => void; onSave: (input: { id?: string; name?: string; description?: string; instructions?: string; permission?: WorkflowAgentPermission; harnessId?: string | null; model?: string | null; effort?: string | null; enabled?: boolean; allowedMcps?: string[]; allowedSkills?: string[]; allowedPlugins?: string[]; allowedCrewMcps?: string[]; allowedCrewSkills?: string[]; allowedCrewConnectors?: string[]; disallowedTools?: string[] }) => Promise<void>;
+  onDelete?: (id: string) => Promise<void>; onReset?: (id: string) => Promise<void>;
 }> = ({ agent, modelsByHarness, busy, onClose, onSave, onDelete, onReset }) => {
   const isLead = agent?.kind === 'lead';
-  const readOnlyLocked = Boolean(agent && LOCKED_READONLY_IDS.has(agent.id));
+  const locked = Boolean(agent && LOCKED_READONLY_IDS.has(agent.id));
+  const [tab, setTab] = useState('기본 정보');
   const [name, setName] = useState(agent?.name || '');
   const [description, setDescription] = useState(agent?.description || '');
   const [instructions, setInstructions] = useState(agent?.instructions || '');
   const [permission, setPermission] = useState<WorkflowAgentPermission>(agent?.permission || 'inherit');
   const [harnessId, setHarnessId] = useState(agent?.harnessId || '');
-  const [allowedMcps, setAllowedMcps] = useState<string[]>(agent?.allowedMcps || []);
-  const [allowedSkills, setAllowedSkills] = useState<string[]>(agent?.allowedSkills || []);
-  const [allowedPlugins, setAllowedPlugins] = useState<string[]>(agent?.allowedPlugins || []);
-  const runtimeAssets = useIntrospectionStore((s) => s.snapshot?.runtimeAssetsByAdapter?.[harnessId]?.assets);
   const [model, setModel] = useState(agent?.model || '');
   const [effort, setEffort] = useState(agent?.effort || 'default');
-  const [enabled, setEnabled] = useState(agent ? agent.enabled : true);
+  const [enabled, setEnabled] = useState(agent?.enabled ?? true);
+  const [mcps, setMcps] = useState(agent?.allowedMcps || []);
+  const [skills, setSkills] = useState(agent?.allowedSkills || []);
+  const [plugins, setPlugins] = useState(agent?.allowedPlugins || []);
+  const [crewMcps, setCrewMcps] = useState(agent?.allowedCrewMcps || []);
+  const [crewSkills, setCrewSkills] = useState(agent?.allowedCrewSkills || []);
+  const [crewConnectors, setCrewConnectors] = useState(agent?.allowedCrewConnectors || []);
+  const [tools, setTools] = useState(agent?.disallowedTools || []);
+  const [crew, setCrew] = useState<CrewPluginStateSnapshot>({ mcps: [], skills: [], connectors: [] });
   const [error, setError] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const harnessModels = useMemo(() => (harnessId ? modelsByHarness[harnessId] || [] : []), [harnessId, modelsByHarness]);
-  const selectedModelObj = useMemo(() => harnessModels.find((m) => m.value === model), [harnessModels, model]);
-  const effortOptions = useMemo(() => {
-    const list = selectedModelObj?.supportedEfforts;
-    if (list && list.length > 0) return ['default', ...list];
-    return ['default', 'low', 'medium', 'high', 'xhigh'];
-  }, [selectedModelObj]);
-
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!/\.(md|txt)$/i.test(file.name) || file.size > MAX_IMPORT_BYTES) {
-      setError('256 KB 이하의 .md 또는 .txt 파일만 불러올 수 있습니다.');
-      return;
-    }
-    setInstructions(await file.text());
-    setError('');
-  };
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) { setError('에이전트 이름을 입력해 주세요.'); return; }
-    setError('');
-    try {
-      await onSave({
-        ...(agent ? { id: agent.id } : {}),
-        name: name.trim() || agent?.name,
-        description: description.trim(),
-        instructions: instructions.trim(),
-        permission: readOnlyLocked ? 'read' : permission,
-        harnessId: isLead ? null : (harnessId || null),
-        model: isLead ? null : (harnessId && model ? model : null),
-        effort: isLead ? null : (harnessId && model && effort && effort !== 'default' ? effort : null),
-        enabled: isLead ? true : Boolean(enabled && harnessId && model),
-        ...(!isLead ? { allowedMcps, allowedSkills, allowedPlugins } : {}),
-      });
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '저장에 실패했습니다.');
-    }
-  };
-
-  return createPortal(
-    <div className="fixed inset-0 z-[120] flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.52)' }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-full max-w-[560px] max-h-[88vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden" style={{ background: 'var(--card)', borderColor: 'var(--border)', color: 'var(--fg)' }}>
-        <div className="flex items-center justify-between px-4 py-3 border-b" style={{ borderColor: 'var(--border)' }}>
-          <h3 className="text-[14px] font-semibold">{agent ? `에이전트 설정 · ${agent.name}` : '새 서브에이전트 추가'}</h3>
-          <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer" style={{ color: 'var(--muted)' }}><X size={16} /></button>
-        </div>
-        <form onSubmit={(e) => void submit(e)} className="flex-1 min-h-0 flex flex-col overflow-y-auto p-4 space-y-3">
-          {!isLead && (
-            <div className="flex items-center justify-between rounded-xl border px-3 py-2" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
-              <div>
-                <div className="text-[12px] font-medium">서브에이전트 활성화</div>
-                <div className="text-[11px]" style={{ color: 'var(--muted)' }}>하네스와 모델을 지정해야 리드의 위임 목록에 노출됩니다.</div>
-              </div>
-              <input type="checkbox" checked={enabled && Boolean(harnessId && model)} disabled={!harnessId || !model} onChange={(e) => setEnabled(e.target.checked)} className="w-4 h-4 accent-[var(--accent)] cursor-pointer" />
-            </div>
-          )}
-          {isLead ? (
-            <div className="rounded-xl border px-3 py-2 text-[11.5px]" style={{ borderColor: 'var(--border)', background: 'var(--surface)', color: 'var(--muted)' }}>
-              리드 에이전트는 현재 채팅창에서 선택한 하네스·모델·추론을 그대로 사용합니다. 여기서는 이름·역할 설명·리드 추가 지침을 편집할 수 있습니다.
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-2">
-              <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium">하네스</span>
-                <select
-                  value={harnessId}
-                  onChange={(e) => {
-                    const nextH = e.target.value;
-                    if (nextH !== harnessId) {
-                      setAllowedMcps([]);
-                      setAllowedSkills([]);
-                      setAllowedPlugins([]);
-                    }
-                    setHarnessId(nextH);
-                    const list = modelsByHarness[nextH] || [];
-                    setModel(list[0]?.value || '');
-                    setEffort('default');
-                    if (nextH && list[0]?.value) setEnabled(true);
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}
-                >
-                  <option value="">미지정 (꺼짐)</option>
-                  {HARNESS_OPTIONS.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium">모델</span>
-                <select value={model} disabled={!harnessId} onChange={(e) => setModel(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                  <option value="">모델 선택</option>
-                  {harnessModels.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-                  {model && !harnessModels.some((m) => m.value === model) && <option value={model}>{model}</option>}
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium">추론 강도</span>
-                <select value={effort} disabled={!harnessId || !model} onChange={(e) => setEffort(e.target.value)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                  {effortOptions.map((ef) => <option key={ef} value={ef}>{ef === 'default' ? '기본' : ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max', ultra: 'Ultra' }[ef.toLowerCase()] || ef)}</option>)}
-                </select>
-              </label>
-            </div>
-          )}
-          {!isLead && (
-            <section className="space-y-2 rounded-xl border p-3" style={{ borderColor: 'var(--border)' }}>
-              <div className="text-[12px] font-medium">허용할 하네스 자산</div>
-              {!harnessId ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>하네스를 먼저 선택하세요</p> : (
-                <>
-                  <p className="text-[11px]" style={{ color: 'var(--muted)' }}>체크한 항목만 서브에이전트에 허용됩니다. 필수 자산은 해제할 수 없습니다.</p>
-                  {([
-                    { kind: 'mcp' as const, assetKind: 'mcp', label: 'MCP', selected: allowedMcps, setSelected: setAllowedMcps },
-                    { kind: 'skill' as const, assetKind: 'skill', label: '스킬', selected: allowedSkills, setSelected: setAllowedSkills },
-                    { kind: 'plugin' as const, assetKind: 'plugin-bundle', label: '플러그인', selected: allowedPlugins, setSelected: setAllowedPlugins },
-                  ]).map(({ kind, assetKind, label, selected, setSelected }) => {
-                    const names = [...new Set((runtimeAssets || []).filter((asset) => asset.kind === assetKind).map((asset) => asset.name))]
-                      .sort((a, b) => Number(isMandatorySubagentAsset(kind, b)) - Number(isMandatorySubagentAsset(kind, a)) || a.localeCompare(b));
-                    return (
-                      <fieldset key={kind} className="space-y-1">
-                        <legend className="text-[11.5px] font-medium">{label}</legend>
-                        {names.length === 0 ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>설치된 항목 없음</p> : names.map((name) => {
-                          const mandatory = isMandatorySubagentAsset(kind, name);
-                          return (
-                            <label key={name} className="flex items-center gap-2 text-[11.5px]">
-                              <input type="checkbox" checked={mandatory || selected.includes(name)} disabled={mandatory} onChange={(e) => setSelected((current) => e.target.checked ? [...current, name] : current.filter((item) => item !== name))} className="accent-[var(--accent)]" />
-                              <span>{name}</span>
-                              {mandatory && <span className="rounded px-1 text-[10px]" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>필수</span>}
-                            </label>
-                          );
-                        })}
-                      </fieldset>
-                    );
-                  })}
-                </>
-              )}
-            </section>
-          )}
-          <div className={isLead ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
-            <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium">이름</span>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="예: DB Architect" className="w-full px-2.5 py-1.5 rounded-lg border text-[12px] bg-transparent" style={{ borderColor: 'var(--border)' }} />
-            </label>
-            {!isLead && (
-              <label className="block space-y-1">
-                <span className="text-[11.5px] font-medium">권한 정책</span>
-                <select value={readOnlyLocked ? 'read' : permission} disabled={readOnlyLocked} onChange={(e) => setPermission(e.target.value as WorkflowAgentPermission)} className="w-full px-2 py-1.5 rounded-lg border text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-                  <option value="inherit">리드 권한 상속</option>
-                  <option value="read">읽기 전용 (쓰기 차단)</option>
-                  <option value="read-write">읽기/쓰기</option>
-                </select>
-              </label>
-            )}
-          </div>
-          <label className="block space-y-1">
-            <span className="text-[11.5px] font-medium">역할 설명 (리드가 언제 호출할지 판단하는 기준)</span>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className="w-full px-2.5 py-1.5 rounded-lg border text-[12px] bg-transparent resize-y" style={{ borderColor: 'var(--border)' }} />
-          </label>
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[11.5px] font-medium">에이전트 지침 (AGENT.md)</span>
-              <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] cursor-pointer hover:bg-[var(--surface)]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-                <Upload size={11} /><span>.md 불러오기</span>
-              </button>
-              <input ref={fileRef} type="file" accept=".md,.txt" hidden onChange={(e) => void handleImport(e)} />
-            </div>
-            <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} rows={6} className="w-full px-2.5 py-2 rounded-lg border text-[12px] font-mono bg-transparent leading-relaxed resize-y" style={{ borderColor: 'var(--border)' }} />
-          </div>
-          {error && <div className="text-[11.5px]" style={{ color: 'var(--danger)' }}>{error}</div>}
-          <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
-            <div className="flex items-center gap-1.5">
-              {agent?.isBuiltin && onReset && (
-                <button type="button" disabled={busy} onClick={() => void onReset(agent.id).then(onClose)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] cursor-pointer hover:bg-[var(--surface)]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-                  <RotateCcw size={12} /><span>기본값 복원</span>
-                </button>
-              )}
-              {agent && !agent.isBuiltin && onDelete && (
-                <button type="button" disabled={busy} onClick={() => void onDelete(agent.id).then(onClose)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] cursor-pointer hover:bg-[var(--surface)]" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
-                  <Trash2 size={12} /><span>삭제</span>
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-lg border text-[12px] cursor-pointer hover:bg-[var(--surface)]" style={{ borderColor: 'var(--border)' }}>취소</button>
-              <button type="submit" disabled={busy} className="px-3.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer" style={{ background: 'var(--accent)', color: '#fff' }}>저장</button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </div>,
-    document.body
-  );
+  const runtimeAssets = useIntrospectionStore((s) => s.snapshot?.runtimeAssetsByAdapter?.[harnessId]?.assets);
+  const models = modelsByHarness[harnessId] || [];
+  const efforts = models.find((m) => m.value === model)?.supportedEfforts || ['low', 'medium', 'high', 'xhigh'];
+  useEffect(() => { void crewInvoke<CrewPluginStateSnapshot>(CREW_PLUGIN_RPC.STATE_GET).then(setCrew).catch((e) => setError(String(e))); }, []);
+  const toggle = (items: string[], set: React.Dispatch<React.SetStateAction<string[]>>, id: string) => set(items.includes(id) ? items.filter((x) => x !== id) : [...items, id]);
+  const row = (id: string, label: string, checked: boolean, disabled: boolean, onChange: () => void, badge?: string) => <div key={id} className="flex items-center justify-between gap-3 py-2 border-b" style={{ borderColor: 'var(--border)' }}><span className="text-[12px]">{label} {badge && <small className="rounded-full px-2 py-0.5" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{badge}</small>}</span><Switch label={label} checked={checked} disabled={disabled} onChange={onChange} /></div>;
+  const submit = async (e: React.FormEvent) => { e.preventDefault(); if (!name.trim()) { setTab('기본 정보'); setError('이름을 입력해 주세요.'); return; } try { await onSave({ ...(agent ? { id: agent.id } : {}), name: name.trim(), description: description.trim(), instructions: instructions.trim(), permission: locked ? 'read' : permission, harnessId: isLead ? null : harnessId || null, model: isLead ? null : model || null, effort: isLead || effort === 'default' ? null : effort, enabled: isLead || Boolean(enabled && harnessId && model), ...(!isLead ? { allowedMcps: mcps, allowedSkills: skills, allowedPlugins: plugins, allowedCrewMcps: crewMcps, allowedCrewSkills: crewSkills, allowedCrewConnectors: crewConnectors, disallowedTools: tools } : {}) }); onClose(); } catch (e) { setError(e instanceof Error ? e.message : '저장하지 못했습니다.'); } };
+  const inputClass = 'w-full px-2.5 py-2 rounded-lg border text-[12px] bg-transparent';
+  const fieldStyle = { borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' };
+  return createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,.52)' }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><div className="w-full max-w-[620px] max-h-[88vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden" style={fieldStyle}>
+    <header className="flex items-center justify-between px-4 py-3 border-b" style={fieldStyle}><h3 className="text-sm font-semibold">{agent ? `에이전트 설정 · ${agent.name}` : '새 에이전트 추가'}</h3><button type="button" onClick={onClose} aria-label="닫기"><X size={16}/></button></header>
+    <nav className="flex px-4 border-b" style={{ borderColor: 'var(--border)' }} aria-label="에이전트 설정 탭">{['기본 정보', '크루 플러그인', '하네스 플러그인', '프롬프트'].map((t) => <button key={t} type="button" onClick={() => setTab(t)} aria-pressed={tab === t} className="px-3 py-3 text-[12px]" style={{ borderBottom: tab === t ? '2px solid var(--accent)' : '2px solid transparent', color: tab === t ? 'var(--fg)' : 'var(--muted)' }}>{t}</button>)}</nav>
+    <form onSubmit={(e) => void submit(e)} className="flex flex-col min-h-0 flex-1"><div className="overflow-y-auto p-4 space-y-3 flex-1">
+    {tab === '기본 정보' && <><label className="block text-xs space-y-1">이름<input className={inputClass} style={fieldStyle} value={name} onChange={(e) => setName(e.target.value)}/></label><label className="block text-xs space-y-1">역할 설명<textarea className={inputClass} style={fieldStyle} value={description} onChange={(e) => setDescription(e.target.value)} rows={2}/></label>{isLead ? <p className="text-xs" style={{color:'var(--muted)'}}>리드 에이전트는 현재 채팅의 하네스와 모델을 사용합니다.</p> : <><div className="grid grid-cols-3 gap-2">{[{label:'하네스',value:harnessId, change:(v:string)=>{setHarnessId(v); setModel(modelsByHarness[v]?.[0]?.value || ''); setEffort('default'); setMcps([]); setSkills([]); setPlugins([]);}, options:[{value:'',label:'선택 안 함'},...HARNESS_OPTIONS.map((h)=>({value:h.id,label:h.label}))]}, {label:'모델',value:model,change:setModel,options:[{value:'',label:'선택 안 함'},...models.map((m)=>({value:m.value,label:m.label})), ...(model && !models.some((m)=>m.value===model) ? [{value:model,label:model}] : [])]}, {label:'추론 강도',value:effort,change:setEffort,options:['default',...efforts].map((v)=>({value:v,label:v}))}].map((f)=><label key={f.label} className="text-xs space-y-1">{f.label}<select className={inputClass} style={fieldStyle} value={f.value} onChange={(e)=>f.change(e.target.value)}>{f.options.map((o)=><option key={o.value} value={o.value}>{o.label}</option>)}</select></label>)}</div><label className="block text-xs space-y-1">권한 정책<select className={inputClass} style={fieldStyle} value={locked ? 'read' : permission} disabled={locked} onChange={(e)=>setPermission(e.target.value as WorkflowAgentPermission)}><option value="inherit">리드 권한 상속</option><option value="read">읽기 전용</option><option value="read-write">읽기/쓰기</option></select></label>{row('enabled','에이전트 활성화',enabled, false,()=>setEnabled(!enabled))}<div className="text-xs font-medium">금지할 내장 툴</div><div className="flex flex-wrap gap-3">{['Bash','Edit','Write','Read','Glob','Grep','WebFetch','WebSearch'].map((t)=><label key={t} className="text-xs flex gap-1"><input type="checkbox" checked={tools.includes(t)} onChange={()=>toggle(tools,setTools,t)}/>{t}</label>)}</div></>}</>}
+    {tab === '크루 플러그인' && <>{isLead && <p className="text-xs" style={{color:'var(--muted)'}}>리드 채팅창은 크루 플러그인을 필수 사용합니다.</p>}{([{label:'MCP', items:crew.mcps, selected:crewMcps, set:setCrewMcps},{label:'스킬', items:crew.skills, selected:crewSkills, set:setCrewSkills},{label:'커넥터', items:crew.connectors, selected:crewConnectors, set:setCrewConnectors}]).map((group)=><section key={group.label}><h4 className="text-xs font-semibold pt-2">{group.label}</h4>{group.items.length ? group.items.map((item)=>row(item.id,item.name,isLead || group.selected.includes(item.id),isLead,()=>toggle(group.selected,group.set,item.id),isLead ? '필수' : undefined)) : <p className="text-xs py-2" style={{color:'var(--muted)'}}>등록된 항목이 없습니다.</p>}</section>)}</>}
+    {tab === '하네스 플러그인' && <>{!harnessId && <p className="text-xs" style={{color:'var(--muted)'}}>하네스를 먼저 선택해 주세요.</p>}{([{kind:'mcp' as const, assetKind:'mcp', label:'MCP', selected:mcps, set:setMcps},{kind:'skill' as const, assetKind:'skill', label:'스킬', selected:skills, set:setSkills},{kind:'plugin' as const, assetKind:'plugin-bundle', label:'플러그인', selected:plugins, set:setPlugins}]).map((g)=><section key={g.kind}><h4 className="text-xs font-semibold pt-2">{g.label}</h4>{[...new Set((runtimeAssets || []).filter((a)=>a.kind===g.assetKind).map((a)=>a.name))].sort().map((n)=>{ const mandatory=isMandatorySubagentAsset(g.kind,n); return row(n,n,mandatory || g.selected.includes(n),mandatory || isLead,()=>toggle(g.selected,g.set,n),mandatory ? '필수' : undefined); })}</section>)}</>}
+    {tab === '프롬프트' && <label className="block text-xs space-y-2">시스템 프롬프트<textarea className={inputClass + ' font-mono resize-y'} style={fieldStyle} rows={16} value={instructions} onChange={(e)=>setInstructions(e.target.value)}/></label>}
+    {error && <p className="text-xs" style={{color:'var(--danger)'}} role="alert">{error}</p>}</div><footer className="flex justify-between items-center p-4 border-t" style={{borderColor:'var(--border)'}}><div>{agent?.isBuiltin && onReset && <button type="button" disabled={busy} onClick={()=>void onReset(agent.id).then(onClose)} className="text-xs">기본값 복원</button>}{agent && !agent.isBuiltin && onDelete && <button type="button" disabled={busy} onClick={()=>void onDelete(agent.id).then(onClose)} className="text-xs" style={{color:'var(--danger)'}}>삭제</button>}</div><div className="flex gap-2"><button type="button" onClick={onClose} className="px-3 py-2 text-xs">취소</button><button type="submit" disabled={busy} className="px-4 py-2 rounded-lg text-xs" style={{background:'var(--accent)',color:'white'}}>저장</button></div></footer></form></div></div>, document.body);
 };

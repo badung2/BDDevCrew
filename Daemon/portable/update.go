@@ -66,14 +66,14 @@ func validateManifest(raw, sig []byte, key ed25519.PublicKey, tag, baseline stri
 	var m manifest
 	signature, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
 	if e != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, raw, signature) {
-		return m, errors.New("invalid patch signature")
+		return m, errors.New("패치 서명을 검증하지 못했습니다.")
 	}
 	if json.Unmarshal(raw, &m) != nil || m.Schema != 1 || !versionPattern.MatchString(m.Version) || m.Version != tag ||
 		!shaPattern.MatchString(m.SHA256) || m.Bytes < 1 || m.Bytes > maxPatch || m.Asset != "BDDevCrew-app-"+m.Version+".zip" {
-		return m, errors.New("invalid patch manifest")
+		return m, errors.New("패치 매니페스트가 올바르지 않습니다.")
 	}
 	if m.Baseline != baseline {
-		return m, errors.New("this update requires a new portable base ZIP")
+		return m, errors.New("이 업데이트를 사용하려면 새 포터블 기본 ZIP 파일이 필요합니다.")
 	}
 	return m, nil
 }
@@ -81,7 +81,7 @@ func validateManifest(raw, sig []byte, key ed25519.PublicKey, tag, baseline stri
 func fetcher(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" || !approvedHost(r.URL) || len(via) >= 6 {
-			return errors.New("unapproved download redirect")
+			return errors.New("허용되지 않은 주소로의 다운로드 전환을 차단했습니다.")
 		}
 		if r.URL.Hostname() != "api.github.com" {
 			r.Header.Del("Authorization")
@@ -102,7 +102,7 @@ func request(client *http.Client, addr, accept, token string) (*http.Response, e
 		return nil, e
 	}
 	if req.URL.Scheme != "https" || !approvedHost(req.URL) {
-		return nil, errors.New("unapproved download host")
+		return nil, errors.New("허용되지 않은 다운로드 주소입니다.")
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "BDDevCrew-Portable")
@@ -111,11 +111,11 @@ func request(client *http.Client, addr, accept, token string) (*http.Response, e
 	}
 	res, e := client.Do(req)
 	if e != nil {
-		return nil, errors.New("GitHub request failed")
+		return nil, errors.New("GitHub에 연결하지 못했습니다.")
 	}
 	if res.StatusCode != 200 {
 		res.Body.Close()
-		return nil, fmt.Errorf("GitHub HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("GitHub 요청이 실패했습니다(HTTP %d).", res.StatusCode)
 	}
 	return res, nil
 }
@@ -130,7 +130,7 @@ func data(addr, accept, token string, limit int64) ([]byte, error) {
 		return nil, e
 	}
 	if int64(len(b)) > limit {
-		return nil, errors.New("metadata too large")
+		return nil, errors.New("메타데이터 크기가 제한을 초과했습니다.")
 	}
 	return b, nil
 }
@@ -181,7 +181,7 @@ func download(dst, addr, token string, max, expected int64, digest string, p pro
 	}
 	p.stage(verify)
 	if n > max || (expected > 0 && n != expected) || hex.EncodeToString(h.Sum(nil)) != digest {
-		return errors.New("download hash or size mismatch")
+		return errors.New("다운로드한 파일의 해시 또는 크기가 일치하지 않습니다.")
 	}
 	return nil
 }
@@ -203,7 +203,7 @@ func unpack(src, dst string, limit uint64, allow func(string) bool) error {
 	}
 	defer z.Close()
 	if len(z.File) > 10000 {
-		return errors.New("too many ZIP entries")
+		return errors.New("ZIP 파일의 항목 수가 제한을 초과했습니다.")
 	}
 	seen := map[string]bool{}
 	var total uint64
@@ -211,18 +211,18 @@ func unpack(src, dst string, limit uint64, allow func(string) bool) error {
 		name := strings.TrimSuffix(f.Name, "/")
 		if !safeName.MatchString(name) || name != path.Clean(name) || strings.HasPrefix(name, "/") || name == "." ||
 			name == ".." || strings.HasPrefix(name, "../") || !allow(name) {
-			return errors.New("invalid ZIP path")
+			return errors.New("ZIP 파일에 올바르지 않은 경로가 있습니다.")
 		}
 		for _, segment := range strings.Split(name, "/") {
 			upper := strings.ToUpper(strings.Split(segment, ".")[0])
 			if strings.HasSuffix(segment, ".") || upper == "CON" || upper == "NUL" || upper == "AUX" || upper == "PRN" ||
 				windowsDevice.MatchString(upper) {
-				return errors.New("invalid Windows ZIP path")
+				return errors.New("ZIP 파일에 Windows에서 사용할 수 없는 경로가 있습니다.")
 			}
 		}
 		key := strings.ToLower(name)
 		if seen[key] {
-			return errors.New("duplicate ZIP entry")
+			return errors.New("ZIP 파일에 중복 항목이 있습니다.")
 		}
 		seen[key] = true
 		dest := filepath.Join(dst, filepath.FromSlash(name))
@@ -233,7 +233,7 @@ func unpack(src, dst string, limit uint64, allow func(string) bool) error {
 			continue
 		}
 		if !f.Mode().IsRegular() || f.UncompressedSize64 > limit-total {
-			return errors.New("invalid ZIP entry or size")
+			return errors.New("ZIP 항목의 형식 또는 크기가 올바르지 않습니다.")
 		}
 		total += f.UncompressedSize64
 		if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
@@ -258,7 +258,7 @@ func unpack(src, dst string, limit uint64, allow func(string) bool) error {
 			return c
 		}
 		if uint64(n) != f.UncompressedSize64 {
-			return errors.New("ZIP entry size mismatch")
+			return errors.New("ZIP 항목의 크기가 기록된 값과 일치하지 않습니다.")
 		}
 	}
 	return nil
@@ -279,9 +279,27 @@ func readValue(name string) string {
 	}
 	return strings.TrimSpace(string(b))
 }
-func versionComplete(dir string) bool {
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return true
+func portablePackageVersion(dir string) string {
+	path := filepath.Join(dir, "package.json")
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	body, err := os.ReadFile(path)
+	var pkg struct{ Main, Version string }
+	if err != nil || json.Unmarshal(body, &pkg) != nil || pkg.Main != "dist-electron/bootstrap.cjs" {
+		return ""
+	}
+	return pkg.Version
+}
+
+func versionComplete(root, version string) bool {
+	if !versionPattern.MatchString(version) {
+		return false
+	}
+	dir := appAt(root, version)
+	if portablePackageVersion(dir) != version {
+		return false
 	}
 	for _, rel := range required {
 		fi, err := os.Stat(filepath.Join(dir, rel))
@@ -289,7 +307,14 @@ func versionComplete(dir string) bool {
 			return false
 		}
 	}
-	return true
+	marker := filepath.Join(dir, ".complete")
+	fi, err := os.Lstat(marker)
+	if os.IsNotExist(err) {
+		// Full portable ZIPs ship the seed version without a patch marker.
+		// A newer active version must have been installed by the patcher.
+		return portablePackageVersion(filepath.Join(root, "app", "seed")) == version
+	}
+	return err == nil && fi.Mode().IsRegular() && shaPattern.MatchString(readValue(marker))
 }
 
 func writeAtomic(name string, b []byte) error {
@@ -325,13 +350,35 @@ func appAt(root, version string) string {
 	return filepath.Join(root, "app", "versions", version)
 }
 
+type activePatchState struct {
+	version  string
+	complete bool
+}
+
+func activePatch(root string) activePatchState {
+	version := readValue(filepath.Join(root, "app", "current.txt"))
+	return activePatchState{version, versionComplete(root, version)}
+}
+
+func updateStatus(before, after activePatchState, reply string, childErr error) string {
+	// Stdout and the exit code describe the child process, not the durable
+	// installation. A broken reply after the switch cannot undo a commit.
+	if after.complete && (after.version != before.version || !before.complete) {
+		return "updated"
+	}
+	if after.complete && after.version == before.version && childErr == nil && strings.TrimSpace(reply) == "current" {
+		return "current"
+	}
+	return "unavailable"
+}
+
 func runUpdater(root string) (bool, error) {
 	token := strings.TrimSpace(os.Getenv("BDDEVCREW_GITHUB_TOKEN"))
 	api := "https://api.github.com/repos/" + repo + "/releases/latest"
 	current := readValue(filepath.Join(root, "app", "current.txt"))
 	baseline := readValue(filepath.Join(root, "app", "baseline.txt"))
 	if !versionPattern.MatchString(current) || !shaPattern.MatchString(baseline) {
-		return false, errors.New("portable base metadata missing")
+		return false, errors.New("포터블 기본 설치의 메타데이터가 없습니다.")
 	}
 	raw, e := data(api, "application/vnd.github+json", token, 1<<20)
 	if e != nil {
@@ -339,26 +386,31 @@ func runUpdater(root string) (bool, error) {
 	}
 	var r release
 	if json.Unmarshal(raw, &r) != nil || !strings.HasPrefix(r.Tag, "v") {
-		return false, errors.New("invalid release")
+		return false, errors.New("릴리스 정보가 올바르지 않습니다.")
 	}
 	v := strings.TrimPrefix(r.Tag, "v")
 	if !versionPattern.MatchString(v) {
-		return false, errors.New("release tag is not a supported version")
+		return false, errors.New("릴리스 태그의 버전 형식을 지원하지 않습니다.")
 	}
 	cmp := compareVersion(v, current)
-	if cmp < 0 || (cmp == 0 && versionComplete(appAt(root, current))) {
-		return false, nil
+	if cmp <= 0 {
+		if versionComplete(root, current) {
+			return false, nil
+		}
+		if cmp < 0 {
+			return false, errors.New("현재 버전이 손상되었으며, 복구에 사용할 수 있는 같은 버전 또는 이후 버전의 패치가 없습니다.")
+		}
 	}
 	assets := map[string]uint64{}
 	for _, a := range r.Assets {
 		if assets[a.Name] != 0 {
-			return false, errors.New("duplicate release asset")
+			return false, errors.New("릴리스에 이름이 같은 파일이 여러 개 있습니다.")
 		}
 		assets[a.Name] = a.ID
 	}
 	for _, n := range []string{"bddevcrew-patch.json", "bddevcrew-patch.sig", "BDDevCrew-app-" + v + ".zip"} {
 		if assets[n] == 0 {
-			return false, errors.New("release files incomplete")
+			return false, errors.New("릴리스에 필요한 파일이 누락되었습니다.")
 		}
 	}
 	childProgress(progressEvent{Stage: "manifest"})
@@ -399,7 +451,7 @@ func installPatch(root string, m manifest, get func(string) error) (bool, error)
 		return false, e
 	}
 	if fi.Size() != m.Bytes || !hashFile(zipFile, m.SHA256) {
-		return false, errors.New("patch hash or size mismatch")
+		return false, errors.New("패치 파일의 해시 또는 크기가 일치하지 않습니다.")
 	}
 	childProgress(progressEvent{Stage: "patch-stage"})
 	payload := filepath.Join(stage, "app")
@@ -408,7 +460,7 @@ func installPatch(root string, m manifest, get func(string) error) (bool, error)
 	}
 	for _, rel := range required {
 		if fi, e := os.Stat(filepath.Join(payload, rel)); e != nil || !fi.Mode().IsRegular() {
-			return false, errors.New("missing required patch file: " + rel)
+			return false, errors.New("필수 패치 파일이 누락되었습니다: " + rel)
 		}
 	}
 	if e = installStatic(root, payload, m.Version); e != nil {
@@ -424,7 +476,7 @@ func installPatch(root string, m manifest, get func(string) error) (bool, error)
 	}
 	target := appAt(root, m.Version)
 	if _, e = os.Stat(target); e == nil {
-		if readValue(filepath.Join(root, "app", "current.txt")) == m.Version && versionComplete(target) {
+		if readValue(filepath.Join(root, "app", "current.txt")) == m.Version && versionComplete(root, m.Version) {
 			return false, nil
 		}
 		if e = os.RemoveAll(target); e != nil {
@@ -451,7 +503,7 @@ func installStatic(root, dst, version string) error {
 	}
 	var pkg map[string]any
 	if json.Unmarshal(raw, &pkg) != nil || pkg["main"] != "dist-electron/bootstrap.cjs" {
-		return errors.New("invalid portable config")
+		return errors.New("포터블 설치 설정이 올바르지 않습니다.")
 	}
 	pkg["version"] = version
 	raw, e = json.Marshal(pkg)
@@ -476,7 +528,7 @@ func installStatic(root, dst, version string) error {
 				return os.MkdirAll(target, 0755)
 			}
 			if !d.Type().IsRegular() {
-				return errors.New("invalid static resource")
+				return errors.New("앱 리소스의 파일 형식이 올바르지 않습니다.")
 			}
 			in, e := os.ReadFile(src)
 			if e != nil {

@@ -1,3 +1,5 @@
+import { checkDangerousCommand, crewSkillPrompt, isReadOnlyShellCommand, shellCommandText } from '../dangerousCommandGuard';
+import type { AgentSendPromptRequest } from '../../../src/shared/agentProtocol';
 import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { addPromptAttachmentContext, hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
 import type { AgentModelCatalog } from '../../../src/shared/agentProtocol';
@@ -167,7 +169,7 @@ function resolveModelWithEffort(
 function mapChatModeToAcpMode(mode: ChatMode): string {
   switch (mode) {
     case 'turbo':
-      return 'auto';
+      return 'default';
     case 'auto':
       return 'auto';
     case 'accept-edits':
@@ -208,6 +210,9 @@ interface TabSessionBinding {
   sessionId: string;
   cwd: string;
   addDirsKey: string;
+  guardKey: string;
+  readOnlyGuard?: boolean;
+  disabledTools: string[];
   model: string;
   mode: ChatMode;
   acpMode: string;
@@ -226,6 +231,7 @@ interface PendingPermission {
   daemon: AcpDaemon;
   tabSessionId: string;
   sessionId: string;
+  optionIds: Set<string>;
 }
 
 /**
@@ -505,7 +511,7 @@ export class AgyPluginBridge {
     this.pendingPermissions.delete(requestId);
 
     if (!pending.daemon.closed) {
-      const result = optionId
+      const result = optionId && pending.optionIds.has(optionId)
         ? { outcome: { outcome: 'selected', optionId } }
         : { outcome: { outcome: 'cancelled' } };
       this.sendJsonRpcResponse(pending.daemon, pending.rpcId, result);
@@ -514,7 +520,7 @@ export class AgyPluginBridge {
     return true;
   }
 
-  async sendPrompt(req: AgySendPromptRequest & SubagentAssets): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
+  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'disallowedTools' | 'crewMcps' | 'crewSkills'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
     this.killOneShot(req.tabSessionId);
 
     const trimmed = req.prompt.trim();
@@ -528,14 +534,14 @@ export class AgyPluginBridge {
 
     const cfg = this.getConfig();
     const effectiveMode: ChatMode = req.mode || cfg.localPermission || 'turbo';
-    const daemonMode: DaemonMode = effectiveMode === 'strict' ? 'sandbox' : 'default';
+    const daemonMode: DaemonMode = effectiveMode === 'strict' || req.readOnlyGuard ? 'sandbox' : 'default';
     const cwd = req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir();
     const addDirs = Array.isArray(req.addDirs)
       ? Array.from(new Set(req.addDirs.filter((d) => d && d !== cwd && fs.existsSync(d))))
       : [];
     const addDirsKey = addDirs.join('|');
     const desiredModel = resolveModelWithEffort(req.model, req.effort, cfg);
-    const desiredAcpMode = mapChatModeToAcpMode(effectiveMode);
+    const desiredAcpMode = mapChatModeToAcpMode(req.readOnlyGuard || req.disallowedTools?.length ? 'strict' : effectiveMode);
 
     let daemon: AcpDaemon;
     let daemonKey: DaemonKey = daemonMode;
@@ -555,24 +561,36 @@ export class AgyPluginBridge {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
 
+    const disabledTools = [...new Set([
+      'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
+      ...(req.readOnlyGuard ? ['create_file', 'edit_file', 'write_file', 'apply_patch', 'delete_file', 'move_file'] : []),
+      ...(req.disallowedTools ?? []).flatMap((tool) => {
+        switch (tool.toLowerCase()) {
+          case 'bash': return [tool, 'run_command', 'terminal', 'execute'];
+          case 'edit':
+          case 'write': return [tool, 'create_file', 'edit_file', 'write_file', 'apply_patch'];
+          default: return [tool];
+        }
+      }),
+    ])];
+    const guardKey = JSON.stringify([req.readOnlyGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken]);
     let binding = this.tabBindings.get(req.tabSessionId);
+    if (binding?.inTurn && binding.guardKey !== guardKey) {
+      return { ok: false, error: 'Cannot change tool policy while an Antigravity turn is active.' };
+    }
     const canReuseBinding = Boolean(
       binding &&
         binding.daemonKey === daemonKey &&
         binding.sessionId &&
         (!req.agyConversationId || binding.sessionId === req.agyConversationId) &&
         binding.cwd === cwd &&
-        binding.addDirsKey === addDirsKey
+        binding.addDirsKey === addDirsKey && binding.guardKey === guardKey
     );
 
     if (!canReuseBinding || !binding) {
       let sessionId: string | null = null;
       let resumedModels: AgyModelOption[] | null = null;
-      const disabledTools = [
-        'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
-        ...(req.readOnlyGuard ? ['create_file', 'edit_file', 'write_file', 'run_command'] : []),
-      ];
-      const mcpServers = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
+      const orchestratorMcp = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
         ? [{
             name: 'crew_orchestrator',
             command: process.execPath,
@@ -584,10 +602,19 @@ export class AgyPluginBridge {
             ],
           }]
         : [];
+      const mcpServers = [
+        ...orchestratorMcp,
+        ...(req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator')
+          .map(({ name, transport, command, args, env, url, headers }) =>
+            transport === 'stdio'
+              ? { name, command, args: args ?? [], env: Object.entries(env ?? {}).map(([name, value]) => ({ name, value })) }
+              : { name, type: transport, url, headers: Object.entries(headers ?? {}).map(([name, value]) => ({ name, value })) }),
+      ];
+      const append = [req.systemPromptAppend, crewSkillPrompt(req.crewSkills)].filter(Boolean).join('\n\n');
       const agyMeta: Record<string, unknown> = {
         disabledTools,
-        ...(req.systemPromptAppend ? { systemPrompt: { append: req.systemPromptAppend } } : {}),
-        ...(mcpServers.length > 0 ? { eagerMcpServers: ['crew_orchestrator'] } : {}),
+        ...(append ? { systemPrompt: { append } } : {}),
+        ...(mcpServers.length > 0 ? { eagerMcpServers: mcpServers.map(({ name }) => name) } : {}),
       };
 
       if (req.agyConversationId) {
@@ -602,7 +629,7 @@ export class AgyPluginBridge {
               _meta: { antigravity: agyMeta },
             })) as Record<string, unknown>;
           } catch (metaErr) {
-            if (isAuthRequiredError(metaErr)) throw metaErr;
+            if (isAuthRequiredError(metaErr) || req.readOnlyGuard || req.disallowedTools?.length || mcpServers.length || req.crewSkills?.length) throw metaErr;
             res = (await this.sendRequest(daemon, 'session/resume', {
               sessionId: req.agyConversationId,
               cwd,
@@ -639,7 +666,7 @@ export class AgyPluginBridge {
               _meta: { antigravity: agyMeta },
             })) as Record<string, unknown>;
           } catch (metaErr) {
-            if (isAuthRequiredError(metaErr)) throw metaErr;
+            if (isAuthRequiredError(metaErr) || req.readOnlyGuard || req.disallowedTools?.length || mcpServers.length || req.crewSkills?.length) throw metaErr;
             // Graceful fallback for older agy CLI versions that reject _meta or mcpServers shape
             res = (await this.sendRequest(daemon, 'session/new', {
               cwd,
@@ -681,6 +708,9 @@ export class AgyPluginBridge {
         sessionId,
         cwd,
         addDirsKey,
+        guardKey,
+        readOnlyGuard: req.readOnlyGuard,
+        disabledTools,
         model: '',
         mode: effectiveMode,
         acpMode: '',
@@ -755,7 +785,10 @@ export class AgyPluginBridge {
         });
         binding.acpMode = desiredAcpMode;
       } catch {
-        // Non-fatal
+        if (effectiveMode === 'turbo' || req.readOnlyGuard || req.disallowedTools?.length) {
+          binding.inTurn = false;
+          return { ok: false, error: 'Antigravity could not enable host-mediated approval.' };
+        }
       }
     }
 
@@ -1141,22 +1174,6 @@ export class AgyPluginBridge {
       }))
       .filter((o) => Boolean(o.optionId));
 
-    // In `turbo` mode, auto-approve seamlessly without interrupting the user
-    if (!binding || binding.mode === 'turbo') {
-      const allowOpt =
-        options.find((o) => o.kind === 'allow_once' || o.optionId === 'allow') ||
-        options.find((o) => o.kind === 'allow_always') ||
-        options[0];
-      if (allowOpt) {
-        this.sendJsonRpcResponse(daemon, rpcId, {
-          outcome: { outcome: 'selected', optionId: allowOpt.optionId },
-        });
-      } else {
-        this.sendJsonRpcResponse(daemon, rpcId, { outcome: { outcome: 'cancelled' } });
-      }
-      return;
-    }
-
     const tc =
       params.toolCall && typeof params.toolCall === 'object'
         ? (params.toolCall as Record<string, unknown>)
@@ -1164,6 +1181,33 @@ export class AgyPluginBridge {
     const toolName = String(tc.name || 'tool');
     const title = String(tc.title || toolName);
     const rawInputObj = tc.rawInput ?? tc.args;
+    const input = rawInputObj && typeof rawInputObj === 'object' ? rawInputObj as Record<string, unknown> : {};
+    const kind = String(tc.kind ?? '').toLowerCase();
+    const tool = toolName.toLowerCase();
+    const shell = kind === 'execute' || ['bash', 'run_command', 'terminal', 'execute'].includes(tool) ||
+      input.command !== undefined || input.cmd !== undefined;
+    const command = shell ? shellCommandText(input.command ?? input.cmd ?? rawInputObj) : '';
+    const dangerous = shell && (!command || checkDangerousCommand(command));
+    const blocked = binding?.disabledTools.some((name) => {
+      const normalized = name.toLowerCase();
+      return normalized === tool || normalized === kind ||
+        (normalized === 'bash' && shell) ||
+        (['edit', 'write'].includes(normalized) && ['edit', 'write', 'delete', 'move'].includes(kind));
+    });
+    const deny = !binding?.inTurn || blocked || (binding.readOnlyGuard && (dangerous || (shell
+      ? !isReadOnlyShellCommand(command)
+      : !['read', 'search'].includes(kind) && !['read_file', 'list_files', 'grep', 'glob'].includes(tool))));
+    const allow = binding && !deny && !dangerous && (binding.readOnlyGuard || binding.mode === 'turbo');
+    if (deny || allow) {
+      const option = deny
+        ? options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always')
+        : options.find((o) => o.kind === 'allow_once' || o.optionId === 'allow');
+      this.sendJsonRpcResponse(daemon, rpcId, {
+        outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' },
+      });
+      return;
+    }
+    if (!binding) return;
     const argsSummary = summarizeToolArgs(toolName, title, rawInputObj);
     let rawInput: string | undefined;
     if (rawInputObj && typeof rawInputObj === 'object') {
@@ -1175,12 +1219,14 @@ export class AgyPluginBridge {
     }
 
     const requestId = `perm-${rpcId}-${Date.now().toString(36)}`;
+    const offeredOptions = dangerous ? options.filter((option) => option.kind !== 'allow_always') : options;
     this.pendingPermissions.set(requestId, {
       requestId,
       rpcId,
       daemon,
       tabSessionId: binding.tabSessionId,
       sessionId,
+      optionIds: new Set(offeredOptions.map((option) => option.optionId)),
     });
 
     this.emit({
@@ -1192,7 +1238,7 @@ export class AgyPluginBridge {
         title,
         argsSummary,
         rawInput,
-        options,
+        options: offeredOptions,
       },
     });
   }

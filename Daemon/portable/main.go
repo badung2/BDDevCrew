@@ -14,20 +14,21 @@ func main() {
 	// Windows mutex ownership is bound to the calling OS thread.
 	runtime.LockOSThread()
 	args := os.Args[1:]
+	internal := len(args) == 1 && args[0] == "--internal-update"
 	gui := true
 	for _, a := range args {
 		if a == "--serv" || a == "--internal-update" {
 			gui = false
 		}
 	}
-	if !gui {
+	if !gui && !internal {
 		attachParentConsole()
-	} else {
-		u("SetProcessDPIAware")
+	} else if gui {
+		enableUpdaterDPI()
 	}
 	root, err := rootPath()
 	if err == nil {
-		if len(os.Args) == 2 && os.Args[1] == "--internal-update" {
+		if internal {
 			// The normal entry point holds the install lock while this isolated updater runs.
 			digest := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(root))))
 			release, lockError := acquireLock("apply-" + hex.EncodeToString(digest[:16]))
@@ -39,11 +40,13 @@ func main() {
 			updated, err = runUpdater(root)
 			release()
 			if err == nil {
+				result := "current"
 				if updated {
-					fmt.Println("updated")
-				} else {
-					fmt.Println("current")
+					result = "updated"
 				}
+				// This is a pipe protocol, not console output. Do not attach a
+				// console or replace the inherited stdout/stderr handles.
+				_, err = fmt.Fprintln(os.Stdout, result)
 			}
 		} else {
 			var delegated bool
@@ -58,6 +61,11 @@ func main() {
 				if gui {
 					p := newStartupProgress()
 					err = runLaunch(root, args, p.push)
+					if err != nil {
+						p.push(progressEvent{Stage: "error"})
+						startupError(err)
+						gui = false // Already presented the error.
+					}
 					p.close()
 				} else {
 					err = runLaunch(root, args, nil)

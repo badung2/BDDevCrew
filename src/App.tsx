@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, Clock, Gauge, Layers3, MessageSquare, MoreHorizontal, Settings, ShieldAlert } from 'lucide-react';
+import { Bot, Clock, Gauge, Layers3, Puzzle, MessageSquare, MoreHorizontal, Settings, ShieldAlert } from 'lucide-react';
 import { RailPinIcon } from './mixdog/RailPinIcon';
 import { BotsPane } from './plugins/bots/BotsPane';
 import { SchedulesPane } from './plugins/schedules/SchedulesPane';
 import { WorkflowsPane } from './plugins/workflow/WorkflowsPane';
+import { PluginsPane } from './plugins/sidebar-plugins/PluginsPane';
 import './mixdog/shell.css';
 import { GlobalContextMenu } from './components/ContextMenu';
 import { SplitTree } from './components/SplitTree';
@@ -63,6 +64,7 @@ const menuItems = [
   { id: 'bots', label: '봇', icon: Bot },
   { id: 'schedules', label: '스케줄', icon: Clock },
   { id: 'workflows', label: '워크플로우', icon: Layers3 },
+  { id: 'plugins', label: '플러그인', icon: Puzzle },
 ] as const;
 type MenuId = (typeof menuItems)[number]['id'];
 const pinsKey = 'bddevcrew:mixdog:pins:v1';
@@ -291,6 +293,7 @@ export const App: React.FC = () => {
         )}
 
         <WorkflowsPane active={activeMenu === 'workflows'} mobileOpen={mobileSessionsOpen} />
+        <PluginsPane active={activeMenu === 'plugins'} mobileOpen={mobileSessionsOpen} />
         <BotsPane active={activeMenu === 'bots'} mobileOpen={mobileSessionsOpen} />
         <SchedulesPane active={activeMenu === 'schedules'} mobileOpen={mobileSessionsOpen} />
         <main className="mixdog-workspace-pane flex-1 min-w-0 min-h-0 relative">

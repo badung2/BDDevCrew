@@ -68,6 +68,21 @@ export interface AgentSendPromptRequest {
   allowedMcps?: string[];
   allowedSkills?: string[];
   allowedPlugins?: string[];
+  disallowedTools?: string[];
+  crewMcps?: Array<{
+    name: string;
+    transport: 'stdio' | 'http' | 'sse';
+    command?: string;
+    args?: string[];
+    url?: string;
+    env?: Record<string, string>;
+    headers?: Record<string, string>;
+  }>;
+  crewSkills?: Array<{
+    name: string;
+    path: string;
+    description?: string;
+  }>;
   crewMcpUrl?: string;
   crewMcpToken?: string;
   crewMcpBridgePath?: string;

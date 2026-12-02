@@ -263,6 +263,7 @@ export type AgyEvent =
   | { type: 'thinking_delta'; adapterId?: string; tabSessionId: string; delta: string }
   | { type: 'focus_update'; adapterId?: string; tabSessionId: string; focus: string }
   | { type: 'subagent_update'; adapterId?: string; tabSessionId: string; agent: SubagentActivity }
+  | { type: 'task_notification'; adapterId?: string; tabSessionId: string; id: string; text: string; createdAt: number }
   | { type: 'steps_update'; adapterId?: string; tabSessionId: string; steps: ChatStepItem[] }
   | { type: 'plan_proposed'; adapterId?: string; tabSessionId: string; plan: string }
   | { type: 'tool_use'; adapterId?: string; tabSessionId: string; tool: ToolCallItem }

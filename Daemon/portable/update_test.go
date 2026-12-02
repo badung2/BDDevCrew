@@ -30,7 +30,8 @@ func TestRelease(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	os.WriteFile(filepath.Join(app, "seed", "package.json"), []byte(`{"main":"dist-electron/bootstrap.cjs"}`), 0600)
+	seedPkg := []byte(`{"version":"0.1.3","main":"dist-electron/bootstrap.cjs"}`)
+	os.WriteFile(filepath.Join(app, "seed", "package.json"), seedPkg, 0600)
 	baseline := strings.Repeat("a", 64)
 	os.WriteFile(filepath.Join(app, "baseline.txt"), []byte(baseline), 0600)
 	os.WriteFile(filepath.Join(app, "current.txt"), []byte("0.1.3"), 0600)
@@ -77,6 +78,19 @@ func TestRelease(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(res)), Header: make(http.Header)}, nil
 	})
 	pointer := filepath.Join(app, "current.txt")
+	base := appAt(root, "0.1.3")
+	for _, file := range required {
+		path := filepath.Join(base, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, "package.json"), seedPkg, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if got, e := runUpdater(root); got || e != nil || n != 1 {
 		t.Fatalf("current = %t %v requests=%d", got, e, n)
 	}
@@ -91,8 +105,41 @@ func TestRelease(t *testing.T) {
 		t.Fatalf("corrupted payload = %t %v", got, e)
 	}
 	asset = zipBytes.Bytes()
+	before := activePatch(root)
 	if got, e := runUpdater(root); !got || e != nil || readValue(pointer) != "0.1.4" {
 		t.Fatalf("update = %t %v", got, e)
+	}
+	after := activePatch(root)
+	for _, reply := range []string{"", "unexpected console output", "updated\r\n"} {
+		if status := updateStatus(before, after, reply, io.ErrUnexpectedEOF); status != "updated" {
+			t.Errorf("committed patch with disrupted reply %q: %s", reply, status)
+		}
+	}
+	if status := updateStatus(before, before, "", io.ErrUnexpectedEOF); status != "unavailable" {
+		t.Errorf("unchanged installation with missing reply: %s", status)
+	}
+	if status := updateStatus(after, after, "current\r\n", nil); status != "current" {
+		t.Errorf("already current: %s", status)
+	}
+	for _, missing := range []string{required[0], "package.json", ".complete", ""} {
+		t.Run("repair "+missing, func(t *testing.T) {
+			path := filepath.Join(appAt(root, after.version), missing)
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			damaged := activePatch(root)
+			for _, reply := range []string{"updated", "current"} {
+				if status := updateStatus(damaged, damaged, reply, nil); status != "unavailable" {
+					t.Errorf("incomplete patch with %q reply: %s", reply, status)
+				}
+			}
+			if got, e := runUpdater(root); !got || e != nil {
+				t.Fatalf("same-version repair = %t %v", got, e)
+			}
+			if status := updateStatus(damaged, activePatch(root), "", io.ErrUnexpectedEOF); status != "updated" {
+				t.Errorf("committed same-version repair with disrupted reply: %s", status)
+			}
+		})
 	}
 	b, e := os.ReadFile(filepath.Join(appAt(root, "0.1.4"), "dist", "index.html"))
 	if e != nil || string(b) != "dist/index.html" {
@@ -149,6 +196,14 @@ func TestLauncherSignatureAndReuse(t *testing.T) {
 	if err := stageLauncher(root, next, key); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("damaged version does not delegate its launcher", func(t *testing.T) {
+		oldKey := publicKey
+		publicKey = base64.StdEncoding.EncodeToString(key)
+		t.Cleanup(func() { publicKey = oldKey })
+		if delegated, err := delegateLauncher(root, nil); delegated || err != nil {
+			t.Fatalf("damaged installation delegated the signed launcher: %t, %v", delegated, err)
+		}
+	})
 	if _, err := signedLauncher(next, key); err != nil {
 		t.Fatal(err)
 	}

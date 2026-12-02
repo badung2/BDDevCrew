@@ -28,6 +28,10 @@ export interface WorkflowAgent {
   allowedMcps?: string[];
   allowedSkills?: string[];
   allowedPlugins?: string[];
+  allowedCrewMcps?: string[];
+  allowedCrewSkills?: string[];
+  allowedCrewConnectors?: string[];
+  disallowedTools?: string[];
   enabled: boolean;
   isBuiltin: boolean;
   sortOrder: number;

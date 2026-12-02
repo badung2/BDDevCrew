@@ -70,7 +70,7 @@ export function ServerManagement({ invoke, hostId, hostName }: { invoke: Rpc; ho
         <dt>실행 모드</dt><dd>{status.mode === 'serv' ? '서버 데몬' : 'UI 자식 데몬'} · 가동 {status.uptimeSeconds.toLocaleString()}초</dd>
         <dt>업데이트</dt><dd>{updates[status.update]} · 원격 요청으로 설치하거나 재시작하지 않음</dd>
         <dt>지원 기능</dt><dd>{[
-          status.capabilities.runtimeInventory && '하네스 자산 조회',
+          status.capabilities.runtimeInventory && '하네스 플러그인 조회',
           status.capabilities.installedAgyPluginControl && '설치된 Antigravity 전역 플러그인 전환',
         ].filter(Boolean).join(' · ') || '별도 관리 기능 없음'}</dd>
       </dl>

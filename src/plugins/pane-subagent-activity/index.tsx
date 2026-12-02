@@ -73,6 +73,8 @@ function ChatBubble({ label, text, thinking, tools, streaming, user }: { label: 
   </div>;
 }
 
+let selectionCleanupTimer: ReturnType<typeof setTimeout> | undefined;
+
 const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   const groups = useLayoutStore((s) => s.groups);
   const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
@@ -104,6 +106,13 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   const cancelRun = useSubagentStore((s) => s.cancelRun);
   const resolvePermission = useSubagentStore((s) => s.resolvePermission);
   const resolveQuestion = useSubagentStore((s) => s.resolveQuestion);
+
+  useEffect(() => {
+    if (selectionCleanupTimer) clearTimeout(selectionCleanupTimer);
+    return () => {
+      selectionCleanupTimer = setTimeout(() => selectRun(null), 0);
+    };
+  }, [selectRun]);
 
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('active');
   const [now, setNow] = useState(Date.now);

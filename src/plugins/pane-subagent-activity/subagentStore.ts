@@ -73,6 +73,7 @@ export const useSubagentStore = create<SubagentStoreState>((set, get) => ({
       }
     }
     if (targetGroupId) {
+      if (!selectRunId) set({ selectedRunId: null });
       layout.splitGroup(targetGroupId, 'h', SUBAGENT_ACTIVITY_PANE, { parentSessionId }, 'after', 0.7);
     }
   },
@@ -95,7 +96,7 @@ export const useSubagentStore = create<SubagentStoreState>((set, get) => ({
         for (const r of runs) {
           if (isActiveSubagentStatus(r.status) && !autoOpenedParents.has(r.parentSessionId)) {
             autoOpenedParents.add(r.parentSessionId);
-            get().openActivityPane(r.parentSessionId, r.id);
+            get().openActivityPane(r.parentSessionId);
           }
           if (!isActiveSubagentStatus(r.status) && get().selectedRunId === r.id) {
             void get().loadTranscript(r.id);

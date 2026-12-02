@@ -19,12 +19,12 @@ func acquireLock(id string) (func(), error) {
 	name, _ := syscall.UTF16PtrFromString("Local\\BDDevCrew-" + id)
 	h, _, _ := createMutex.Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if h == 0 {
-		return nil, errors.New("could not create Crew update lock")
+		return nil, errors.New("BDDevCrew 업데이트 잠금을 설정하지 못했습니다.")
 	}
 	result, e := syscall.WaitForSingleObject(syscall.Handle(h), uint32((45*time.Second)/time.Millisecond))
 	if e != nil || result != 0 && result != 0x80 {
 		syscall.CloseHandle(syscall.Handle(h))
-		return nil, errors.New("Crew launch or update is already in progress")
+		return nil, errors.New("BDDevCrew 시작 또는 업데이트가 이미 진행 중입니다.")
 	}
 	return func() { releaseMutex.Call(h); syscall.CloseHandle(syscall.Handle(h)) }, nil
 }

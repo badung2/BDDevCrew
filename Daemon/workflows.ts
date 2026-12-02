@@ -77,6 +77,10 @@ function mapAgent(row: Record<string, unknown>): WorkflowAgent {
     allowedMcps: readAllowlist(row.allowed_mcps_json),
     allowedSkills: readAllowlist(row.allowed_skills_json),
     allowedPlugins: readAllowlist(row.allowed_plugins_json),
+    allowedCrewMcps: readAllowlist(row.allowed_crew_mcps_json),
+    allowedCrewSkills: readAllowlist(row.allowed_crew_skills_json),
+    allowedCrewConnectors: readAllowlist(row.allowed_crew_connectors_json),
+    disallowedTools: readAllowlist(row.disallowed_tools_json),
     enabled: Number(row.enabled) === 1,
     isBuiltin: Number(row.is_builtin) === 1,
     sortOrder: Number(row.sort_order) || 0,
@@ -154,6 +158,10 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         allowed_mcps_json TEXT NOT NULL DEFAULT '[]',
         allowed_skills_json TEXT NOT NULL DEFAULT '[]',
         allowed_plugins_json TEXT NOT NULL DEFAULT '[]',
+        allowed_crew_mcps_json TEXT NOT NULL DEFAULT '[]',
+        allowed_crew_skills_json TEXT NOT NULL DEFAULT '[]',
+        allowed_crew_connectors_json TEXT NOT NULL DEFAULT '[]',
+        disallowed_tools_json TEXT NOT NULL DEFAULT '[]',
         enabled INTEGER NOT NULL DEFAULT 0,
         is_builtin INTEGER NOT NULL DEFAULT 0,
         sort_order INTEGER NOT NULL DEFAULT 0,
@@ -199,7 +207,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       CREATE INDEX IF NOT EXISTS idx_subagent_runs_external ON subagent_runs(harness_id, external_session_id);
     `);
     const agentColumns = new Set(opened.prepare('PRAGMA table_info(workflow_agents)').all().map((column) => column.name));
-    for (const column of ['allowed_mcps_json', 'allowed_skills_json', 'allowed_plugins_json']) {
+    for (const column of ['allowed_mcps_json', 'allowed_skills_json', 'allowed_plugins_json', 'allowed_crew_mcps_json', 'allowed_crew_skills_json', 'allowed_crew_connectors_json', 'disallowed_tools_json']) {
       if (!agentColumns.has(column)) {
         opened.exec(`ALTER TABLE workflow_agents ADD COLUMN ${column} TEXT NOT NULL DEFAULT '[]'`);
       }
@@ -301,6 +309,10 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     allowedMcps?: string[];
     allowedSkills?: string[];
     allowedPlugins?: string[];
+    allowedCrewMcps?: string[];
+    allowedCrewSkills?: string[];
+    allowedCrewConnectors?: string[];
+    disallowedTools?: string[];
     enabled?: boolean;
   }): WorkflowAgent {
     const sql = openDb();
@@ -309,6 +321,10 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const allowedMcps = JSON.stringify(normalizeAllowlist(input.allowedMcps ?? existing?.allowedMcps));
     const allowedSkills = JSON.stringify(normalizeAllowlist(input.allowedSkills ?? existing?.allowedSkills));
     const allowedPlugins = JSON.stringify(normalizeAllowlist(input.allowedPlugins ?? existing?.allowedPlugins));
+    const allowedCrewMcps = JSON.stringify(normalizeAllowlist(input.allowedCrewMcps ?? existing?.allowedCrewMcps));
+    const allowedCrewSkills = JSON.stringify(normalizeAllowlist(input.allowedCrewSkills ?? existing?.allowedCrewSkills));
+    const allowedCrewConnectors = JSON.stringify(normalizeAllowlist(input.allowedCrewConnectors ?? existing?.allowedCrewConnectors));
+    const disallowedTools = JSON.stringify(normalizeAllowlist(input.disallowedTools ?? existing?.disallowedTools));
     const harnessId = typeof input.harnessId === 'string' && input.harnessId.trim() ? input.harnessId.trim() : null;
     const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : null;
     const effort = typeof input.effort === 'string' && input.effort.trim() ? input.effort.trim() : null;
@@ -327,8 +343,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
           ? Boolean(input.enabled && hasRoute)
           : (existing.enabled && hasRoute) || (!existing.harnessId && hasRoute);
       sql.prepare(
-        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, harness_id = ?, model = ?, effort = ?, allowed_mcps_json = ?, allowed_skills_json = ?, allowed_plugins_json = ?, enabled = ?, updated_at = ? WHERE id = ?'
-      ).run(name, description, instructions, permission, nextHarness, nextModel, nextEffort, allowedMcps, allowedSkills, allowedPlugins, enabled ? 1 : 0, now, existing.id);
+        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, harness_id = ?, model = ?, effort = ?, allowed_mcps_json = ?, allowed_skills_json = ?, allowed_plugins_json = ?, allowed_crew_mcps_json = ?, allowed_crew_skills_json = ?, allowed_crew_connectors_json = ?, disallowed_tools_json = ?, enabled = ?, updated_at = ? WHERE id = ?'
+      ).run(name, description, instructions, permission, nextHarness, nextModel, nextEffort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, now, existing.id);
       return getAgent(existing.id)!;
     }
     const name = String(input.name || '').trim().slice(0, 80);
@@ -341,8 +357,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const enabled = Boolean(harnessId && model && input.enabled !== false);
     const maxOrder = (sql.prepare('SELECT COALESCE(MAX(sort_order), 20) AS m FROM workflow_agents').get() as { m?: number })?.m ?? 20;
     sql.prepare(
-      'INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, harness_id, model, effort, allowed_mcps_json, allowed_skills_json, allowed_plugins_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-    ).run(id, 'subagent', name, description, instructions, permission, harnessId, model, effort, allowedMcps, allowedSkills, allowedPlugins, enabled ? 1 : 0, maxOrder + 1, now);
+      'INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, harness_id, model, effort, allowed_mcps_json, allowed_skills_json, allowed_plugins_json, allowed_crew_mcps_json, allowed_crew_skills_json, allowed_crew_connectors_json, disallowed_tools_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+    ).run(id, 'subagent', name, description, instructions, permission, harnessId, model, effort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, maxOrder + 1, now);
     return getAgent(id)!;
   }
 
@@ -369,7 +385,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const seed = DEFAULT_AGENTS.find((a) => a.id === id);
     if (!seed) throw new Error('초기화할 기본 에이전트를 찾지 못했습니다.');
     openDb().prepare(
-      "UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, allowed_mcps_json = '[]', allowed_skills_json = '[]', allowed_plugins_json = '[]', updated_at = ? WHERE id = ?"
+      "UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, allowed_mcps_json = '[]', allowed_skills_json = '[]', allowed_plugins_json = '[]', allowed_crew_mcps_json = '[]', allowed_crew_skills_json = '[]', allowed_crew_connectors_json = '[]', disallowed_tools_json = '[]', updated_at = ? WHERE id = ?"
     ).run(seed.name, seed.description, seed.instructions, seed.permission, Date.now(), id);
     return getAgent(id)!;
   }

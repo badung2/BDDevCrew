@@ -76,7 +76,7 @@ export const MobileSubagentBar: React.FC<{ sessionId?: string }> = ({ sessionId 
           style={{ color: 'var(--orca-text-muted)' }}
         >
           <Sparkles size={12} style={{ color: 'var(--orca-accent)' }} />
-          <span>에이전트 {activeRuns.length}</span>
+          <span>Agents {activeRuns.length}</span>
         </span>
         <div className="flex items-center gap-1.5 min-w-0">
           {activeRuns.map((run) => {

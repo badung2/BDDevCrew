@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -39,7 +40,7 @@ func rootPath() (string, error) {
 		versions := filepath.Dir(dir)
 		app := filepath.Dir(versions)
 		if !versionPattern.MatchString(filepath.Base(dir)) || !strings.EqualFold(filepath.Base(versions), "versions") || !strings.EqualFold(filepath.Base(app), "app") {
-			return "", errors.New("invalid signed launcher location")
+			return "", errors.New("서명된 런처가 올바른 폴더에 없습니다.")
 		}
 		return filepath.Dir(app), nil
 	}
@@ -49,7 +50,7 @@ func rootPath() (string, error) {
 func ensureElectron(p progressSink) (string, error) {
 	p.stage("runtime-check")
 	if !versionPattern.MatchString(electronVersion) || !shaPattern.MatchString(electronSHA) {
-		return "", errors.New("no verified Electron version")
+		return "", errors.New("검증된 Electron 버전 정보가 없습니다.")
 	}
 	local, e := os.UserCacheDir()
 	if e != nil {
@@ -92,7 +93,7 @@ func ensureElectron(p progressSink) (string, error) {
 	})
 	packed := found
 	if packed == "" {
-		fmt.Println("Downloading the official Electron runtime (first run)...")
+		fmt.Println("첫 실행에 필요한 공식 Electron 실행 환경을 다운로드합니다.")
 		packed = filepath.Join(tmp, "electron.zip")
 		if e = download(packed, "https://github.com/electron/electron/releases/download/v"+electronVersion+"/"+leaf, "", maxRuntime, 0, electronSHA, p, "runtime-download", "runtime-verify"); e != nil {
 			return "", e
@@ -104,13 +105,13 @@ func ensureElectron(p progressSink) (string, error) {
 		return "", e
 	}
 	if fi, e := os.Stat(filepath.Join(staged, "electron.exe")); e != nil || !fi.Mode().IsRegular() || readValue(filepath.Join(staged, "version")) != electronVersion {
-		return "", errors.New("Electron runtime incomplete")
+		return "", errors.New("Electron 실행 환경의 필수 파일이 누락되었습니다.")
 	}
 	if e = os.WriteFile(filepath.Join(staged, ".sha256"), []byte(electronSHA), 0600); e != nil {
 		return "", e
 	}
 	if _, e = os.Stat(dest); !os.IsNotExist(e) {
-		return "", errors.New("Electron cache directory exists but failed validation; move that version aside")
+		return "", errors.New("기존 Electron 캐시를 검증하지 못했습니다. 해당 버전 폴더를 다른 위치로 옮긴 뒤 다시 시도해 주십시오.")
 	}
 	if e = os.Rename(staged, dest); e != nil {
 		return "", e
@@ -145,7 +146,7 @@ func stopInstances(root string, old map[string]launchState) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("managed Crew did not close; close it before launching the patched version")
+	return errors.New("실행 중인 BDDevCrew가 종료되지 않았습니다. 앱을 닫은 뒤 다시 시작해 주십시오.")
 }
 func processEnv(vars map[string]string) []string {
 	out := []string{}
@@ -168,7 +169,7 @@ func processEnv(vars map[string]string) []string {
 func startApp(root, exe, version, mode string, restore launchState, status string, args []string, foreground bool) (*exec.Cmd, error) {
 	app := appAt(root, version)
 	if _, e := os.Stat(filepath.Join(app, "package.json")); e != nil {
-		return nil, errors.New("missing Crew application files")
+		return nil, errors.New("BDDevCrew 실행에 필요한 파일이 없습니다.")
 	}
 	if _, ok := instance(root, mode); ok {
 		return nil, nil
@@ -213,12 +214,24 @@ func startApp(root, exe, version, mode string, restore launchState, status strin
 			return nil, cmd.Process.Release()
 		}
 		if !processRunning(cmd.Process.Pid) {
-			return nil, fmt.Errorf("Crew %s exited before ready: %v", mode, cmd.Wait())
+			_ = cmd.Wait()
+			return nil, earlyExitError(mode, cmd.ProcessState.ExitCode())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = cmd.Process.Release()
-	return nil, fmt.Errorf("Crew %s startup not confirmed", mode)
+	return nil, fmt.Errorf("BDDevCrew(%s)의 시작을 확인하지 못했습니다.", mode)
+}
+
+func earlyExitError(mode string, code int) error {
+	subject := "BDDevCrew 앱이"
+	if mode == "serv" {
+		subject = "BDDevCrew 서버가"
+	}
+	if code < 0 {
+		return fmt.Errorf("%s 시작을 마치기 전에 종료되었습니다.", subject)
+	}
+	return fmt.Errorf("%s 시작을 마치기 전에 종료되었습니다. 종료 코드: %d", subject, code)
 }
 
 func runLaunch(root string, args []string, p progressSink) error {
@@ -248,9 +261,9 @@ func runLaunch(root string, args []string, p progressSink) error {
 			old[mode] = s
 		}
 	}
-	before := readValue(filepath.Join(root, "app", "current.txt"))
-	if !versionPattern.MatchString(before) {
-		return errors.New("portable installation missing")
+	before := activePatch(root)
+	if !versionPattern.MatchString(before.version) {
+		return errors.New("포터블 설치 정보를 찾을 수 없습니다.")
 	}
 	self, e := os.Executable()
 	if e != nil {
@@ -279,20 +292,26 @@ func runLaunch(root string, args []string, p progressSink) error {
 					p(event)
 				}
 			}
+			if scanner.Err() != nil {
+				// A non-protocol diagnostic may exceed Scanner's buffer.
+				// Drain the pipe so the updater can still finish and exit.
+				_, _ = io.Copy(io.Discard, stderr)
+			}
 			e = u.Wait()
 		}
 		result = []byte(stdout.String())
 	}
-	status := strings.TrimSpace(string(result))
-	if e != nil || status != "updated" && status != "current" {
-		status = "unavailable"
+	after := activePatch(root)
+	version := after.version
+	if !versionPattern.MatchString(version) {
+		return errors.New("현재 버전 정보가 올바르지 않습니다.")
+	}
+	status := updateStatus(before, after, string(result), e)
+	logStatus(root, status)
+	if !after.complete {
+		return errors.New("현재 버전의 파일이 손상되었으며 자동 복구를 완료하지 못했습니다. 포터블 설치 파일을 다시 받아 주십시오.")
 	}
 	p.stage(status)
-	logStatus(root, status)
-	version := readValue(filepath.Join(root, "app", "current.txt"))
-	if !versionPattern.MatchString(version) {
-		return errors.New("invalid active version")
-	}
 	exe, e := ensureElectron(p)
 	if e != nil {
 		return e

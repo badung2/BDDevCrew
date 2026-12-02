@@ -28,6 +28,7 @@ import type { ChatBlock, ChatMessage, ChatStepItem, ToolCallItem } from '../../s
 import { fmtAgo } from '../../utils/formatKo';
 import { isRenderableLocalImagePath, renderSanitizedMarkdown } from './sanitizeMarkdown';
 import { MessageAttachmentGrid } from './AttachmentThumbnail';
+import { stripInternalUserPrefixes } from './remoteHistory';
 import { isArtifactPreviewablePath, openLocalArtifactInPane, parseLineRange } from '../pane-artifact/openArtifact';
 
 function formatElapsedKo(ms: number): string {
@@ -983,13 +984,14 @@ function parseTaskNotifications(text: string): ParsedTaskNotification[] | null {
   if (!text || !text.includes('<task-notification')) return null;
   const blockRe = /<task-notification(?:\s+origin="([^"]*)")?>([\s\S]*?)<\/task-notification>/g;
   const items: ParsedTaskNotification[] = [];
-  let remainder = text;
+  let cursor = 0;
   let match: RegExpExecArray | null;
   const readTag = (body: string, name: string): string | undefined => {
     const m = body.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`));
     return m ? m[1].trim() : undefined;
   };
   while ((match = blockRe.exec(text)) !== null) {
+    if (text.slice(cursor, match.index).trim()) return null;
     const body = match[2] || '';
     items.push({
       origin: match[1] || undefined,
@@ -1001,9 +1003,9 @@ function parseTaskNotifications(text: string): ParsedTaskNotification[] | null {
       summary: readTag(body, 'summary'),
       result: readTag(body, 'result'),
     });
-    remainder = remainder.replace(match[0], '');
+    cursor = blockRe.lastIndex;
   }
-  if (items.length === 0 || remainder.trim().length > 0) return null;
+  if (items.length === 0 || text.slice(cursor).trim()) return null;
   return items;
 }
 
@@ -1108,18 +1110,21 @@ export const UserMessageBubble: React.FC<{
   const [copied, setCopied] = useState(false);
   const [showRawAction, setShowRawAction] = useState(false);
 
-  const taskNotifications = useMemo(() => parseTaskNotifications(message.text), [message.text]);
-  const a2uiAction = useMemo(() => parseA2uiActionPrompt(message.text), [message.text]);
+  const visibleText = useMemo(() => stripInternalUserPrefixes(message.text), [message.text]);
+  const taskNotifications = useMemo(() => parseTaskNotifications(visibleText), [visibleText]);
+  const a2uiAction = useMemo(() => parseA2uiActionPrompt(visibleText), [visibleText]);
   const a2uiLabel = useMemo(
     () => (a2uiAction ? findA2uiActionLabel(previousAssistantText, a2uiAction) : null),
     [previousAssistantText, a2uiAction]
   );
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(message.text);
+    void navigator.clipboard.writeText(visibleText);
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
   };
+
+  if (visibleText !== message.text && !visibleText.trim() && !message.images?.length) return null;
 
   if (taskNotifications) {
     return (
@@ -1139,7 +1144,7 @@ export const UserMessageBubble: React.FC<{
           </button>
         </div>
         {taskNotifications.map((item, i) => (
-          <TaskNotificationItemCard key={item.taskId || `${item.tag}-${i}`} item={item} />
+          <TaskNotificationItemCard key={`${item.taskId || item.tag}-${i}`} item={item} />
         ))}
       </div>
     );
@@ -1256,7 +1261,7 @@ export const UserMessageBubble: React.FC<{
         {message.images && message.images.length > 0 && (
           <MessageAttachmentGrid images={message.images} chipBackground="var(--card)" />
         )}
-        {message.text}
+        {visibleText}
       </div>
     </div>
   );

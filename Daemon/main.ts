@@ -10,11 +10,13 @@ import { DEFAULT_SERV_PORT, LOCAL_SERV_PATH, reserveDaemon } from './localServ';
 import { createMobileHttp, MOBILE_WS_PATH } from './mobileHttp';
 import path from 'node:path';
 import { runningVersion } from './management';
+import { CREW_PLUGIN_RPC } from '../src/shared/crewPluginProtocol';
 
 declare const __BUILD_TIME__: string;
 
 type Frame = { id?: string; method?: string; payload?: unknown; since?: number; clientId?: string; daemonId?: string };
 type Emit = (message: any) => void;
+const remoteCrewPluginMethods = new Set<string>(Object.values(CREW_PLUGIN_RPC));
 
 async function main() {
   const local = process.argv.includes('--local');
@@ -82,7 +84,9 @@ async function main() {
       || typeof msg.method !== 'string' || !/^[a-z][a-z0-9-]*:[a-zA-Z0-9.-]{1,65}$/.test(msg.method)) return;
     const { id, method } = msg as Required<Frame>;
     // Authentication and OS dialogs stay local. Remote uses accounts already signed in on host.
-    if (!trustedLocal && (method.includes(':auth.') || (method.endsWith('.toggle') && !/^(workflow|bot|schedule):/.test(method)))) {
+    if (!trustedLocal && (method.includes(':auth.') || (
+      method.endsWith('.toggle') && !/^(workflow|bot|schedule):/.test(method) && !remoteCrewPluginMethods.has(method)
+    ))) {
       emit({ id, error: '이 설정은 서버에서 직접 변경해야 합니다.' });
       return;
     }

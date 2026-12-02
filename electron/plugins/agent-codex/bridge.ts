@@ -1,3 +1,4 @@
+import { checkDangerousCommand, crewSkillPrompt, isReadOnlyShellCommand, shellCommandText } from '../dangerousCommandGuard';
 import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { allowsSubagentAsset, asRecord, isolationKey, SUBAGENT_INSTRUCTIONS, subagentSkillInstructions } from '../subagentIsolation';
 import { hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
@@ -60,25 +61,13 @@ interface CodexPolicyMapping {
   sandboxPolicy: Record<string, unknown>;
 }
 
-/**
- * Ported from t3code `CodexAdapterV2.ts:851-899`:
- * NEVER uses `approvalPolicy: "never"` in full-access because Codex silently auto-denies
- * MCP elicitations before reaching the client; uses granular policy instead.
- */
 function mapChatModeToCodexPolicies(mode: ChatMode, cwd: string, addDirs?: string[]): CodexPolicyMapping {
   const writableRoots = [cwd, ...(addDirs || []).filter((d) => d && fs.existsSync(d))];
   switch (mode) {
     case 'turbo':
       return {
-        approvalPolicy: {
-          granular: {
-            mcp_elicitations: true,
-            request_permissions: false,
-            rules: false,
-            sandbox_approval: false,
-            skill_approval: false,
-          },
-        },
+        // Route untrusted commands through the host instead of bypassing approval.
+        approvalPolicy: 'untrusted',
         approvalsReviewer: 'user',
         sandbox: 'danger-full-access',
         sandboxPolicy: { type: 'dangerFullAccess' },
@@ -164,6 +153,10 @@ interface ActiveThreadState {
   activeToolIds: Set<string>;
   fileChangeCache: Map<string, RawFileChange[]>; // itemId -> changes (needed by requestApproval!)
   sessionAllowance: Set<string>;
+  readOnlyGuard?: boolean;
+  bashBlocked: boolean;
+  editBlocked: boolean;
+  retryPolicies?: Pick<CodexPolicyMapping, 'approvalPolicy' | 'approvalsReviewer' | 'sandboxPolicy'>;
   latestErrorText: string | null;
   tokenBaseline: TokenBaseline | null;
   invocations: number;
@@ -717,6 +710,23 @@ export class CodexPluginBridge {
     const effectiveEffort = req.effort && req.effort !== 'default' ? req.effort : cfg.defaultEffort || 'xhigh';
     const effectiveMode: ChatMode = req.mode || cfg.localPermission || 'auto';
     const policies = mapChatModeToCodexPolicies(effectiveMode, cwd, req.addDirs);
+    const disallowedTools = req.disallowedTools ?? [];
+    const bashBlocked = disallowedTools.some((tool) => /^bash$/i.test(tool));
+    const editBlocked = disallowedTools.some((tool) => /^(edit|write)$/i.test(tool));
+    const webSearchBlocked = disallowedTools.some((tool) => /^websearch$/i.test(tool.trim()));
+    if (bashBlocked || editBlocked) {
+      policies.approvalPolicy = 'on-request';
+      policies.approvalsReviewer = 'user';
+    }
+    if (req.readOnlyGuard || editBlocked) {
+      policies.sandbox = 'read-only';
+      policies.sandboxPolicy = { type: 'readOnly' };
+      policies.approvalsReviewer = 'user';
+    }
+    const crewInstructions = [
+      crewSkillPrompt(req.crewSkills),
+      disallowedTools.length ? `Forbidden tools (do not call or substitute for these): ${disallowedTools.join(', ')}.` : undefined,
+    ];
 
     try {
       const client = this.getClient();
@@ -739,9 +749,9 @@ export class CodexPluginBridge {
 
       const requestedThreadId = req.externalSessionId ?? req.agyConversationId ?? null;
       let state = this.tabToThread.get(req.tabSessionId);
-      const subagentKey = req.isSubagent === true
-        ? isolationKey([req.allowedMcps, req.allowedSkills, req.allowedPlugins, req.systemPromptAppend, cwd])
-        : undefined;
+      const subagentKey = isolationKey([req.isSubagent, req.allowedMcps, req.allowedSkills, req.allowedPlugins,
+        req.systemPromptAppend, req.readOnlyGuard, disallowedTools, req.crewMcps, req.crewSkills,
+        req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken, cwd]);
       const isolationChanged = state && state.isolationKey !== subagentKey;
       if (isolationChanged && state && (state.activeTurnId || state.pendingTurnStart)) {
         return { ok: false, error: 'Cannot change subagent isolation while a Codex turn is active.' };
@@ -760,33 +770,50 @@ export class CodexPluginBridge {
 
       // Start or resume thread
       if (!state || isolationChanged || (requestedThreadId && state.threadId !== requestedThreadId)) {
-        const isolated = subagentKey
+        const isolated = req.isSubagent
           ? await this.codexSubagentConfig(client, cwd, req)
           : undefined;
+        const orchestratorMcp = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
+          ? { crew_orchestrator: {
+              enabled: true,
+              command: process.execPath,
+              args: [req.crewMcpBridgePath],
+              env: { ELECTRON_RUN_AS_NODE: '1', CREW_MCP_URL: req.crewMcpUrl, CREW_MCP_TOKEN: req.crewMcpToken },
+            } }
+          : undefined;
+        const crewServers = Object.fromEntries((req.crewMcps ?? [])
+          .filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator')
+          .map(({ name, transport, command, args, env, url, headers }) => [
+            name, transport === 'stdio'
+              ? { enabled: true, command, args, env }
+              : { enabled: true, url, http_headers: headers },
+          ]));
+        const mcpServers = { ...asRecord(isolated?.config.mcp_servers), ...crewServers, ...orchestratorMcp };
         const threadConfig: Record<string, unknown> = {
           ...CODEX_THREAD_CONFIG,
           ...isolated?.config,
-          ...(!req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
-            ? {
-                mcp_servers: {
-                  crew_orchestrator: {
-                    command: process.execPath,
-                    args: [req.crewMcpBridgePath],
-                    env: { ELECTRON_RUN_AS_NODE: '1', CREW_MCP_URL: req.crewMcpUrl, CREW_MCP_TOKEN: req.crewMcpToken },
-                  },
-                },
-              }
-            : {}),
+          ...(bashBlocked ? { 'features.shell_tool': false, 'features.unified_exec': false } : {}),
+          ...(webSearchBlocked ? { web_search: 'disabled' } : {}),
+          ...(Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : {}),
         };
+        if (req.crewSkills?.length) {
+          const discovered = asRecord(isolated?.config.skills).config;
+          const paths = new Map<string, { path: string; enabled: boolean }>(
+            Array.isArray(discovered) ? discovered.map((entry) => [entry.path, entry]) : [],
+          );
+          for (const skill of req.crewSkills) paths.set(skill.path, { path: skill.path, enabled: true });
+          threadConfig.skills = { config: [...paths.values()] };
+        }
+        const developerInstructions = [isolated?.instructions ?? req.systemPromptAppend, ...crewInstructions]
+          .filter(Boolean).join('\n\n');
         const threadParams: Record<string, unknown> = {
           cwd,
           config: threadConfig,
           approvalPolicy: policies.approvalPolicy,
           approvalsReviewer: policies.approvalsReviewer,
-          sandbox: req.readOnlyGuard ? 'read-only' : policies.sandbox,
-          ...(isolated
-            ? { baseInstructions: SUBAGENT_INSTRUCTIONS, developerInstructions: isolated.instructions }
-            : req.systemPromptAppend ? { developerInstructions: req.systemPromptAppend } : {}),
+          sandbox: policies.sandbox,
+          ...(isolated ? { baseInstructions: SUBAGENT_INSTRUCTIONS } : {}),
+          ...(developerInstructions ? { developerInstructions } : {}),
           ...(effectiveModel && effectiveModel !== 'default' ? { model: effectiveModel } : {}),
         };
 
@@ -831,6 +858,9 @@ export class CodexPluginBridge {
           threadId,
           cwd,
           mode: effectiveMode,
+          readOnlyGuard: req.readOnlyGuard,
+          bashBlocked,
+          editBlocked,
           model: resolvedModel,
           activeTurnId: null,
           pendingTurnStart: false,
@@ -873,6 +903,11 @@ export class CodexPluginBridge {
 
       // Register pendingTurnStart BEFORE turn/start RPC to eliminate turn/started arrival race!
       state.pendingTurnStart = true;
+      state.retryPolicies = {
+        approvalPolicy: policies.approvalPolicy,
+        approvalsReviewer: policies.approvalsReviewer,
+        sandboxPolicy: policies.sandboxPolicy,
+      };
       state.turnStartedAt = Date.now();
       state.pendingToolNames = [];
       state.interrupting = false;
@@ -1293,7 +1328,10 @@ export class CodexPluginBridge {
         setTimeout(() => {
           const client = this.getClient();
           if (!client.isAlive) return;
-          void client.request('turn/start', { threadId: state.threadId, input: [] }, 120_000).catch(() => {});
+          if (this.tabToThread.get(state.tabSessionId) !== state) return;
+          void client.request('turn/start', {
+            threadId: state.threadId, input: [], ...state.retryPolicies,
+          }, 120_000).catch(() => {});
         }, delayMs);
         return;
       }
@@ -1581,34 +1619,39 @@ export class CodexPluginBridge {
 
     // 3. Command / FileChange / Permissions Approval Requests
     if (
-      state &&
       (method === 'item/commandExecution/requestApproval' ||
         method === 'item/fileChange/requestApproval' ||
         method === 'item/permissions/requestApproval' ||
         method === 'execCommandApproval' ||
         method === 'applyPatchApproval')
     ) {
-      // Auto-accept in turbo mode (unless network allowlist approval)
-      if (state.mode === 'turbo' && !params.networkApprovalContext) {
-        if (method === 'item/permissions/requestApproval') {
-          return { permissions: params.permissions || {}, scope: 'session' };
-        }
-        if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
-          return { decision: 'approved_for_session' };
-        }
-        return { decision: 'accept' };
+      const commandRequest = method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval';
+      const permissionRequest = method === 'item/permissions/requestApproval';
+      const legacy = method === 'execCommandApproval' || method === 'applyPatchApproval';
+      const cmd = shellCommandText(params.command);
+      const dangerous = commandRequest && (!cmd || checkDangerousCommand(cmd) ||
+        (params.kind != null && params.kind !== 'command'));
+      const network = Boolean(params.networkApprovalContext);
+      const readOnlyCommand = commandRequest && !dangerous && !network &&
+        !params.additionalPermissions && isReadOnlyShellCommand(cmd);
+      const prohibited = !state || (commandRequest && state.bashBlocked) ||
+        (state.readOnlyGuard && !readOnlyCommand) ||
+        (state.editBlocked && (!commandRequest || !readOnlyCommand));
+      if (prohibited) {
+        if (permissionRequest) return { permissions: {}, scope: 'turn' };
+        return legacy ? { decision: { denied: { rejection: 'Blocked by BDDevCrew tool policy.' } } }
+          : { decision: 'decline' };
+      }
+      if (!state) return { decision: 'decline' };
+      if (!dangerous && !network && (state.readOnlyGuard || state.mode === 'turbo')) {
+        if (permissionRequest) return { permissions: params.permissions || {}, scope: 'turn' };
+        return { decision: legacy ? 'approved' : 'accept' };
       }
 
-      // Check session-level allowance maintained by adapter (Codex's acceptForSession is per-command only)
-      const allowKey = method.includes('command') || method.includes('Command') ? 'command' : 'file';
-      if (state.sessionAllowance.has(allowKey)) {
-        if (method === 'item/permissions/requestApproval') {
-          return { permissions: params.permissions || {}, scope: 'session' };
-        }
-        if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
-          return { decision: 'approved_for_session' };
-        }
-        return { decision: 'acceptForSession' };
+      const allowKey = commandRequest ? 'command' : 'file';
+      if (!dangerous && !network && state.sessionAllowance.has(allowKey)) {
+        if (permissionRequest) return { permissions: params.permissions || {}, scope: 'session' };
+        return { decision: legacy ? 'approved_for_session' : 'acceptForSession' };
       }
 
       const requestId = `codex-perm-${String(reqId)}`;
@@ -1618,7 +1661,6 @@ export class CodexPluginBridge {
 
       if (method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval') {
         toolName = 'Bash';
-        const cmd = Array.isArray(params.command) ? params.command.join(' ') : String(params.command || '');
         summary = cmd || String(params.reason || '명령 실행 승인');
         rawInput = safeTruncateUtf16(
           [cmd ? `$ ${cmd}` : '', params.cwd ? `cwd: ${String(params.cwd)}` : '', params.reason ? `사유: ${String(params.reason)}` : '']
@@ -1646,7 +1688,7 @@ export class CodexPluginBridge {
         rawInput,
         options: [
           { optionId: 'accept', name: '허용', kind: 'allow_once' },
-          { optionId: 'acceptForSession', name: '이 세션에서 항상 허용', kind: 'allow_always' },
+          ...(!dangerous && !network ? [{ optionId: 'acceptForSession', name: '이 세션에서 항상 허용', kind: 'allow_always' }] : []),
           { optionId: 'decline', name: '거절', kind: 'reject_once' },
           { optionId: 'cancel', name: '거절 후 중단', kind: 'reject_always' },
         ],
@@ -1659,7 +1701,7 @@ export class CodexPluginBridge {
         request: prompt,
       });
 
-      const decision = await this.awaitWithAbort<string>(
+      const chosen = await this.awaitWithAbort<string>(
         (resolve) => this.pendingPermissions.set(requestId, { resolve }),
         () => {
           this.pendingPermissions.delete(requestId);
@@ -1669,6 +1711,7 @@ export class CodexPluginBridge {
       );
       this.emit({ type: 'permission_cleared', adapterId: ADAPTER_ID, tabSessionId: state.tabSessionId, requestId });
 
+      const decision = chosen === 'acceptForSession' && (dangerous || network) ? 'decline' : chosen;
       if (decision === 'acceptForSession') {
         state.sessionAllowance.add(allowKey);
       }

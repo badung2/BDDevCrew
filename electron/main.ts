@@ -22,6 +22,7 @@ import { agentConfig, isAgentSetting } from '../Daemon/agentSettings';
 import { PROJECT_RPC } from '../src/shared/projectProtocol';
 import { FILE_EXPLORER_RPC } from '../src/shared/fileExplorerProtocol';
 import { SUBAGENT_RPC, WORKFLOW_RPC } from '../src/shared/workflowProtocol';
+import { CREW_PLUGIN_RPC } from '../src/shared/crewPluginProtocol';
 import { BOT_RPC } from '../src/shared/botProtocol';
 import { CHAT_REMOTE_FILES } from '../src/shared/chatRemoteFiles';
 import { AGY_RPC } from '../src/plugins/agent-agy/types';
@@ -274,7 +275,7 @@ app.whenReady().then(async () => {
       invokeRemoteScoped(() => active, method, payload, requireHostId));
   };
   routeRemote(Object.values(CHAT_REMOTE_FILES));
-  for (const method of [...Object.values(PROJECT_RPC), ...Object.values(FILE_EXPLORER_RPC), ...Object.values(WORKFLOW_RPC), ...Object.values(SUBAGENT_RPC), ...Object.values(BOT_RPC)]) {
+  for (const method of [...Object.values(PROJECT_RPC), ...Object.values(FILE_EXPLORER_RPC), ...Object.values(WORKFLOW_RPC), ...Object.values(SUBAGENT_RPC), ...Object.values(BOT_RPC), ...Object.values(CREW_PLUGIN_RPC)]) {
     kernel.rpc.handle('daemon-host-scope', method, async (payload, caller) => {
       const state = active!;
       if (method.startsWith('file-explorer:') && (!mainWindow || switching || caller.webContentsId !== mainWindow.webContents.id)) throw new Error('파일 탐색기 창이 바뀌었어.');

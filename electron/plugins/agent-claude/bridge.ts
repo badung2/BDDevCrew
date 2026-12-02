@@ -1,3 +1,5 @@
+import { checkDangerousCommand, crewSkillPrompt, isReadOnlyShellCommand, shellCommandText } from '../dangerousCommandGuard';
+import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { claudeSubagentAssets, isolationKey, SUBAGENT_INSTRUCTIONS, type SubagentAssets } from '../subagentIsolation';
 import type { SubagentActivity } from '../../../src/shared/types';
@@ -47,18 +49,10 @@ const CLAUDE_AUTH_METHODS = [
   { id: 'console', label: 'Anthropic Console 로그인', description: 'API 사용량 과금 계정' },
 ];
 
-// Dangerous rm safety patterns blocked automatically in bypass mode (ported from t3code ClaudeAdapterV2)
-const DANGEROUS_RM_PATTERNS = [
-  /^Dangerous rm(?:dir)?\b/i,
-  /\bdangerous removal\b/i,
-  /This shell -c script runs rm and could not be checked/i,
-  /A permission rule denies a command in this shell -c script/i,
-];
-
 function mapChatModeToClaudePermissionMode(mode: ChatMode): string {
   switch (mode) {
     case 'turbo':
-      return 'bypassPermissions';
+      return 'default';
     case 'auto':
       return 'auto';
     case 'accept-edits':
@@ -642,7 +636,7 @@ export class ClaudePluginBridge {
     const effectiveEffort = claudeEnvironmentEffort(readClaudeUserSettings(cfg.configDir))
       ? 'default' : (explicitEffort ?? (useConfigured ? configuredEffort : 'default'));
     const effectiveMode: ChatMode = req.mode || cfg.localPermission || 'auto';
-    const permMode = mapChatModeToClaudePermissionMode(effectiveMode);
+    const permMode = req.readOnlyGuard ? 'default' : mapChatModeToClaudePermissionMode(effectiveMode);
     const requestedSessionId = req.externalSessionId ?? req.agyConversationId ?? null;
 
     // Config key that determines whether an existing live worker can be reused
@@ -650,6 +644,9 @@ export class ClaudePluginBridge {
       cwd,
       addDirs: req.addDirs || [],
       permMode,
+      effectiveMode,
+      guard: isolationKey([req.readOnlyGuard, req.disallowedTools, req.crewMcps, req.crewSkills,
+        req.systemPromptAppend, req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken]),
       configDir: cfg.configDir || '',
       cliPath: cfg.cliPath || '',
       ...(req.isSubagent === true ? {
@@ -712,6 +709,10 @@ export class ClaudePluginBridge {
         allowedSkills: req.allowedSkills,
         allowedPlugins: req.allowedPlugins,
         readOnlyGuard: req.readOnlyGuard,
+        turbo: effectiveMode === 'turbo',
+        disallowedTools: req.disallowedTools,
+        crewMcps: req.crewMcps,
+        crewSkills: req.crewSkills,
         crewMcpUrl: req.crewMcpUrl,
         crewMcpToken: req.crewMcpToken,
         crewMcpBridgePath: req.crewMcpBridgePath,
@@ -767,7 +768,8 @@ export class ClaudePluginBridge {
     return req.prompt;
   }
 
-  private async openWorker(opts: SubagentAssets & {
+  private async openWorker(opts: SubagentAssets & Pick<AgentSendPromptRequest, 'disallowedTools' | 'crewMcps' | 'crewSkills'> & {
+    turbo?: boolean;
     tabSessionId: string;
     cwd: string;
     addDirs: string[];
@@ -855,8 +857,9 @@ export class ClaudePluginBridge {
       // Always block Claude's built-in subagent tools so all delegation routes through BDDevCrew workflow agents
       const mergedDisallowed = new Set<string>([
         ...disallowedTools,
+        ...(opts.disallowedTools ?? []),
         'Agent', 'Task', 'TeamCreate', 'TeamDelete', 'SendMessage',
-        ...(opts.readOnlyGuard ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'] : []),
+        ...(opts.readOnlyGuard ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : []),
       ]);
       const effectiveDisallowed = [...mergedDisallowed];
       const crewMcp = !opts.isSubagent && opts.crewMcpBridgePath && opts.crewMcpUrl && opts.crewMcpToken
@@ -868,6 +871,43 @@ export class ClaudePluginBridge {
             },
           }
         : undefined;
+      const crewServers = Object.fromEntries((opts.crewMcps ?? [])
+        .filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator')
+        .map(({ name, transport, command, args, env, url, headers }) => [
+          name, transport === 'stdio' ? { type: transport, command, args, env } : { type: transport, url, headers },
+        ]));
+      const append = [opts.systemPromptAppend, crewSkillPrompt(opts.crewSkills)].filter(Boolean).join('\n\n');
+      const isShell = (tool: string) => /^(?:bash|powershell)$/i.test(tool);
+      const blocked = (tool: string) => effectiveDisallowed.some((entry) => entry.toLowerCase() === tool.toLowerCase()) ||
+        (isShell(tool) && opts.disallowedTools?.some((entry) => /^bash$/i.test(entry)));
+      const decideReadOnly = (tool: string, input: Record<string, unknown>) => !blocked(tool) &&
+        (isShell(tool) ? isReadOnlyShellCommand(shellCommandText(input.command)) : /^(?:read|grep|glob|ls)$/i.test(tool));
+      const guardHook: HookCallback = async (input) => {
+        if (input.hook_event_name !== 'PreToolUse') return {};
+        const args = (input.tool_input ?? {}) as Record<string, unknown>;
+        const cmd = shellCommandText(args.command);
+        const decision = blocked(input.tool_name) ? 'deny' : opts.readOnlyGuard
+          ? (decideReadOnly(input.tool_name, args) ? 'allow' : 'deny')
+          : opts.turbo && isShell(input.tool_name) && (!cmd || checkDangerousCommand(cmd)) ? 'ask' : undefined;
+        return decision ? { hookSpecificOutput: {
+          hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: 'BDDevCrew command guard',
+        } } : {};
+      };
+      const skillShellHook: HookCallback = async (input, _, { signal }) => {
+        if (input.hook_event_name !== 'PreSkillShellCommand') return {};
+        const { tool_name, tool_input, tool_use_id } = input;
+        let denied = blocked(tool_name) || (opts.readOnlyGuard && !decideReadOnly(tool_name, tool_input));
+        if (!denied && opts.turbo && !opts.readOnlyGuard &&
+          (!tool_input.command || checkDangerousCommand(tool_input.command))) {
+          const result = await this.handleCanUseTool(worker, tool_name, tool_input, {
+            signal, toolUseID: tool_use_id, suppressAlwaysAllowRule: true,
+          });
+          denied = result.behavior !== 'allow';
+        }
+        return denied ? { hookSpecificOutput: {
+          hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: 'BDDevCrew command guard',
+        } } : {};
+      };
       const env = buildClaudeSpawnEnv({ configDir: cfg.configDir, isResume });
       const isolated = opts.isSubagent === true
         ? claudeSubagentAssets(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), opts, opts.cwd)
@@ -882,9 +922,9 @@ export class ClaudePluginBridge {
         includePartialMessages: true,
         thinking: { type: 'adaptive', display: 'summarized' },
         systemPrompt: isolated
-          ? [SUBAGENT_INSTRUCTIONS, opts.systemPromptAppend, ...isolated.skills].filter(Boolean).join('\n\n')
-          : opts.systemPromptAppend
-          ? { type: 'preset', preset: 'claude_code', append: opts.systemPromptAppend }
+          ? [SUBAGENT_INSTRUCTIONS, append, ...isolated.skills].filter(Boolean).join('\n\n')
+          : append
+          ? { type: 'preset', preset: 'claude_code', append }
           : { type: 'preset', preset: 'claude_code' },
         tools: { type: 'preset', preset: 'claude_code' },
         ...(effectiveDisallowed.length > 0 ? { disallowedTools: effectiveDisallowed } : {}),
@@ -892,13 +932,13 @@ export class ClaudePluginBridge {
           ? {
               settingSources: [],
               strictMcpConfig: true,
-              mcpServers: isolated.mcpServers,
+              mcpServers: { ...isolated.mcpServers, ...crewServers },
               plugins: isolated.plugins,
               skills: isolated.nativeSkills,
             }
-          : crewMcp ? { mcpServers: crewMcp } : {}),
+          : crewMcp || Object.keys(crewServers).length ? { mcpServers: { ...crewServers, ...crewMcp } } : {}),
         permissionMode: opts.permMode,
-        ...(opts.permMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
+        hooks: { PreToolUse: [{ hooks: [guardHook] }], PreSkillShellCommand: [{ hooks: [skillShellHook] }] },
         ...(isResume ? { resume: sessionId } : { sessionId }),
         ...(opts.model && opts.model !== 'default' ? { model: opts.model } : {}),
         ...(opts.effort && opts.effort !== 'default' ? { effort: opts.effort } : {}),
@@ -921,7 +961,21 @@ export class ClaudePluginBridge {
             matchedAskRule?: unknown;
             suppressAlwaysAllowRule?: boolean;
           }
-        ) => this.handleCanUseTool(worker, toolName, toolInput, callbackOptions),
+        ) => {
+          const toolUseID = callbackOptions.toolUseID;
+          if (blocked(toolName) || (opts.readOnlyGuard && !decideReadOnly(toolName, toolInput))) {
+            return { behavior: 'deny', message: 'Blocked by BDDevCrew tool policy.', toolUseID };
+          }
+          const command = shellCommandText(toolInput.command);
+          const dangerous = isShell(toolName) && (!command || checkDangerousCommand(command));
+          if (!worker.closed && worker.inTurn && (opts.readOnlyGuard ||
+            (opts.turbo && !dangerous && !['ExitPlanMode', 'AskUserQuestion'].includes(toolName)))) {
+            return { behavior: 'allow', updatedInput: toolInput, toolUseID };
+          }
+          return this.handleCanUseTool(worker, toolName, toolInput, {
+            ...callbackOptions, suppressAlwaysAllowRule: dangerous || callbackOptions.suppressAlwaysAllowRule,
+          });
+        },
       };
 
       const q = sdk.query({ prompt: inputQueue, options: queryOptions });
@@ -1047,27 +1101,7 @@ export class ClaudePluginBridge {
       };
     }
 
-    // 3. Dangerous rm auto-block in bypassPermissions mode (t3code safety guard)
     const cleanReason = callbackOptions.decisionReason ? stripAnsi(callbackOptions.decisionReason) : '';
-    if (
-      toolName === 'Bash' &&
-      worker.currentPermissionMode === 'bypassPermissions' &&
-      callbackOptions.matchedAskRule === undefined &&
-      DANGEROUS_RM_PATTERNS.some((re) => re.test(cleanReason))
-    ) {
-      this.emit({
-        type: 'notice',
-        adapterId: ADAPTER_ID,
-        tabSessionId: worker.tabSessionId,
-        level: 'warn',
-        text: `위험한 삭제 명령이 자동 차단되었습니다: ${summarizeToolInput(toolName, toolInput)}`,
-      });
-      return {
-        behavior: 'deny',
-        message: 'Dangerous removal blocked by host safety guard.',
-        toolUseID,
-      };
-    }
 
     // 4. Interactive permission prompt card (reuses BDDevCrew PermissionPrompt UI)
     const requestId = `claude-perm-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
@@ -1130,7 +1164,7 @@ export class ClaudePluginBridge {
       };
     }
 
-    if (chosen === 'acceptForSession') {
+    if (chosen === 'acceptForSession' && !callbackOptions.suppressAlwaysAllowRule) {
       const updatedPermissions =
         Array.isArray(callbackOptions.suggestions) && callbackOptions.suggestions.length > 0
           ? callbackOptions.suggestions.map((s) => ({ ...s, destination: 'session' }))

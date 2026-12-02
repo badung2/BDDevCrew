@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { AGENT_BUS } from '../src/shared/agentProtocol';
 import type { AgentAdapterHostService, AgentLoadedSession, AgentSendPromptRequest } from '../src/shared/agentProtocol';
 import type { AgentEvent, ChatMessage, ChatMode, PermissionPrompt, QuestionPrompt, ToolCallItem } from '../src/shared/types';
 import {
@@ -6,6 +7,7 @@ import {
   SUBAGENT_RPC,
   isActiveSubagentStatus,
   type SubagentRunRecord,
+  type WorkflowAgent,
 } from '../src/shared/workflowProtocol';
 import type { CrewMcpSessionContext, CrewMcpToolHandler } from './crewMcpServer';
 import { KeyedEventBatcher } from './eventBatcher';
@@ -45,12 +47,18 @@ interface LeadContext {
 
 export interface OrchestratorDeps {
   store: WorkflowStore;
+  resolveCrewPlugins?: (agent: Pick<WorkflowAgent, 'allowedCrewMcps' | 'allowedCrewSkills'>) =>
+    Pick<AgentSendPromptRequest, 'crewMcps' | 'crewSkills'>;
   publish: Publish;
   getAdapter: (adapterId: string) => AgentAdapterHostService | undefined;
   sendToLead: (lead: { tabSessionId: string; adapterId: string; conversationId?: string; cwd: string; model: string; effort: string; mode: ChatMode; prompt: string }) => Promise<void>;
 }
 
 export function createSubagentOrchestrator(deps: OrchestratorDeps) {
+  const crewPromptOptions = (agent: WorkflowAgent | undefined) => agent ? {
+    ...deps.resolveCrewPlugins?.(agent),
+    disallowedTools: agent.disallowedTools,
+  } : {};
   const liveRuns = new Map<string, LiveRun>();
   const leads = new Map<string, LeadContext>();
   const deltaBatcher = new KeyedEventBatcher<SubagentRunRecord>(
@@ -114,6 +122,15 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const combined = batch.join('\n\n');
     lead.inTurn = true;
     try {
+      // Publish the same envelope the harness will persist, before any reply deltas.
+      deps.publish(AGENT_BUS.EVENT, {
+        type: 'task_notification',
+        adapterId: lead.adapterId,
+        tabSessionId: lead.tabSessionId,
+        id: `task-notification-${crypto.randomUUID()}`,
+        text: combined,
+        createdAt: Date.now(),
+      } satisfies AgentEvent);
       await deps.sendToLead({
         tabSessionId: lead.tabSessionId,
         adapterId: lead.adapterId,
@@ -194,6 +211,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       allowedMcps: agentDef?.allowedMcps ?? [],
       allowedSkills: agentDef?.allowedSkills ?? [],
       allowedPlugins: agentDef?.allowedPlugins ?? [],
+      ...crewPromptOptions(agentDef),
       systemPromptAppend,
     };
     const res = await Promise.resolve(adapter.sendPrompt(req));
@@ -270,6 +288,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             allowedMcps: agentDef?.allowedMcps,
             allowedSkills: agentDef?.allowedSkills,
             allowedPlugins: agentDef?.allowedPlugins,
+            ...crewPromptOptions(agentDef),
           });
           return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered' });
         }
@@ -469,6 +488,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           allowedMcps: agentDef?.allowedMcps,
           allowedSkills: agentDef?.allowedSkills,
           allowedPlugins: agentDef?.allowedPlugins,
+          ...crewPromptOptions(agentDef),
         }));
         if (steerRes && !steerRes.ok) return { ok: false, mode: 'none', error: steerRes.error || '추가 명령 전달에 실패했습니다.' };
         return { ok: true, mode: 'steered' };

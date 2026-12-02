@@ -4,8 +4,81 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
 const { DatabaseSync } = require('node:sqlite');
 const { buildSync } = require('esbuild');
+
+async function testMcpTransports(probeMcp, tmpRoot) {
+  const version = '2025-03-26';
+  const resultFor = (method) => method === 'initialize'
+    ? { protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: 'probe fixture', version: '1' } }
+    : { tools: [{ name: 'example', inputSchema: { type: 'object' } }] };
+  const fixture = path.join(tmpRoot, 'probe-fixture.cjs');
+  fs.writeFileSync(fixture, `
+    const resultFor = ${resultFor.toString()};
+    const version = ${JSON.stringify(version)};
+    let initialized = false;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+      const { method, id } = JSON.parse(line);
+      if (method === 'notifications/initialized') { initialized = true; return; }
+      if (method === 'tools/list' && !initialized) process.exit(1);
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: resultFor(method) }));
+    });
+  `);
+  const expectSuccess = (result) => {
+    assert.equal(result.ok, true, result.message);
+    assert.equal(result.toolCount, 1);
+    assert.equal(result.serverName, 'probe fixture');
+  };
+  expectSuccess(await probeMcp({ transport: 'stdio', command: process.execPath, args: [fixture] }));
+
+  let legacyStream;
+  const methods = [];
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer fixture') return res.writeHead(401).end();
+    if (req.url === '/sse') {
+      if (req.method !== 'GET') return res.writeHead(405).end();
+      legacyStream = res.writeHead(200, { 'content-type': 'text/event-stream' });
+      legacyStream.write('event: endpoint\r\ndata: /legacy\r\n\r\n');
+      return;
+    }
+    if (req.url !== '/http' && req.url !== '/legacy') return res.writeHead(404).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { method, id } = JSON.parse(body);
+    methods.push([req.url, method]);
+    if (req.url === '/http' && method !== 'initialize' &&
+      (req.headers['mcp-session-id'] !== 'fixture-session' || req.headers['mcp-protocol-version'] !== version)) {
+      return res.writeHead(400).end();
+    }
+    if (id === undefined) return res.writeHead(202).end();
+    const reply = JSON.stringify({ jsonrpc: '2.0', id, result: resultFor(method) });
+    if (req.url === '/legacy') {
+      res.writeHead(202).end();
+      legacyStream.write(`event: message\ndata: ${reply}\n\n`);
+    } else if (method === 'initialize') {
+      res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'fixture-session' }).end(reply);
+    } else {
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${reply}\n\n`);
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: 'Bearer fixture' };
+  try {
+    expectSuccess(await probeMcp({ transport: 'http', url: url + '/http', headers }));
+    expectSuccess(await probeMcp({ transport: 'sse', url: url + '/sse', headers }));
+    assert.deepEqual(methods, ['/http', '/legacy'].flatMap((route) =>
+      ['initialize', 'notifications/initialized', 'tools/list'].map((method) => [route, method])));
+    assert.match((await probeMcp({ transport: 'http', url: url + '/http' })).message, /인증/);
+    assert.match((await probeMcp({ transport: 'http', url: url + '/missing', headers })).message, /주소를 찾을 수 없습니다/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
 
 async function run() {
   const repoRoot = path.resolve(__dirname, '..');
@@ -36,15 +109,21 @@ async function run() {
       outfile: bundlePath,
     });
     const m = require(bundlePath);
+    await testMcpTransports(m.probeMcp, tmpRoot);
 
     // Central plugin RPCs, restart persistence, and allowlist resolution.
     const pluginDbPath = path.join(profileDir, 'crew-plugins.sqlite');
-    let plugins = m.createCrewPluginStore(pluginDbPath);
+    const probeOptions = {
+      probeMcp: async ({ name }) => name === 'Broken MCP'
+        ? { ok: false, latencyMs: 1, message: '연결 시간이 초과되었습니다.' }
+        : { ok: true, toolCount: 1, serverName: name, latencyMs: 1, message: 'MCP 서버에 연결했습니다.' },
+    };
+    let plugins = m.createCrewPluginStore(pluginDbPath, probeOptions);
     const pluginRpc = new Map();
     const registerPlugins = () => m.registerCrewPluginRpc((key, fn) => pluginRpc.set(key, fn), plugins);
     registerPlugins();
     assert.deepEqual([...pluginRpc.keys()].sort(), Object.values(m.CREW_PLUGIN_RPC).sort());
-    const rpc = (key, payload) => pluginRpc.get(m.CREW_PLUGIN_RPC[key])(payload);
+    const rpc = (key, payload, trustedLocal = true) => pluginRpc.get(m.CREW_PLUGIN_RPC[key])(payload, { trustedLocal });
     const connectorCatalog = rpc('STATE_GET').connectors;
     assert.deepEqual(connectorCatalog.map(({ mode }) => mode), [...Array(26).fill('remote'), ...Array(34).fill('local')]);
     assert.equal(new Set(connectorCatalog.map(({ id }) => id)).size, 60);
@@ -92,17 +171,29 @@ async function run() {
     } finally {
       migratedDb.close();
     }
-    const allowedMcp = rpc('MCP_SAVE', {
+    const stdioInput = {
       name: 'Smoke MCP', description: '스모크 테스트용 도구입니다.', transport: 'stdio', command: 'node', args: ['smoke.cjs'],
-    });
-    const otherMcp = rpc('MCP_SAVE', { name: 'Other MCP', transport: 'http', url: 'https://example.invalid/mcp' });
-    assert.throws(() => rpc('MCP_SAVE', { ...allowedMcp, id: undefined, name: '  Crew_Orchestrator  ' }), /Reserved crew MCP name/);
-    assert.throws(() => rpc('MCP_SAVE', { ...allowedMcp, name: 'crew_orchestrator' }), /Reserved crew MCP name/);
+    };
+    const broken = { id: 'broken', name: 'Broken MCP', transport: 'http', url: 'https://example.invalid/mcp' };
+    assert.equal((await rpc('MCP_TEST', broken, false)).ok, false);
+    await assert.rejects(() => rpc('MCP_SAVE', broken, false), /연결 시간이 초과되었습니다/);
+    assert.deepEqual(rpc('STATE_GET').mcps, []);
+    assert.equal((await rpc('MCP_TEST', stdioInput, false)).ok, false);
+    await assert.rejects(() => rpc('MCP_SAVE', stdioInput, false), /서버에서 직접/);
+    const testResult = await rpc('MCP_TEST', stdioInput);
+    assert.deepEqual(testResult, await probeOptions.probeMcp(stdioInput));
+    assert.deepEqual(rpc('STATE_GET').mcps, []);
+    const allowedMcp = await rpc('MCP_SAVE', stdioInput);
+    await assert.rejects(() => rpc('MCP_SAVE', { ...allowedMcp, name: broken.name }), /연결 시간이 초과되었습니다/);
+    assert.deepEqual(rpc('STATE_GET').mcps, [JSON.parse(JSON.stringify(allowedMcp))]);
+    const otherMcp = await rpc('MCP_SAVE', { name: 'Other MCP', transport: 'http', url: 'https://example.invalid/mcp' }, false);
+    await assert.rejects(() => rpc('MCP_SAVE', { ...allowedMcp, id: undefined, name: '  Crew_Orchestrator  ' }), /Reserved crew MCP name/);
+    await assert.rejects(() => rpc('MCP_SAVE', { ...allowedMcp, name: 'crew_orchestrator' }), /Reserved crew MCP name/);
     const allowedSkill = rpc('SKILL_SAVE', { name: 'Smoke Skill', path: 'example/SKILL.md' });
     const disabledSkill = rpc('SKILL_SAVE', { name: 'Disabled Skill', path: 'disabled/SKILL.md' });
     rpc('SKILL_TOGGLE', { id: disabledSkill.id, enabled: false });
     rpc('CONNECTOR_TOGGLE', { id: 'github', enabled: true });
-    assert.throws(() => rpc('MCP_SAVE', { name: 'Invalid', transport: 'http', url: 'file:///foo' }));
+    await assert.rejects(() => rpc('MCP_SAVE', { name: 'Invalid', transport: 'http', url: 'file:///foo' }));
     plugins.close();
     const legacyPluginDb = new DatabaseSync(pluginDbPath);
     assert.equal(legacyPluginDb.prepare("SELECT description FROM crew_plugins WHERE kind = 'mcp' AND id = ?")

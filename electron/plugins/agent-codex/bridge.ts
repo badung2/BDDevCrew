@@ -723,7 +723,14 @@ export class CodexPluginBridge {
       policies.sandboxPolicy = { type: 'readOnly' };
       policies.approvalsReviewer = 'user';
     }
+    const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
+    const mcpPrompt = activeCrewMcps.length ? [
+      '# 사용 가능한 크루 MCP',
+      ...activeCrewMcps.map(({ name, description }) =>
+        '- ' + [name, description].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim()),
+    ].join('\n') : undefined;
     const crewInstructions = [
+      mcpPrompt,
       crewSkillPrompt(req.crewSkills),
       disallowedTools.length ? `Forbidden tools (do not call or substitute for these): ${disallowedTools.join(', ')}.` : undefined,
     ];
@@ -781,12 +788,14 @@ export class CodexPluginBridge {
               env: { ELECTRON_RUN_AS_NODE: '1', CREW_MCP_URL: req.crewMcpUrl, CREW_MCP_TOKEN: req.crewMcpToken },
             } }
           : undefined;
-        const crewServers = Object.fromEntries((req.crewMcps ?? [])
-          .filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator')
+        const crewServers = Object.fromEntries(activeCrewMcps
           .map(({ name, transport, command, args, env, url, headers }) => [
-            name, transport === 'stdio'
-              ? { enabled: true, command, args, env }
-              : { enabled: true, url, http_headers: headers },
+            name, {
+              enabled: true,
+              startup_readiness: 'connection',
+              omit_tools_from: ['deferred', 'code_mode'],
+              ...(transport === 'stdio' ? { command, args, env } : { url, http_headers: headers }),
+            },
           ]));
         const mcpServers = { ...asRecord(isolated?.config.mcp_servers), ...crewServers, ...orchestratorMcp };
         const threadConfig: Record<string, unknown> = {
@@ -794,6 +803,7 @@ export class CodexPluginBridge {
           ...isolated?.config,
           ...(bashBlocked ? { 'features.shell_tool': false, 'features.unified_exec': false } : {}),
           ...(webSearchBlocked ? { web_search: 'disabled' } : {}),
+          ...(activeCrewMcps.length ? { 'features.mcp_lazy_stdio_startup': false } : {}),
           ...(Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : {}),
         };
         if (req.crewSkills?.length) {

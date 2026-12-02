@@ -871,12 +871,17 @@ export class ClaudePluginBridge {
             },
           }
         : undefined;
-      const crewServers = Object.fromEntries((opts.crewMcps ?? [])
-        .filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator')
+      const activeCrewMcps = (opts.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
+      const mcpPrompt = activeCrewMcps.length ? [
+        '# 사용 가능한 크루 MCP',
+        ...activeCrewMcps.map(({ name, description }) =>
+          '- ' + [name, description].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim()),
+      ].join('\n') : undefined;
+      const crewServers = Object.fromEntries(activeCrewMcps
         .map(({ name, transport, command, args, env, url, headers }) => [
           name, transport === 'stdio' ? { type: transport, command, args, env } : { type: transport, url, headers },
         ]));
-      const append = [opts.systemPromptAppend, crewSkillPrompt(opts.crewSkills)].filter(Boolean).join('\n\n');
+      const append = [opts.systemPromptAppend, mcpPrompt, crewSkillPrompt(opts.crewSkills)].filter(Boolean).join('\n\n');
       const isShell = (tool: string) => /^(?:bash|powershell)$/i.test(tool);
       const blocked = (tool: string) => effectiveDisallowed.some((entry) => entry.toLowerCase() === tool.toLowerCase()) ||
         (isShell(tool) && opts.disallowedTools?.some((entry) => /^bash$/i.test(entry)));
@@ -909,6 +914,7 @@ export class ClaudePluginBridge {
         } } : {};
       };
       const env = buildClaudeSpawnEnv({ configDir: cfg.configDir, isResume });
+      if (activeCrewMcps.length) env.ENABLE_TOOL_SEARCH = 'false';
       const isolated = opts.isSubagent === true
         ? claudeSubagentAssets(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), opts, opts.cwd)
         : undefined;

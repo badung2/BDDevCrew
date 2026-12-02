@@ -47,8 +47,17 @@ export interface CrewPluginStateSnapshot {
   connectors: CrewConnectorConfig[];
 }
 
+export interface CrewMcpTestResult {
+  ok: boolean;
+  toolCount?: number;
+  serverName?: string;
+  latencyMs: number;
+  message: string;
+}
+
 export const CREW_PLUGIN_RPC = {
   STATE_GET: 'crew-plugins:state.get',
+  MCP_TEST: 'crew-plugins:mcp.test',
   MCP_SAVE: 'crew-plugins:mcp.save',
   MCP_DELETE: 'crew-plugins:mcp.delete',
   MCP_TOGGLE: 'crew-plugins:mcp.toggle',

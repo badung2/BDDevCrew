@@ -44,6 +44,7 @@ import {
   type PaneComponentProps,
 } from '../../kernel/client';
 import type { ChatMessage, ChatMode, SessionMetrics } from '../../shared/types';
+import { CREW_PLUGIN_RPC, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
 import { agentRpc, type AgentLoadedSession } from '../../shared/agentProtocol';
 import { fmtKo } from '../../utils/formatKo';
 import { AssistantTurnView, StepsChecklistView, UserMessageBubble } from './AssistantTurnView';
@@ -230,6 +231,18 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionItems, setMentionItems] = useState<MentionFileEntry[]>([]);
+  const [crewPlugins, setCrewPlugins] = useState<CrewPluginStateSnapshot>({ mcps: [], skills: [], connectors: [] });
+  const crewRequestRef = useRef(0);
+  const refreshCrewPlugins = useCallback(() => {
+    const request = ++crewRequestRef.current;
+    void ctx.rpc.invoke<CrewPluginStateSnapshot>(CREW_PLUGIN_RPC.STATE_GET, { hostId: hostId || 'local' })
+      .then((snapshot) => { if (request === crewRequestRef.current) setCrewPlugins(snapshot); })
+      .catch(() => {});
+  }, [ctx.rpc, hostId]);
+  useEffect(() => {
+    refreshCrewPlugins();
+    return () => { crewRequestRef.current++; };
+  }, [refreshCrewPlugins, sessionId]);
   const [queueCardCollapsed, setQueueCardCollapsed] = useState(false);
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
@@ -664,8 +677,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
   const modelFamilies = useMemo(() => groupModelsIntoFamilies(availableModels, adapterId), [availableModels, adapterId]);
 
-  const allSlashItems = useMemo<SlashCommandItem[]>(() => {
-    const items: SlashCommandItem[] = [...BUILTIN_SLASH_COMMANDS];
+  const allSlashItems = useMemo<Array<SlashCommandItem & { crew?: boolean }>>(() => {
+    const items: Array<SlashCommandItem & { crew?: boolean }> = [...BUILTIN_SLASH_COMMANDS];
+    for (const skill of crewPlugins.skills) {
+      if (skill.enabled === true) items.push({ command: `/${skill.name}`, description: skill.description || '크루 스킬', category: '스킬', crew: true });
+    }
     const seen = new Set(items.map((i) => i.command.toLowerCase()));
     const builtinSet = new Set(BUILTIN_SLASH_COMMANDS.map((i) => i.command.toLowerCase()));
 
@@ -696,7 +712,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
       }
     }
     return items;
-  }, [availableCommands, runtimeAssets]);
+  }, [availableCommands, runtimeAssets, crewPlugins.skills]);
 
   const slashMatch = useMemo(() => {
     if (slashDismissed) return null;
@@ -722,6 +738,24 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     const m = input.match(/(?:^|\s)@([^\s\n]*)$/);
     return m ? m[1] : null;
   }, [input, mentionDismissed, slashMenuOpen]);
+
+  const slashActive = slashMatch !== null;
+  const mentionActive = mentionMatch !== null;
+  useEffect(() => { if (slashActive || mentionActive) refreshCrewPlugins(); }, [slashActive, mentionActive, refreshCrewPlugins]);
+
+  const crewMentionItems = useMemo(() => {
+    if (mentionMatch === null) return [];
+    const query = mentionMatch.toLowerCase();
+    return [
+      ...crewPlugins.mcps.filter((item) => item.enabled === true).map((item) => ({ ...item, kind: 'MCP' as const })),
+      ...crewPlugins.skills.filter((item) => item.enabled === true).map((item) => ({ ...item, kind: '스킬' as const })),
+      ...crewPlugins.connectors.filter((item) => item.enabled === true && item.status === 'connected').map((item) => ({ ...item, kind: '커넥터' as const })),
+    ].filter((item) => item.name.toLowerCase().includes(query) || (item.description || '').toLowerCase().includes(query));
+  }, [crewPlugins, mentionMatch]);
+  const combinedMentionItems = useMemo(() => [
+    ...crewMentionItems.map((item) => ({ type: 'crew' as const, item })),
+    ...mentionItems.map((item) => ({ type: 'file' as const, item })),
+  ], [crewMentionItems, mentionItems]);
 
   useEffect(() => {
     if (mentionMatch === null) {
@@ -804,7 +838,17 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     }
   };
 
-  const mentionMenuOpen = !uploadBusy && mentionMatch !== null && mentionItems.length > 0;
+  const mentionMenuOpen = !uploadBusy && mentionMatch !== null && combinedMentionItems.length > 0;
+
+  const selectMention = (entry: (typeof combinedMentionItems)[number]) => {
+    if (entry.type === 'crew') {
+      setInput(input.replace(/@([^\s\n]*)$/, `@${entry.item.name} `));
+      setMentionDismissed(true);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
+    selectMentionItem(entry.item);
+  };
 
   const selectMentionItem = (entry: MentionFileEntry) => {
     const nextInput = input.replace(/@([^\s\n]*)$/, `@${entry.relPath} `);
@@ -2024,14 +2068,26 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   <span>@ 파일 · 폴더 멘션 ({state.cwd.split(/[\\/]/).pop() || '/'})</span>
                   <span>↑↓ 선택 · Tab/Enter 삽입 · Esc 닫기</span>
                 </div>
-                {mentionItems.slice(0, 12).map((entry, idx) => {
-                  const selected = idx === Math.min(mentionIndex, Math.min(mentionItems.length, 12) - 1);
+                {combinedMentionItems.slice(0, 12).map((result, idx) => {
+                  const selected = idx === Math.min(mentionIndex, Math.min(combinedMentionItems.length, 12) - 1);
+                  if (result.type === 'crew') return (
+                    <button key={`crew-${result.item.kind}-${result.item.id}`} type="button" onMouseEnter={() => setMentionIndex(idx)} onClick={() => selectMention(result)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors"
+                      style={{ background: selected ? 'var(--surface-active)' : undefined, color: 'var(--fg)' }}>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono font-medium shrink-0">@{result.item.name}</span>
+                        <span className="truncate text-[11.5px]" style={{ color: 'var(--muted)' }}>{result.item.description || '크루 플러그인'}</span>
+                      </div>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-md shrink-0" style={{ background: 'var(--surface)', color: 'var(--accent)' }}>크루 · {result.item.kind}</span>
+                    </button>
+                  );
+                  const entry = result.item;
                   return (
                     <button
                       key={entry.fullPath}
                       type="button"
                       onMouseEnter={() => setMentionIndex(idx)}
-                      onClick={() => selectMentionItem(entry)}
+                      onClick={() => selectMention(result)}
                       className="w-full text-left px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors"
                       style={{
                         background: selected ? 'var(--surface-active)' : undefined,
@@ -2080,7 +2136,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   const selected = idx === Math.min(slashIndex, Math.min(filteredSlashItems.length, 12) - 1);
                   return (
                     <button
-                      key={item.command}
+                      key={`${item.crew ? 'crew-' : ''}${item.command}`}
                       type="button"
                       onMouseEnter={() => setSlashIndex(idx)}
                       onClick={() => selectSlashItem(item)}
@@ -2103,7 +2159,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                         className="text-[10px] px-1.5 py-0.5 rounded-md shrink-0"
                         style={{ background: 'var(--surface)', color: 'var(--muted)' }}
                       >
-                        {item.category}
+                        {item.crew ? '크루' : item.category}
                       </span>
                     </button>
                   );
@@ -2192,7 +2248,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                   );
 
                 if (mentionMenuOpen && !composing) {
-                  const visibleCount = Math.min(mentionItems.length, 12);
+                  const visibleCount = Math.min(combinedMentionItems.length, 12);
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
                     setMentionIndex((i) => (i + 1) % visibleCount);
@@ -2209,10 +2265,10 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                     return;
                   }
                   if (e.key === 'Tab' || (isEnterKey && !e.shiftKey && !e.metaKey && !e.ctrlKey)) {
-                    const target = mentionItems[Math.min(mentionIndex, visibleCount - 1)];
+                    const target = combinedMentionItems[Math.min(mentionIndex, visibleCount - 1)];
                     if (target) {
                       e.preventDefault();
-                      selectMentionItem(target);
+                      selectMention(target);
                       return;
                     }
                   }

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { CONNECTOR_CATALOG } from './connectorCatalog';
 import { crewProfile } from './profile';
@@ -10,6 +12,7 @@ import {
   CREW_PLUGIN_RPC,
   type CrewConnectorConfig,
   type CrewMcpConfig,
+  type CrewMcpTestResult,
   type CrewPluginStateSnapshot,
   type CrewSkillConfig,
 } from '../src/shared/crewPluginProtocol';
@@ -77,7 +80,206 @@ function seedConnectors(db: DatabaseSync) {
   }
 }
 
-export function createCrewPluginStore(dbPath = DEFAULT_DB) {
+export class McpProbeError extends Error {}
+class McpHttpError extends McpProbeError {
+  constructor(readonly status: number) {
+    super(status === 401 || status === 403 ? '인증이 필요하거나 토큰이 올바르지 않습니다.'
+      : status === 404 ? 'MCP 엔드포인트 주소를 찾을 수 없습니다.'
+        : `MCP 서버가 HTTP ${status} 오류를 반환했습니다.`);
+  }
+}
+
+type Probe = (config: CrewMcpConfig) => CrewMcpTestResult | Promise<CrewMcpTestResult>;
+type RpcMessage = { jsonrpc: '2.0'; id?: number; method: string; params?: object };
+const MCP_VERSION = '2025-03-26';
+
+function invalidResponse() {
+  return new McpProbeError('서버에서 유효한 MCP 응답을 받지 못했습니다.');
+}
+
+function rpcResult(value: unknown, id: number): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || !('id' in value) || value.id !== id) return;
+  if (!('jsonrpc' in value) || value.jsonrpc !== '2.0') throw invalidResponse();
+  if ('error' in value) throw new McpProbeError('서버가 MCP 요청을 처리하지 못했습니다.');
+  if (!('result' in value)) throw invalidResponse();
+  return record(value.result);
+}
+
+async function handshake(send: (message: RpcMessage) => Promise<Record<string, unknown> | undefined>,
+  onVersion?: (version: string) => void) {
+  const info = await send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+    protocolVersion: MCP_VERSION, capabilities: {}, clientInfo: { name: 'BDDevCrew', version: '1.0.0' },
+  } });
+  const serverName = (info?.serverInfo as { name?: unknown } | undefined)?.name;
+  if (typeof serverName !== 'string' || !serverName || typeof info?.protocolVersion !== 'string'
+    || !['2024-11-05', MCP_VERSION, '2025-06-18', '2025-11-25'].includes(info.protocolVersion)
+    || !info.capabilities || typeof info.capabilities !== 'object' || Array.isArray(info.capabilities)) throw invalidResponse();
+  onVersion?.(info.protocolVersion);
+  await send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const list = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  if (!Array.isArray(list?.tools) || list.tools.some((tool) => typeof tool?.name !== 'string')) throw invalidResponse();
+  return { serverName, toolCount: list.tools.length };
+}
+
+async function* sseEvents(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '', event = '', data = '';
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      buffer += decoder.decode(next.value, { stream: true });
+      if (buffer.length + data.length > 2_000_000) throw invalidResponse();
+      let end: number;
+      while ((end = buffer.search(/[\r\n]/)) !== -1) {
+        if (buffer[end] === '\r' && end === buffer.length - 1) break;
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + (buffer.slice(end, end + 2) === '\r\n' ? 2 : 1));
+        if (!line) {
+          if (data) yield { event, data: data.slice(0, -1) };
+          event = data = '';
+        } else if (line.startsWith('data:')) data += line.slice(5).replace(/^ /, '') + '\n';
+        else if (line.startsWith('event:')) event = line.slice(6).replace(/^ /, '');
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function probeRemote(config: CrewMcpConfig, signal: AbortSignal) {
+  const url = new URL(config.url!);
+  const headers = new Headers(config.headers);
+  headers.set('accept', 'application/json, text/event-stream');
+  headers.set('content-type', 'application/json');
+  const request = async (target: URL, message?: RpcMessage) => {
+    const response = await fetch(target, {
+      method: message ? 'POST' : 'GET', headers, signal, redirect: 'manual',
+      body: message ? JSON.stringify(message) : undefined,
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new McpHttpError(response.status);
+    }
+    return response;
+  };
+  const streamable = () => handshake(async (message) => {
+    const response = await request(url, message);
+    const session = response.headers.get('mcp-session-id');
+    if (session) headers.set('mcp-session-id', session);
+    if (message.id === undefined) {
+      void response.body?.cancel().catch(() => {});
+      return;
+    }
+    if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') && response.body) {
+      for await (const frame of sseEvents(response.body)) {
+        const result = rpcResult(JSON.parse(frame.data), message.id);
+        if (result) return result;
+      }
+    } else {
+      const result = rpcResult(await response.json(), message.id);
+      if (result) return result;
+    }
+    throw invalidResponse();
+  }, (version) => headers.set('mcp-protocol-version', version));
+
+  try {
+    return await streamable();
+  } catch (error) {
+    if (config.transport !== 'sse' || signal.aborted
+      || (error instanceof McpHttpError && ![400, 404, 405, 406, 415, 501].includes(error.status))) throw error;
+  }
+  headers.delete('mcp-session-id');
+  headers.delete('mcp-protocol-version');
+  headers.set('accept', 'text/event-stream');
+  const response = await request(url);
+  if (!response.body || !response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+    void response.body?.cancel().catch(() => {});
+    throw invalidResponse();
+  }
+  const events = sseEvents(response.body);
+  try {
+    for (let next = await events.next(); !next.done; next = await events.next()) {
+      if (next.value.event !== 'endpoint') continue;
+      const endpoint = new URL(next.value.data.trim(), url);
+      if (endpoint.origin !== url.origin || endpoint.username || endpoint.password) {
+        throw new McpProbeError('SSE 서버가 다른 출처의 MCP 엔드포인트를 반환했습니다.');
+      }
+      return await handshake(async (message) => {
+        const ack = await request(endpoint, message);
+        void ack.body?.cancel().catch(() => {});
+        if (message.id === undefined) return;
+        for (let frame = await events.next(); !frame.done; frame = await events.next()) {
+          if (frame.value.event && frame.value.event !== 'message') continue;
+          const result = rpcResult(JSON.parse(frame.value.data), message.id);
+          if (result) return result;
+        }
+        throw invalidResponse();
+      });
+    }
+    throw invalidResponse();
+  } finally {
+    await events.return(undefined);
+  }
+}
+
+async function probeStdio(config: CrewMcpConfig, signal: AbortSignal) {
+  const child = spawn(config.command!, config.args, {
+    env: { ...process.env, ...config.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const iterator = lines[Symbol.asyncIterator]();
+  child.stderr.resume();
+  let fail!: (error: Error) => void;
+  const stopped = new Promise<never>((_, reject) => { fail = reject; });
+  const abort = () => fail(new Error('aborted'));
+  signal.addEventListener('abort', abort, { once: true });
+  child.on('error', () => fail(new McpProbeError('MCP 실행 명령을 시작할 수 없습니다. 명령과 경로를 확인해 주세요.')));
+  child.stdin.on('error', () => fail(new McpProbeError('MCP 프로세스에 요청을 보낼 수 없습니다.')));
+  try {
+    return await Promise.race([stopped, handshake(async (message) => {
+      child.stdin.write(JSON.stringify(message) + '\n');
+      if (message.id === undefined) return;
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
+        const result = rpcResult(JSON.parse(next.value), message.id);
+        if (result) return result;
+      }
+      throw new McpProbeError('MCP 프로세스가 응답을 완료하기 전에 종료되었습니다.');
+    })]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+    lines.close();
+    child.kill('SIGKILL');
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  }
+}
+
+export async function probeMcp(config: CrewMcpConfig): Promise<CrewMcpTestResult> {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const result = await (config.transport === 'stdio'
+      ? probeStdio(config, controller.signal) : probeRemote(config, controller.signal));
+    return { ok: true, ...result, latencyMs: Date.now() - started, message: 'MCP 서버에 연결했습니다.' };
+  } catch (error) {
+    const message = controller.signal.aborted ? '연결 시간이 초과되었습니다.'
+      : error instanceof McpProbeError ? error.message
+        : error instanceof TypeError && config.transport !== 'stdio' ? '네트워크 연결에 실패했습니다. 주소와 네트워크를 확인해 주세요.'
+          : invalidResponse().message;
+    return { ok: false, latencyMs: Date.now() - started, message };
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
+export function createCrewPluginStore(dbPath = DEFAULT_DB, options?: { probeMcp?: Probe }) {
+  const probe = options?.probeMcp ?? probeMcp;
   let db: DatabaseSync | undefined;
   function open(): DatabaseSync {
     if (db) return db;
@@ -131,17 +333,16 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB) {
     return { mcps, skills, connectors: [...connectors, ...storedConnectors.values()] };
   }
 
-  function save(kind: 'mcp' | 'skill', input: unknown) {
+  function parseMcp(input: unknown): CrewMcpConfig {
     const req = record(input);
     const id = req.id === undefined ? randomUUID() : required(req.id, 'id');
-    const current = get(kind, id);
+    const current = req.id === undefined ? undefined : get<CrewMcpConfig>('mcp', id);
     const base = {
       id, name: required(req.name, 'name'),
       description: typeof req.description === 'string' ? req.description.trim() : undefined,
       enabled: req.enabled === undefined ? current?.enabled ?? true : flag(req.enabled),
       updatedAt: Date.now(),
     };
-    if (kind === 'skill') return put(kind, { ...base, path: required(req.path, 'path') });
     if (isReservedMcpName(base.name)) throw new Error('Reserved crew MCP name: crew_orchestrator');
     const transport = req.transport;
     if (transport === 'stdio') {
@@ -149,14 +350,50 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB) {
       if (args !== undefined && (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string'))) {
         throw new Error('Invalid crew MCP arguments');
       }
-      return put(kind, { ...base, transport, command: required(req.command, 'command'), args, env: stringMap(req.env) });
+      return { ...base, transport, command: required(req.command, 'command'), args, env: stringMap(req.env) };
     }
     if (transport !== 'http' && transport !== 'sse') throw new Error('Invalid crew MCP transport');
     const url = required(req.url, 'url');
     if (!['http:', 'https:'].includes(new URL(url).protocol)) throw new Error('Invalid crew MCP URL protocol');
     const headers = req.headers === undefined && current && 'transport' in current && current.transport === transport
       ? current.headers : stringMap(req.headers);
-    return put(kind, { ...base, transport, url, env: stringMap(req.env), headers });
+    return { ...base, transport, url, env: stringMap(req.env), headers };
+  }
+
+  function checkMcpCaller(config: CrewMcpConfig, allowStdio: boolean) {
+    if (config.transport === 'stdio' && !allowStdio) {
+      throw new McpProbeError('로컬 실행형 MCP는 서버에서 직접 테스트하고 등록해 주세요.');
+    }
+  }
+  async function testMcp(input: unknown, allowStdio = true): Promise<CrewMcpTestResult> {
+    try {
+      const config = parseMcp(input);
+      checkMcpCaller(config, allowStdio);
+      return await probe(config);
+    } catch (error) {
+      return { ok: false, latencyMs: 0, message: error instanceof McpProbeError ? error.message
+        : 'MCP 설정이 올바르지 않습니다. 이름과 연결 설정을 확인해 주세요.' };
+    }
+  }
+  async function saveMcp(input: unknown, allowStdio: boolean) {
+    const config = parseMcp(input);
+    checkMcpCaller(config, allowStdio);
+    const result = await probe(config);
+    if (!result.ok) throw new McpProbeError(result.message);
+    return put('mcp', { ...config, updatedAt: Date.now() });
+  }
+  function save(kind: 'mcp', input: unknown, allowStdio?: boolean): Promise<CrewMcpConfig>;
+  function save(kind: 'skill', input: unknown): CrewSkillConfig;
+  function save(kind: 'mcp' | 'skill', input: unknown, allowStdio = true) {
+    if (kind === 'mcp') return saveMcp(input, allowStdio);
+    const req = record(input);
+    const id = req.id === undefined ? randomUUID() : required(req.id, 'id');
+    return put(kind, {
+      id, name: required(req.name, 'name'), path: required(req.path, 'path'),
+      description: typeof req.description === 'string' ? req.description.trim() : undefined,
+      enabled: req.enabled === undefined ? get('skill', id)?.enabled ?? true : flag(req.enabled),
+      updatedAt: Date.now(),
+    });
   }
 
   function toggle(kind: Kind, input: unknown) {
@@ -173,7 +410,7 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB) {
     return Number(open().prepare('DELETE FROM crew_plugins WHERE kind = ? AND id = ?').run(kind, id).changes) > 0;
   }
 
-  return { getStateSnapshot, save, toggle, remove, close: () => { db?.close(); db = undefined; } };
+  return { getStateSnapshot, testMcp, save, toggle, remove, close: () => { db?.close(); db = undefined; } };
 }
 
 export type CrewPluginStore = ReturnType<typeof createCrewPluginStore>;
@@ -197,7 +434,8 @@ export function resolveCrewPluginsForAgent(agent: Pick<WorkflowAgent, 'allowedCr
 
 export function registerCrewPluginRpc(register: (method: string, handler: Handler) => void, store: CrewPluginStore) {
   register(CREW_PLUGIN_RPC.STATE_GET, store.getStateSnapshot);
-  register(CREW_PLUGIN_RPC.MCP_SAVE, (p) => store.save('mcp', p));
+  register(CREW_PLUGIN_RPC.MCP_TEST, (p, caller) => store.testMcp(p, caller.trustedLocal));
+  register(CREW_PLUGIN_RPC.MCP_SAVE, (p, caller) => store.save('mcp', p, caller.trustedLocal));
   register(CREW_PLUGIN_RPC.MCP_DELETE, (p) => store.remove('mcp', p));
   register(CREW_PLUGIN_RPC.MCP_TOGGLE, (p) => store.toggle('mcp', p));
   register(CREW_PLUGIN_RPC.SKILL_SAVE, (p) => store.save('skill', p));

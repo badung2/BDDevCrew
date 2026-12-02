@@ -71,6 +71,7 @@ export interface AgentSendPromptRequest {
   disallowedTools?: string[];
   crewMcps?: Array<{
     name: string;
+    description?: string;
     transport: 'stdio' | 'http' | 'sse';
     command?: string;
     args?: string[];

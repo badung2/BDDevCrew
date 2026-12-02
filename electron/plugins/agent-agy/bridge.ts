@@ -602,15 +602,21 @@ export class AgyPluginBridge {
             ],
           }]
         : [];
+      const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
+      const mcpPrompt = activeCrewMcps.length ? [
+        '# 사용 가능한 크루 MCP',
+        ...activeCrewMcps.map(({ name, description }) =>
+          '- ' + [name, description].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim()),
+      ].join('\n') : undefined;
       const mcpServers = [
         ...orchestratorMcp,
-        ...(req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator')
+        ...activeCrewMcps
           .map(({ name, transport, command, args, env, url, headers }) =>
             transport === 'stdio'
               ? { name, command, args: args ?? [], env: Object.entries(env ?? {}).map(([name, value]) => ({ name, value })) }
               : { name, type: transport, url, headers: Object.entries(headers ?? {}).map(([name, value]) => ({ name, value })) }),
       ];
-      const append = [req.systemPromptAppend, crewSkillPrompt(req.crewSkills)].filter(Boolean).join('\n\n');
+      const append = [req.systemPromptAppend, mcpPrompt, crewSkillPrompt(req.crewSkills)].filter(Boolean).join('\n\n');
       const agyMeta: Record<string, unknown> = {
         disabledTools,
         ...(append ? { systemPrompt: { append } } : {}),

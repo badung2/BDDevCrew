@@ -11,6 +11,7 @@ import { createMobileHttp, MOBILE_WS_PATH } from './mobileHttp';
 import path from 'node:path';
 import { runningVersion } from './management';
 import { CREW_PLUGIN_RPC } from '../src/shared/crewPluginProtocol';
+import { McpProbeError } from './crewPlugins';
 
 declare const __BUILD_TIME__: string;
 
@@ -97,7 +98,7 @@ async function main() {
     const response = await requests.run(key, () =>
       runtime.invoke(method, msg.payload, caller).then((value) => ({ id, value }), (error) => {
         writeError('daemon', method, error);
-        return { id, error: (trustedLocal || error instanceof WorkspacePathError) ? String(error?.message || '요청 실패').slice(0, 240) : '서버에서 요청을 처리하지 못했습니다. 데몬 오류 로그를 확인해 주세요.' };
+        return { id, error: (trustedLocal || error instanceof WorkspacePathError || error instanceof McpProbeError) ? String(error?.message || '요청 실패').slice(0, 240) : '서버에서 요청을 처리하지 못했습니다. 데몬 오류 로그를 확인해 주세요.' };
       }),
       () => ({ id, error: '서버에 처리 중인 요청이 너무 많습니다.' }));
     trace('TX', method, 'error' in response ? 'error' : 'ok');

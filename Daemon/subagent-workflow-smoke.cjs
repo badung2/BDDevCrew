@@ -45,24 +45,74 @@ async function run() {
     registerPlugins();
     assert.deepEqual([...pluginRpc.keys()].sort(), Object.values(m.CREW_PLUGIN_RPC).sort());
     const rpc = (key, payload) => pluginRpc.get(m.CREW_PLUGIN_RPC[key])(payload);
-    assert.ok(rpc('STATE_GET').connectors.every((item) => !item.enabled && item.status === 'not_installed'));
-    const allowedMcp = rpc('MCP_SAVE', { name: 'Smoke MCP', transport: 'stdio', command: 'node', args: ['smoke.cjs'] });
+    const connectorCatalog = rpc('STATE_GET').connectors;
+    assert.deepEqual(connectorCatalog.map(({ mode }) => mode), [...Array(26).fill('remote'), ...Array(34).fill('local')]);
+    assert.equal(new Set(connectorCatalog.map(({ id }) => id)).size, 60);
+    assert.ok(connectorCatalog.every((item) => !item.enabled && item.status === 'not_installed'));
+    const seededDb = new DatabaseSync(pluginDbPath, { readOnly: true });
+    try {
+      const rows = seededDb.prepare("SELECT id, description, config_json FROM crew_plugins WHERE kind = 'connector'").all();
+      assert.equal(rows.length, 60);
+      const byId = new Map(connectorCatalog.map((item) => [item.id, item]));
+      for (const row of rows) {
+        assert.match(row.description, /[\uac00-\ud7a3]/u);
+        assert.equal(row.description, byId.get(row.id).description);
+        assert.deepEqual(JSON.parse(row.config_json), byId.get(row.id));
+      }
+    } finally {
+      seededDb.close();
+    }
+    const legacyDbPath = path.join(profileDir, 'legacy-crew-plugins.sqlite');
+    const oldDb = new DatabaseSync(legacyDbPath);
+    oldDb.exec('CREATE TABLE crew_plugins (kind TEXT NOT NULL, id TEXT NOT NULL, config_json TEXT NOT NULL, PRIMARY KEY (kind, id))');
+    const insertLegacyConnector = oldDb.prepare("INSERT INTO crew_plugins VALUES ('connector', ?, ?)");
+    const outdated = {
+      id: 'github', name: 'Old GitHub', description: 'Stale', category: 'Stale', icon: 'old',
+      mode: 'local', authType: 'none', endpointUrl: 'https://example.invalid', enabled: true, status: 'unavailable',
+    };
+    const connected = { id: 'memory', name: 'Legacy connected', status: 'connected', enabled: true };
+    const userEnabled = { id: 'git-github', name: 'Legacy enabled', status: 'not_installed', enabled: true };
+    insertLegacyConnector.run(outdated.id, JSON.stringify(outdated));
+    insertLegacyConnector.run(connected.id, JSON.stringify(connected));
+    insertLegacyConnector.run(userEnabled.id, JSON.stringify(userEnabled));
+    for (const id of ['browser-use', 'computer-use', 'office', 'media-generation', 'code-cleanup', 'local-provider', 'auto-reasoning']) {
+      insertLegacyConnector.run(id, JSON.stringify({ id, name: id, status: 'not_installed', enabled: false }));
+    }
+    oldDb.close();
+    const migratedStore = m.createCrewPluginStore(legacyDbPath);
+    const [github, ...remainingConnectors] = migratedStore.getStateSnapshot().connectors;
+    assert.deepEqual(github, { ...connectorCatalog[0], enabled: true, status: 'unavailable' });
+    assert.deepEqual(remainingConnectors, [...connectorCatalog.slice(1), userEnabled, connected]);
+    migratedStore.close();
+    const migratedDb = new DatabaseSync(legacyDbPath, { readOnly: true });
+    try {
+      const rows = migratedDb.prepare("SELECT id, description FROM crew_plugins WHERE kind = 'connector'").all();
+      assert.equal(rows.length, 62);
+      assert.equal(rows.find(({ id }) => id === github.id).description, github.description);
+    } finally {
+      migratedDb.close();
+    }
+    const allowedMcp = rpc('MCP_SAVE', {
+      name: 'Smoke MCP', description: '스모크 테스트용 도구입니다.', transport: 'stdio', command: 'node', args: ['smoke.cjs'],
+    });
     const otherMcp = rpc('MCP_SAVE', { name: 'Other MCP', transport: 'http', url: 'https://example.invalid/mcp' });
     assert.throws(() => rpc('MCP_SAVE', { ...allowedMcp, id: undefined, name: '  Crew_Orchestrator  ' }), /Reserved crew MCP name/);
     assert.throws(() => rpc('MCP_SAVE', { ...allowedMcp, name: 'crew_orchestrator' }), /Reserved crew MCP name/);
     const allowedSkill = rpc('SKILL_SAVE', { name: 'Smoke Skill', path: 'example/SKILL.md' });
     const disabledSkill = rpc('SKILL_SAVE', { name: 'Disabled Skill', path: 'disabled/SKILL.md' });
     rpc('SKILL_TOGGLE', { id: disabledSkill.id, enabled: false });
-    rpc('CONNECTOR_TOGGLE', { id: 'git-github', enabled: true });
+    rpc('CONNECTOR_TOGGLE', { id: 'github', enabled: true });
     assert.throws(() => rpc('MCP_SAVE', { name: 'Invalid', transport: 'http', url: 'file:///foo' }));
     plugins.close();
     const legacyPluginDb = new DatabaseSync(pluginDbPath);
+    assert.equal(legacyPluginDb.prepare("SELECT description FROM crew_plugins WHERE kind = 'mcp' AND id = ?")
+      .get(allowedMcp.id).description, allowedMcp.description);
     legacyPluginDb.prepare('INSERT INTO crew_plugins(kind, id, config_json) VALUES (?, ?, ?)')
       .run('mcp', 'reserved-legacy', JSON.stringify({ ...allowedMcp, id: 'reserved-legacy', name: '  CREW_ORCHESTRATOR  ' }));
     legacyPluginDb.close();
     plugins = m.createCrewPluginStore(pluginDbPath);
     registerPlugins();
-    assert.equal(rpc('STATE_GET').connectors.find(({ id }) => id === 'git-github').enabled, true);
+    assert.equal(rpc('STATE_GET').connectors.find(({ id }) => id === 'github').enabled, true);
     assert.equal(m.resolveCrewPluginsForLead(plugins).crewMcps.length, 2);
     const resolved = m.resolveCrewPluginsForAgent({ allowedCrewMcps: [allowedMcp.id, 'reserved-legacy'], allowedCrewSkills: [disabledSkill.id] }, plugins);
     assert.deepEqual(resolved.crewMcps.map(({ id }) => id), [allowedMcp.id]);

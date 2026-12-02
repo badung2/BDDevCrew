@@ -123,6 +123,8 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connectorSearch, setConnectorSearch] = useState('');
+  const [connectorMode, setConnectorMode] = useState<'all' | 'remote' | 'local'>('all');
 
   const refresh = async () => {
     try {
@@ -332,7 +334,15 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
   );
 
   if (!active) return null;
-  const items = tab === 'MCP' ? state.mcps : tab === '스킬' ? state.skills : state.connectors;
+  const items = tab === 'MCP' ? state.mcps : state.skills;
+  const query = connectorSearch.trim().toLocaleLowerCase();
+  const matchingConnectors = state.connectors.filter((c) => [c.name, c.description, c.category].some((v) => v?.toLocaleLowerCase().includes(query)));
+  const connectorGroups = new Map<string, typeof state.connectors>();
+  for (const connector of matchingConnectors.filter((c) => connectorMode === 'all' || (c.mode || 'local') === connectorMode)) {
+    const category = connector.category || '기타';
+    connectorGroups.set(category, [...(connectorGroups.get(category) || []), connector]);
+  }
+  const pill = 'inline-block rounded-full px-2 py-0.5 text-[10px]';
 
   return (
     <aside className="mixdog-session-panel mixdog-static-panel flex flex-col select-none min-h-0" data-active="true" data-open={mobileOpen} aria-label="플러그인">
@@ -445,6 +455,27 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
               </button>
             </div>
           </form>
+        ) : tab === '커넥터' ? (
+          <div className="space-y-4">
+            <input aria-label="커넥터 검색" value={connectorSearch} onChange={(e) => setConnectorSearch(e.target.value)} placeholder="이름, 설명, 카테고리 검색" className="w-full rounded-lg border px-3 py-2 text-xs bg-transparent" style={{ borderColor: 'var(--border)' }} />
+            <div className="flex flex-wrap gap-1.5">
+              {([{ mode: 'all', label: '전체', count: matchingConnectors.length }, { mode: 'remote', label: '원격 연결', count: matchingConnectors.filter((c) => c.mode === 'remote').length }, { mode: 'local', label: '크루 내장', count: matchingConnectors.filter((c) => c.mode !== 'remote').length }] as const).map((filter) => <button key={filter.mode} type="button" aria-pressed={connectorMode === filter.mode} onClick={() => setConnectorMode(filter.mode)} className="rounded-full border px-2.5 py-1 text-[11px]" style={{ borderColor: connectorMode === filter.mode ? 'var(--accent)' : 'var(--border)', color: connectorMode === filter.mode ? 'var(--accent)' : 'var(--muted)' }}>{filter.label} ({filter.count})</button>)}
+            </div>
+            {connectorGroups.size === 0 && <p className="py-4 text-xs" style={{ color: 'var(--muted)' }}>일치하는 커넥터가 없습니다.</p>}
+            {Array.from(connectorGroups, ([category, connectors]) => <section key={category}>
+              <h3 className="pb-1 text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>{category} <span className="font-normal">{connectors.length}</span></h3>
+              {connectors.map((connector) => <div key={connector.id} className="flex items-start gap-2 border-b py-3" style={{ borderColor: 'var(--border)' }}>
+                <Cable size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--muted)' }} />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1"><span className="text-xs font-medium break-words">{connector.name}</span><span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.mode === 'remote' ? '원격' : '내장'}</span><span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.authType === 'oauth' ? 'OAuth' : connector.authType === 'token' ? '토큰' : '인증 없음'}</span></div>
+                  {connector.description && <p className="text-[11px] leading-snug break-words" style={{ color: 'var(--muted)' }}>{connector.description}</p>}
+                  <div className="flex flex-wrap items-center gap-1.5">{connector.status !== 'connected' && <span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.status === 'not_installed' ? '설치되지 않음' : '사용할 수 없음'}</span>}
+                  {connector.mode === 'remote' && connector.endpointUrl && <button type="button" className="rounded-md border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }} onClick={() => { const url = connector.endpointUrl!; setTab('MCP'); setDraft({ ...blank(), name: connector.name, description: connector.description || '', transport: /\/sse\/?(?:[?#].*)?$/i.test(url) ? 'sse' : 'http', url, authMode: connector.authType === 'oauth' ? 'oauth' : connector.authType === 'token' ? 'bearer' : 'none' }); setError(''); }}>MCP 추가</button>}</div>
+                </div>
+                <Switch label={connector.name} checked={connector.enabled} disabled={busy || connector.status !== 'connected'} onChange={() => void run(CREW_PLUGIN_RPC.CONNECTOR_TOGGLE, { id: connector.id, enabled: !connector.enabled })} />
+              </div>)}
+            </section>)}
+          </div>
         ) : (
           <>
             {items.length === 0 && (

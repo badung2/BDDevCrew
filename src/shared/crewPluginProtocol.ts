@@ -25,10 +25,17 @@ export interface CrewSkillConfig {
   updatedAt: number;
 }
 
+export type CrewConnectorMode = 'remote' | 'local';
+export type CrewConnectorAuthType = 'oauth' | 'token' | 'none';
+
 export interface CrewConnectorConfig {
   id: string;
   name: string;
   description?: string;
+  category?: string;
+  mode?: CrewConnectorMode;
+  authType?: CrewConnectorAuthType;
+  endpointUrl?: string;
   icon?: string;
   status: 'not_installed' | 'connected' | 'unavailable';
   enabled: boolean;

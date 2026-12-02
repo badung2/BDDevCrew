@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { CONNECTOR_CATALOG } from './connectorCatalog';
 import { crewProfile } from './profile';
 import type { Handler } from './runtime';
 import type { WorkflowAgent } from '../src/shared/workflowProtocol';
@@ -14,17 +15,11 @@ import {
 } from '../src/shared/crewPluginProtocol';
 
 const DEFAULT_DB = path.join(crewProfile, 'crew-plugins.sqlite');
-const CONNECTORS: CrewConnectorConfig[] = [
-  { id: 'git-github', name: 'Git & GitHub', icon: 'git-branch' },
-  { id: 'memory', name: '메모리', icon: 'brain' },
-  { id: 'browser-use', name: '브라우저 유즈', icon: 'globe' },
-  { id: 'computer-use', name: '컴퓨터 유즈', icon: 'monitor' },
-  { id: 'office', name: 'Office', icon: 'files' },
-  { id: 'media-generation', name: '미디어 생성', icon: 'image' },
-  { id: 'code-cleanup', name: '코드 정리', icon: 'code' },
-  { id: 'local-provider', name: '로컬 프로바이더', icon: 'server' },
-  { id: 'auto-reasoning', name: '자동 추론 조절', icon: 'sliders' },
-].map((item) => ({ ...item, status: 'not_installed', enabled: false }));
+const LEGACY_CONNECTOR_IDS = [
+  'git-github', 'memory', 'browser-use', 'computer-use', 'office',
+  'media-generation', 'code-cleanup', 'local-provider', 'auto-reasoning',
+];
+const CATALOG_IDS = new Set(CONNECTOR_CATALOG.map(({ id }) => id));
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid crew plugin configuration');
@@ -55,6 +50,33 @@ function stringMap(value: unknown): Record<string, string> | undefined {
 type Config = CrewMcpConfig | CrewSkillConfig | CrewConnectorConfig;
 type Kind = 'mcp' | 'skill' | 'connector';
 
+function preparePut(db: DatabaseSync) {
+  return db.prepare(`INSERT INTO crew_plugins(kind, id, description, config_json) VALUES (?, ?, ?, ?)
+    ON CONFLICT(kind, id) DO UPDATE SET description = excluded.description, config_json = excluded.config_json
+    WHERE crew_plugins.description <> excluded.description OR crew_plugins.config_json <> excluded.config_json`);
+}
+
+function seedConnectors(db: DatabaseSync) {
+  const find = db.prepare("SELECT config_json FROM crew_plugins WHERE kind = 'connector' AND id = ?");
+  const remove = db.prepare("DELETE FROM crew_plugins WHERE kind = 'connector' AND id = ?");
+  const upsert = preparePut(db);
+  for (const item of CONNECTOR_CATALOG) {
+    const row = find.get(item.id);
+    const current: CrewConnectorConfig | undefined = row && JSON.parse(String(row.config_json));
+    const config = current ? {
+      ...current, ...item, endpointUrl: item.endpointUrl, enabled: current.enabled, status: current.status,
+    } : item;
+    upsert.run('connector', item.id, item.description ?? '', JSON.stringify(config));
+  }
+  for (const id of LEGACY_CONNECTOR_IDS) {
+    if (CATALOG_IDS.has(id)) continue;
+    const row = find.get(id);
+    if (!row) continue;
+    const parsed = JSON.parse(String(row.config_json));
+    if (parsed.status !== 'connected' && !parsed.enabled) remove.run(id);
+  }
+}
+
 export function createCrewPluginStore(dbPath = DEFAULT_DB) {
   let db: DatabaseSync | undefined;
   function open(): DatabaseSync {
@@ -64,10 +86,17 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB) {
     try {
       next.exec(`
         PRAGMA busy_timeout = 5000;
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS crew_plugins (
-          kind TEXT NOT NULL, id TEXT NOT NULL, config_json TEXT NOT NULL, PRIMARY KEY (kind, id)
+          kind TEXT NOT NULL, id TEXT NOT NULL, config_json TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '', PRIMARY KEY (kind, id)
         );
       `);
+      if (!next.prepare('PRAGMA table_info(crew_plugins)').all().some(({ name }) => name === 'description')) {
+        next.exec("ALTER TABLE crew_plugins ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+      }
+      seedConnectors(next);
+      next.exec('COMMIT');
       return db = next;
     } catch (error) {
       next.close();
@@ -80,21 +109,26 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB) {
     return row && JSON.parse(String(row.config_json)) as T;
   }
   function put<T extends Config>(kind: Kind, config: T): T {
-    open().prepare(`INSERT INTO crew_plugins(kind, id, config_json) VALUES (?, ?, ?)
-      ON CONFLICT(kind, id) DO UPDATE SET config_json = excluded.config_json`).run(kind, config.id, JSON.stringify(config));
+    preparePut(open()).run(kind, config.id, config.description ?? '', JSON.stringify(config));
     return config;
   }
   function getStateSnapshot(): CrewPluginStateSnapshot {
     const mcps: CrewMcpConfig[] = [];
     const skills: CrewSkillConfig[] = [];
-    const connectors = new Map(CONNECTORS.map((item) => [item.id, { ...item }]));
+    const storedConnectors = new Map<string, CrewConnectorConfig>();
     for (const row of open().prepare('SELECT kind, config_json FROM crew_plugins ORDER BY id').all()) {
       const config = JSON.parse(String(row.config_json));
       if (row.kind === 'mcp') mcps.push(config);
       else if (row.kind === 'skill') skills.push(config);
-      else if (row.kind === 'connector') connectors.set(config.id, config);
+      else if (row.kind === 'connector') storedConnectors.set(config.id, config);
     }
-    return { mcps, skills, connectors: [...connectors.values()] };
+    const connectors: CrewConnectorConfig[] = [];
+    for (const { id } of CONNECTOR_CATALOG) {
+      const config = storedConnectors.get(id);
+      if (config) connectors.push(config);
+      storedConnectors.delete(id);
+    }
+    return { mcps, skills, connectors: [...connectors, ...storedConnectors.values()] };
   }
 
   function save(kind: 'mcp' | 'skill', input: unknown) {
@@ -129,7 +163,7 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB) {
     const req = record(input);
     const id = required(req.id, 'id');
     const enabled = flag(req.enabled);
-    const current = get(kind, id) ?? (kind === 'connector' ? CONNECTORS.find((item) => item.id === id) : undefined);
+    const current = get(kind, id);
     if (!current) throw new Error('Unknown crew plugin');
     return put(kind, { ...current, enabled, ...('updatedAt' in current ? { updatedAt: Date.now() } : {}) });
   }

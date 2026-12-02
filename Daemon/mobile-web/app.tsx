@@ -47,13 +47,13 @@ const MobilePairScreen: React.FC<{
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.paired) {
-        setError(data?.error?.message || '페어링 코드가 올바르지 않아.');
+        setError(data?.error?.message || '페어링 코드가 올바르지 않습니다.');
         return;
       }
       setCode('');
       onPaired(data as StatusResponse);
     } catch {
-      setError('서버에 연결하지 못했어. 네트워크 상태를 확인해 줘.');
+      setError('서버에 연결하지 못했습니다. 네트워크 상태를 확인해 주세요.');
     } finally {
       setBusy(false);
     }
@@ -72,7 +72,7 @@ const MobilePairScreen: React.FC<{
           />
           <h1 className="text-[22px] font-bold tracking-tight">BDDevCrew</h1>
           <p className="text-[13.5px] mt-1.5 leading-relaxed" style={{ color: 'var(--orca-text-secondary)' }}>
-            홈서버 크루 데몬과 연결할 페어링 코드를 입력해 줘.
+            홈서버 크루 데몬과 연결할 페어링 코드를 입력해 주세요.
           </p>
         </div>
 
@@ -143,7 +143,7 @@ const MobileRoot: React.FC = () => {
       onUnauthorized: () => {
         setPhase((prev) => {
           if (prev.kind === 'ready') prev.handle.close();
-          return { kind: 'unpaired', error: '세션이 만료됐어. 다시 페어링해 줘.' };
+          return { kind: 'unpaired', error: '세션이 만료되었습니다. 다시 페어링해 주세요.' };
         });
       },
     })
@@ -152,7 +152,7 @@ const MobileRoot: React.FC = () => {
         setPhase({ kind: 'ready', handle });
       })
       .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : '데몬에 연결하지 못했어.';
+        const msg = err instanceof Error ? err.message : '데몬에 연결하지 못했습니다.';
         setPhase({ kind: 'error', message: msg });
       });
   }, []);
@@ -168,7 +168,7 @@ const MobileRoot: React.FC = () => {
         setPhase({ kind: 'unpaired' });
       }
     } catch {
-      setPhase({ kind: 'error', message: '서버 상태를 확인하지 못했어. 네트워크를 확인해 줘.' });
+      setPhase({ kind: 'error', message: '서버 상태를 확인하지 못했습니다. 네트워크를 확인해 주세요.' });
     }
   }, [startBridge]);
 

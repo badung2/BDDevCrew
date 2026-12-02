@@ -29,7 +29,7 @@ const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 const error = (message: string) => new WorkspacePathError(message);
 const wrongType = () => error('탐색기에서 열 수 없는 파일 형식이야.');
 export class FileExplorerConflictError extends WorkspacePathError {}
-const conflict = () => new FileExplorerConflictError('파일이 외부에서 변경됐어. 다시 열고 변경 내용을 확인해 줘.');
+const conflict = () => new FileExplorerConflictError('파일이 외부에서 변경되었습니다. 다시 열고 변경 내용을 확인해 주세요.');
 const safeName = (name: string) => name.length <= 255 && name !== '' && name !== '.' && name !== '..' &&
   !/[\\/:*?"<>|\x00-\x1f]/u.test(name) && !/[. ]$/u.test(name) &&  !RESERVED_WINDOWS.test(name) && !BLOCKED_NAME.test(name) && !BLOCKED_ENV.test(name);
 const relativeParts = (value: unknown) => {
@@ -66,8 +66,8 @@ function locate(request: FileExplorerRequest | undefined, projects: ProjectEntry
   for (const [i, leaf] of parts.entries()) {
     cursor = path.join(cursor, leaf);
     const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
-    if (!stat) throw error('프로젝트에 이 파일 또는 폴더가 없어.');
-    if (stat.isSymbolicLink()) throw error('탐색기는 심볼릭 링크와 정션을 열지 않아.');
+    if (!stat) throw error('프로젝트에 이 파일 또는 폴더가 없습니다.');
+    if (stat.isSymbolicLink()) throw error('탐색기는 심볼릭 링크와 정션을 열지 않습니다.');
     if (!(i === parts.length - 1 && kind === 'file' ? stat.isFile() : stat.isDirectory())) throw wrongType();
   }
   const resolved = fs.realpathSync.native(cursor);
@@ -110,8 +110,8 @@ function decode(bytes: Buffer) {
   const hasBOM = bytes.subarray(0, BOM.length).equals(BOM);
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(hasBOM ? bytes.subarray(BOM.length) : bytes); }
-  catch { throw error('UTF-8 텍스트만 열 수 있어.'); }
-  if (INVALID_TEXT.test(text)) throw error('바이너리 파일은 열 수 없어.');
+  catch { throw error('UTF-8 텍스트만 열 수 있습니다.'); }
+  if (INVALID_TEXT.test(text)) throw error('바이너리 파일은 열 수 없습니다.');
   return { text, hasBOM };
 }
 
@@ -139,11 +139,11 @@ const friendly = <T>(fn: () => T): T => {
     if (cause instanceof WorkspacePathError) throw cause;
     switch ((cause as NodeJS.ErrnoException)?.code) {
       case 'EACCES':
-      case 'EPERM': throw error('이 파일 또는 폴더에 접근할 권한이 없어.');
+      case 'EPERM': throw error('이 파일 또는 폴더에 접근할 권한이 없습니다.');
       case 'ENOENT':
-      case 'ENOTDIR': throw error('프로젝트에 이 파일 또는 폴더가 없어.');
-      case 'EBUSY': throw error('다른 프로그램에서 이 파일을 사용하고 있어.');
-      default: throw error('파일 탐색기 요청을 처리하지 못했어.');
+      case 'ENOTDIR': throw error('프로젝트에 이 파일 또는 폴더가 없습니다.');
+      case 'EBUSY': throw error('다른 프로그램에서 이 파일을 사용하고 있습니다.');
+      default: throw error('파일 탐색기 요청을 처리하지 못했습니다.');
     }
   }
 };
@@ -180,7 +180,7 @@ export function registerFileExplorer(add: (method: string, handler: Handler) => 
     const file = openBounded(request, catalog());
     if (file.kind === 'image') {
       const ext = path.extname(file.fullPath).toLowerCase();
-      if (!hasRasterHeader(ext, file.bytes)) throw error('이미지 파일 형식이 확장자와 맞지 않아.');
+      if (!hasRasterHeader(ext, file.bytes)) throw error('이미지 파일 형식이 확장자와 맞지 않습니다.');
       return { kind: 'image', path: file.relPath, dataUrl: 'data:' + IMAGE_MIME[ext] + ';base64,' + file.bytes.toString('base64') };
     }
     return { kind: 'text', path: file.relPath, text: decode(file.bytes).text, revision: revision(file.bytes) };
@@ -189,7 +189,7 @@ export function registerFileExplorer(add: (method: string, handler: Handler) => 
   add(RPC.write, (request: FileExplorerWriteRequest): FileExplorerWriteResult => friendly(() => {
     const text = request?.text;
     if (typeof text !== 'string' || INVALID_TEXT.test(text) || Buffer.byteLength(text, 'utf8') > FILE_EXPLORER_MAX_TEXT_BYTES) {
-      throw error('192 KiB 이하의 UTF-8 텍스트만 저장할 수 있어.');
+      throw error('192 KiB 이하의 UTF-8 텍스트만 저장할 수 있습니다.');
     }
     if (typeof request.revision !== 'string' || !/^[a-f0-9]{64}$/.test(request.revision)) throw conflict();
     const file = openBounded(request, catalog());
@@ -200,9 +200,9 @@ export function registerFileExplorer(add: (method: string, handler: Handler) => 
     const normalized = lineEndings ? text.replace(/\r?\n/g, '\r\n') : text;
     const content = Buffer.from(normalized, 'utf8');
     // Do not silently replace malformed JS Unicode sequences during UTF-8 save.
-    if (normalized !== content.toString('utf8')) throw error('올바르지 않은 유니코드 문자가 있어.');
+    if (normalized !== content.toString('utf8')) throw error('올바르지 않은 유니코드 문자가 있습니다.');
     const bytes = baseline.hasBOM ? Buffer.concat([BOM, content]) : content;
-    if (bytes.length > FILE_EXPLORER_MAX_TEXT_BYTES) throw error('192 KiB 이하의 UTF-8 텍스트만 저장할 수 있어.');
+    if (bytes.length > FILE_EXPLORER_MAX_TEXT_BYTES) throw error('192 KiB 이하의 UTF-8 텍스트만 저장할 수 있습니다.');
     if (bytes.equals(file.bytes)) return { revision: request.revision };
     const temp = path.join(path.dirname(file.fullPath), '.bddevcrew-edit-' + randomUUID() + '.tmp');
     let created = false;

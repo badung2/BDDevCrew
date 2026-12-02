@@ -108,7 +108,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         error: null,
       });
     } catch (err) {
-      set({ loading: false, error: err instanceof Error ? err.message : '워크플로우 정보를 불러오지 못했어.' });
+      set({ loading: false, error: err instanceof Error ? err.message : '워크플로우 정보를 불러오지 못했습니다.' });
     }
   },
 

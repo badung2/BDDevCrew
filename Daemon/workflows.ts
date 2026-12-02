@@ -238,8 +238,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const sql = openDb();
     const name = String(input.name || '').trim().slice(0, 80);
     const body = String(input.body || '').trim();
-    if (!name) throw new Error('작업 규칙 이름을 입력해 줘.');
-    if (!body) throw new Error('작업 규칙 본문은 비워둘 수 없어.');
+    if (!name) throw new Error('작업 규칙 이름을 입력해 주세요.');
+    if (!body) throw new Error('작업 규칙 본문은 비워둘 수 없습니다.');
     const description = String(input.description || '').trim().slice(0, 240);
     const now = Date.now();
     const existing = input.id ? getWorkflow(input.id) : null;
@@ -257,7 +257,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
   function deleteWorkflow(id: string): { deleted: boolean } {
     const existing = getWorkflow(id);
     if (!existing) return { deleted: false };
-    if (existing.isBuiltin) throw new Error('기본 제공 작업 규칙은 삭제할 수 없어. 초기화를 사용해 줘.');
+    if (existing.isBuiltin) throw new Error('기본 제공 작업 규칙은 삭제할 수 없습니다. 초기화를 사용해 주세요.');
     const sql = openDb();
     sql.prepare('DELETE FROM workflows WHERE id = ?').run(id);
     sql.prepare("UPDATE project_workflow_prefs SET workflow_id = 'default', updated_at = ? WHERE workflow_id = ?").run(Date.now(), id);
@@ -266,7 +266,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
 
   function resetWorkflow(id: string): WorkflowPack {
     const seed = DEFAULT_WORKFLOWS.find((w) => w.id === id);
-    if (!seed) throw new Error('초기화할 기본 작업 규칙을 찾지 못했어.');
+    if (!seed) throw new Error('초기화할 기본 작업 규칙을 찾지 못했습니다.');
     const now = Date.now();
     openDb().prepare('UPDATE workflows SET name = ?, description = ?, body = ?, updated_at = ? WHERE id = ?').run(seed.name, seed.description, seed.body, now, id);
     return getWorkflow(id)!;
@@ -332,7 +332,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       return getAgent(existing.id)!;
     }
     const name = String(input.name || '').trim().slice(0, 80);
-    if (!name) throw new Error('에이전트 이름을 입력해 줘.');
+    if (!name) throw new Error('에이전트 이름을 입력해 주세요.');
     let id = input.id && VALID_ID.test(input.id) ? input.id : slugifyId(name, 'agent');
     while (getAgent(id)) id = `${id.slice(0, 54)}-${Math.random().toString(36).slice(2, 6)}`;
     const description = String(input.description || '').trim().slice(0, 400);
@@ -348,10 +348,10 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
 
   function toggleAgent(id: string, enabled: boolean): WorkflowAgent {
     const existing = getAgent(id);
-    if (!existing) throw new Error('에이전트를 찾지 못했어.');
+    if (!existing) throw new Error('에이전트를 찾지 못했습니다.');
     if (existing.kind === 'lead') return existing;
     if (enabled && (!existing.harnessId || !existing.model)) {
-      throw new Error('하네스와 모델을 먼저 지정해야 에이전트를 활성화할 수 있어.');
+      throw new Error('하네스와 모델을 먼저 지정해야 에이전트를 활성화할 수 있습니다.');
     }
     openDb().prepare('UPDATE workflow_agents SET enabled = ?, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, Date.now(), id);
     return getAgent(id)!;
@@ -360,14 +360,14 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
   function deleteAgent(id: string): { deleted: boolean } {
     const existing = getAgent(id);
     if (!existing) return { deleted: false };
-    if (existing.isBuiltin) throw new Error('기본 제공 에이전트는 삭제할 수 없어. 초기화를 사용해 줘.');
+    if (existing.isBuiltin) throw new Error('기본 제공 에이전트는 삭제할 수 없습니다. 초기화를 사용해 주세요.');
     openDb().prepare('DELETE FROM workflow_agents WHERE id = ?').run(id);
     return { deleted: true };
   }
 
   function resetAgent(id: string): WorkflowAgent {
     const seed = DEFAULT_AGENTS.find((a) => a.id === id);
-    if (!seed) throw new Error('초기화할 기본 에이전트를 찾지 못했어.');
+    if (!seed) throw new Error('초기화할 기본 에이전트를 찾지 못했습니다.');
     openDb().prepare(
       "UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, allowed_mcps_json = '[]', allowed_skills_json = '[]', allowed_plugins_json = '[]', updated_at = ? WHERE id = ?"
     ).run(seed.name, seed.description, seed.instructions, seed.permission, Date.now(), id);

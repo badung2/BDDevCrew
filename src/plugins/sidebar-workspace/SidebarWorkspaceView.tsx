@@ -277,7 +277,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
       let rows: SessionSummary[];
       try {
         rows = await ctx.rpc.invoke<SessionSummary[]>(PROJECT_RPC.sessions, { hostId: catalogHostId, limit: sessionLimit });
-        if (!Array.isArray(rows)) throw new Error('세션 목록 응답이 올바르지 않아.');
+        if (!Array.isArray(rows)) throw new Error('세션 목록 응답이 올바르지 않습니다.');
         if (epoch !== sessionRefreshEpoch.current) return;
         setLegacySessions(false);
         setRecent({ hostId: catalogHostId, rows });
@@ -287,7 +287,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
           ?.replace(/^(?:Error: )?Error invoking remote method '[^']+': /, '').replace(/^Error: /, '');
         const unsupported = message === 'Unsupported daemon method' ||
           message === `[KernelRpcRouter] Unknown RPC method: ${PROJECT_RPC.sessions}`;
-        if (!unsupported && message !== '서버에서 요청을 처리하지 못했어. 데몬 오류 로그를 확인해 줘.') throw error;
+        if (!unsupported && message !== '서버에서 요청을 처리하지 못했습니다. 데몬 오류 로그를 확인해 주세요.') throw error;
         const status = await ctx.rpc.invoke<{ protocol?: number; projectSessions?: boolean }>('daemon:status');
         if (status?.protocol !== 1 || status.projectSessions !== undefined) throw error;
         if (epoch !== sessionRefreshEpoch.current) return;
@@ -309,7 +309,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
         }));
       }
     } catch (error) {
-      if (epoch === sessionRefreshEpoch.current) setSessionError((error as Error).message || '세션을 불러오지 못했어.');
+      if (epoch === sessionRefreshEpoch.current) setSessionError((error as Error).message || '세션을 불러오지 못했습니다.');
     } finally {
       if (epoch === sessionRefreshEpoch.current) setLoadingSessions(false);
     }
@@ -679,7 +679,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
         </div>
 
         {(catalogError || sessionError) && <p role="alert" className="px-2 py-1 text-xs text-red-500">{catalogError || sessionError}</p>}
-        {legacySessions && <p role="status" className="px-2 py-1 text-xs" style={{ color: 'var(--muted)' }}>서버를 업데이트하면 프로젝트의 전체 기록을 볼 수 있어.</p>}
+        {legacySessions && <p role="status" className="px-2 py-1 text-xs" style={{ color: 'var(--muted)' }}>서버를 업데이트하면 프로젝트의 전체 기록을 볼 수 있습니다.</p>}
         {catalogBusy && !serverProjects.length && <p className="px-2 py-1 text-xs">서버 프로젝트 불러오는 중…</p>}
         {serverProjects.length === 0 ? (
           <button
@@ -903,7 +903,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => { if (event.key === 'Escape') setConfirmDelete(null); }}>
             <h2 className="text-sm font-semibold">크루 목록에서 삭제</h2>
-            <p className="text-xs break-words">‘{confirmDelete.title}’ 세션은 숨긴 세션에도 표시되지 않아. 원본 하네스 대화는 지우지 않아.</p>
+            <p className="text-xs break-words">‘{confirmDelete.title}’ 세션은 숨긴 세션에도 표시되지 않습니다. 원본 하네스 대화는 지우지 않습니다.</p>
             {catalogError && <p role="alert" className="text-xs text-red-500">{catalogError}</p>}
             <div className="flex justify-end gap-2 text-xs">
               <button autoFocus type="button" className="cursor-pointer rounded px-3 py-1.5"

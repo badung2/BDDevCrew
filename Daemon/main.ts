@@ -83,7 +83,7 @@ async function main() {
     const { id, method } = msg as Required<Frame>;
     // Authentication and OS dialogs stay local. Remote uses accounts already signed in on host.
     if (!trustedLocal && (method.includes(':auth.') || (method.endsWith('.toggle') && !/^(workflow|bot|schedule):/.test(method)))) {
-      emit({ id, error: '이 설정은 서버에서 직접 변경해야 해.' });
+      emit({ id, error: '이 설정은 서버에서 직접 변경해야 합니다.' });
       return;
     }
     trace('RX', method);
@@ -93,9 +93,9 @@ async function main() {
     const response = await requests.run(key, () =>
       runtime.invoke(method, msg.payload, caller).then((value) => ({ id, value }), (error) => {
         writeError('daemon', method, error);
-        return { id, error: (trustedLocal || error instanceof WorkspacePathError) ? String(error?.message || '요청 실패').slice(0, 240) : '서버에서 요청을 처리하지 못했어. 데몬 오류 로그를 확인해 줘.' };
+        return { id, error: (trustedLocal || error instanceof WorkspacePathError) ? String(error?.message || '요청 실패').slice(0, 240) : '서버에서 요청을 처리하지 못했습니다. 데몬 오류 로그를 확인해 주세요.' };
       }),
-      () => ({ id, error: '서버에 처리 중인 요청이 너무 많아.' }));
+      () => ({ id, error: '서버에 처리 중인 요청이 너무 많습니다.' }));
     trace('TX', method, 'error' in response ? 'error' : 'ok');
     emit(response);
   };
@@ -157,7 +157,7 @@ async function main() {
     }
   } catch (err) {
     writeError('daemon', 'mobile-init', err);
-    console.error('BDDevCrew 휴대폰 접속이 비활성화됐어. 보호된 설정과 앱 파일을 확인해 줘.');
+    console.error('BDDevCrew 휴대폰 접속이 비활성화되었습니다. 보호된 설정과 앱 파일을 확인해 주세요.');
   }
   const server = http.createServer((req, res) => {
     if (mobile && (req.url === '/mobile' || req.url?.startsWith('/mobile/'))) { void mobile.handle(req, res); }

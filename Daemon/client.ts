@@ -81,7 +81,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
         (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && url.hostname === '127.0.0.1'))) {
       throw new Error('보안 연결은 wss:// 주소만 허용해.');
     }
-    if (pairingCode?.length !== 43 || !/^[A-Za-z0-9_-]+$/.test(pairingCode)) throw new Error('BDDEVCREW_PAIRING_CODE가 없거나 유효하지 않아.');
+    if (pairingCode?.length !== 43 || !/^[A-Za-z0-9_-]+$/.test(pairingCode)) throw new Error('BDDEVCREW_PAIRING_CODE가 없거나 유효하지 않습니다.');
     const WS = require('ws');
     const headers: Record<string, string> = { Authorization: 'Bearer ' + pairingCode };
     const connection = new WS(url, { headers, maxPayload: 16 * 1024 * 1024,
@@ -101,8 +101,8 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
       connection.on('unexpected-response', (_request: unknown, response: {statusCode?: number; destroy: () => void}) => {
         const status = response.statusCode;
         const denied = status === 401 || status === 403;
-        failProbe(denied ? `인증이 거부됐어 (HTTP ${status}). 서버 콘솔의 페어링 코드를 확인해 줘.`
-          : status && status >= 300 && status < 400 ? '서버 주소가 다른 곳으로 이동했어. WSS 주소를 확인해 줘.'
+        failProbe(denied ? `인증이 거부됐어 (HTTP ${status}). 서버 콘솔의 페어링 코드를 확인해 주세요.`
+          : status && status >= 300 && status < 400 ? '서버 주소가 다른 곳으로 이동했어. WSS 주소를 확인해 주세요.'
           : `데몬 연결이 거부됐어 (HTTP ${status ?? '?'}).`);
         response.destroy();
         connection.terminate();
@@ -110,7 +110,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
     }
     connection.on('error', (err: unknown) => {
       if (!verifyOnly) writeError('ui', 'remote-socket', err);
-      else if (!probeError) failProbe('데몬에 연결하지 못했어. 주소와 네트워크를 확인해 줘.');
+      else if (!probeError) failProbe('데몬에 연결하지 못했습니다. 주소와 네트워크를 확인해 주세요.');
     });
     connection.on('close', () => {
       if (socket !== connection) return;
@@ -140,7 +140,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
     child.on('exit', () => {
       ready = false;
       for (const l of listeners) l('daemon:disconnected', {});
-      for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('로컬 데몬이 종료됐어.')); }
+      for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('로컬 데몬이 종료되었습니다.')); }
       pending.clear();
     });
   }
@@ -148,8 +148,8 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
   function invoke(method: string, payload?: unknown, timeout = method === 'pane-chat:translateThinking' ? 120_000 : 30_000) {
     return new Promise<unknown>((resolve, reject) => {
       if (probeError) { reject(probeError); return; }
-      if (!ready && notifications.has(method)) { reject(new Error('데몬이 연결된 뒤 다시 입력해 줘.')); return; }
-      if (closed || pending.size >= 128) { reject(new Error('데몬 연결이 없거나 요청이 너무 많아.')); return; }
+      if (!ready && notifications.has(method)) { reject(new Error('데몬이 연결된 뒤 다시 입력해 주세요.')); return; }
+      if (closed || pending.size >= 128) { reject(new Error('데몬 연결이 없거나 요청이 너무 많습니다.')); return; }
       const id = randomUUID();
       const frame = { id, method, payload };
       const timer = setTimeout(() => {
@@ -171,7 +171,7 @@ export async function startDaemonClient(target?: RemoteTarget, verifyOnly = fals
       if (reconnect) clearTimeout(reconnect);
       if (socket) socket.close();
       if (child?.connected) child.disconnect();
-      for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('UI가 종료됐어.')); }
+      for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('UI가 종료되었습니다.')); }
       pending.clear();
     },
   };

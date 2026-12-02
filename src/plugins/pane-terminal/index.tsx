@@ -202,7 +202,7 @@ function createTerminalComponent(ctx: DeskClientContext): React.FC<PaneComponent
     useEffect(() => {
       if (!daemonOwned) return;
       const loadShells = () => void ctx.rpc.invoke<typeof shells>('pane-terminal:shells')
-        .then(setShells).catch(() => setInventoryError('서버 셸을 조회하지 못했어.'));
+        .then(setShells).catch(() => setInventoryError('서버 셸을 조회하지 못했습니다.'));
       loadShells();
       const off = ctx.bus.subscribe('daemon:reconnected', loadShells);
       return () => { void off(); };
@@ -213,10 +213,10 @@ function createTerminalComponent(ctx: DeskClientContext): React.FC<PaneComponent
       let disposed = false;
       const loadTerminals = () => void ctx.rpc.invoke<typeof inventory>('pane-terminal:list')
         .then((value) => { if (!disposed) setInventory(value); })
-        .catch(() => { if (!disposed) setInventoryError('서버 터미널을 조회하지 못했어.'); });
+        .catch(() => { if (!disposed) setInventoryError('서버 터미널을 조회하지 못했습니다.'); });
       const loadPorts = () => void ctx.rpc.invoke<typeof ports>('pane-terminal:ports')
         .then((value) => { if (!disposed) setPorts(value); })
-        .catch(() => { if (!disposed) setInventoryError('서버 리스닝 포트를 조회하지 못했어.'); });
+        .catch(() => { if (!disposed) setInventoryError('서버 리스닝 포트를 조회하지 못했습니다.'); });
       loadTerminals();
       loadPorts();
       const offInventory = ctx.bus.subscribe('terminal:inventory', loadTerminals);
@@ -335,8 +335,8 @@ function createTerminalComponent(ctx: DeskClientContext): React.FC<PaneComponent
               cols: term.cols || 80, rows: term.rows || 24, attachOnly, projectId });
           if (disposed || requestEpoch !== epoch) return;
           if (!res?.ok) {
-            setTerminalError(res?.missing ? '서버에서 실행 중이던 터미널이 없어. 필요하면 새로 시작해 줘.' :
-              res?.error ?? '터미널을 시작하지 못했어.');
+            setTerminalError(res?.missing ? '서버에서 실행 중이던 터미널이 없습니다. 필요하면 새로 시작해 주세요.' :
+              res?.error ?? '터미널을 시작하지 못했습니다.');
             return;
           }
           if (reconnect) term.reset();

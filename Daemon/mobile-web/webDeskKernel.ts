@@ -256,11 +256,11 @@ export async function createWebDeskKernelBridge(options: {
         return;
       }
       if (!ready && NOTIFY_METHODS.has(method)) {
-        reject(new Error('데몬이 연결된 뒤 다시 입력해 줘.'));
+        reject(new Error('데몬이 연결된 뒤 다시 입력해 주세요.'));
         return;
       }
       if (pending.size >= 128) {
-        reject(new Error('요청이 너무 많아. 잠시 후 다시 시도해 줘.'));
+        reject(new Error('요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.'));
         return;
       }
       const id = randomUuid();
@@ -445,13 +445,13 @@ export async function createWebDeskKernelBridge(options: {
 
       if (closed) return;
       if (ev.code === 4001) {
-        setConnection({ state: 'unauthorized', error: '세션이 만료됐어. 다시 페어링해 줘.' });
+        setConnection({ state: 'unauthorized', error: '세션이 만료되었습니다. 다시 페어링해 주세요.' });
         onUnauthorized?.();
         if (initialReadyReject) {
           const rej = initialReadyReject;
           initialReadyResolve = null;
           initialReadyReject = null;
-          rej(new Error('세션이 만료됐어.'));
+          rej(new Error('세션이 만료되었습니다.'));
         }
         return;
       }
@@ -772,7 +772,7 @@ export async function createWebDeskKernelBridge(options: {
             await handleRpc('kernel:config:update', { pluginId: cmd.pluginId, patch: cmd.patch });
             return { ok: true };
           }
-          return { ok: false, error: '이 작업은 데스크톱 앱에서 실행해 줘.' };
+          return { ok: false, error: '이 작업은 데스크톱 앱에서 실행해 주세요.' };
         } catch (err) {
           return { ok: false, error: (err as Error).message };
         }

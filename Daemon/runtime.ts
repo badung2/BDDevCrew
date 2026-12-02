@@ -140,7 +140,7 @@ export async function createRuntime(publish: Publish) {
     const get = () => config.getPluginConfig(id);
     const allow = (name: string, fn: Handler) => {
       methods.set(name, (p, caller) => {
-        if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new Error('하네스가 비활성화되어 있어.');
+        if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new Error('하네스가 비활성화되어 있습니다.');
         if (name === id + ':prompt.send') {
           const botId = typeof p?.tabSessionId === 'string' ? botIdFromHomeSession(p.tabSessionId) : null;
           if (typeof p?.tabSessionId === 'string' && (!p.isSubagent || botId)) {
@@ -351,7 +351,7 @@ export async function createRuntime(publish: Publish) {
   });
   methods.set('daemon:agent-accounts.select', async ({ pluginId, profileId }) => {
     const field = accountField(pluginId);
-    if (!field || typeof profileId !== 'string') throw new Error('이 하네스는 서버 계정 전환을 지원하지 않아.');
+    if (!field || typeof profileId !== 'string') throw new Error('이 하네스는 서버 계정 전환을 지원하지 않습니다.');
     const item = serverAccountProfiles(pluginId, config.getPluginConfig(pluginId)).find(({ id }) => id === profileId);
     if (!item) throw new Error('서버에 등록되지 않은 계정 프로필이야.');
     if (!item.active) await config.updatePluginConfig(pluginId, { [field]: item.root });
@@ -359,14 +359,14 @@ export async function createRuntime(publish: Publish) {
   });
   methods.set('daemon:agent-settings.update', async ({ pluginId, patch }) => {
     if (!isAgentSetting(pluginId) || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
-      throw new Error('이 설정은 데몬에서 변경할 수 없어.');
+      throw new Error('이 설정은 데몬에서 변경할 수 없습니다.');
     }
     if (accountField(pluginId) && Object.hasOwn(patch, accountField(pluginId)!)) {
-      throw new Error('계정은 서버에 등록한 프로필 목록에서 선택해 줘.');
+      throw new Error('계정은 서버에 등록한 프로필 목록에서 선택해 주세요.');
     }
     const validated = agentConfig(pluginId, patch);
     if (Object.keys(validated).length !== Object.keys(patch || {}).length) {
-      throw new Error('하네스 설정 값이 올바르지 않아.');
+      throw new Error('하네스 설정 값이 올바르지 않습니다.');
     }
     return agentConfig(pluginId, await config.updatePluginConfig(pluginId, validated));
   });

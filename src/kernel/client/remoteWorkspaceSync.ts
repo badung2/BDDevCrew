@@ -64,10 +64,10 @@ export function createRemoteWorkspaceSync(apply: Apply, error: (status: string |
         const changedWhilePending = queued !== undefined;
         queued = undefined;
         accept(snapshot);
-        error(changedWhilePending ? '다른 작업 화면의 변경을 받아왔어. 저장되지 않은 변경은 다시 적용해 줘.' : null);
+        error(changedWhilePending ? '다른 작업 화면의 변경을 받아왔어. 저장되지 않은 변경은 다시 적용해 주세요.' : null);
       } else error(null);
     } catch {
-      error('서버의 열린 작업을 동기화하지 못했어.');
+      error('서버의 열린 작업을 동기화하지 못했습니다.');
     } finally {
       refreshing = false;
       if (retryRefresh) { retryRefresh = false; void refresh(); }
@@ -102,7 +102,7 @@ export function createRemoteWorkspaceSync(apply: Apply, error: (status: string |
       if (!result.accepted) {
         queued = undefined;
         accept(result);
-        error('다른 작업 화면의 변경을 받아왔어. 저장되지 않은 변경은 다시 적용해 줘.');
+        error('다른 작업 화면의 변경을 받아왔어. 저장되지 않은 변경은 다시 적용해 주세요.');
       } else {
         revision = result.revision;
         error(null);
@@ -110,7 +110,7 @@ export function createRemoteWorkspaceSync(apply: Apply, error: (status: string |
     } catch {
       // A delayed write may have reached the host. Do not repeat it against a newer revision.
       queued = undefined;
-      error('서버의 열린 작업을 저장하지 못했어. 연결 복구 후 다시 확인해 줘.');
+      error('서버의 열린 작업을 저장하지 못했습니다. 연결 복구 후 다시 확인해 주세요.');
     } finally {
       sending = false;
       if (retryRefresh || (missedRevision && missedRevision !== revision)) {
@@ -135,7 +135,7 @@ export function createRemoteWorkspaceSync(apply: Apply, error: (status: string |
       revision = snapshot.revision;
       if (snapshot.workspace) lastLocal = withLocalPresentation(snapshot.workspace, lastLocal);
     } catch {
-      error('서버의 열린 작업을 불러오지 못했어. 연결 복구 후 다시 확인해 줘.');
+      error('서버의 열린 작업을 불러오지 못했습니다. 연결 복구 후 다시 확인해 주세요.');
     }
     bridge.bus.subscribe('workspace:remote-changed', ({ payload }) => {
       const changed = (payload as { revision?: string })?.revision;
@@ -156,7 +156,7 @@ export function createRemoteWorkspaceSync(apply: Apply, error: (status: string |
       if (prior && JSON.stringify(projectWorkspace(prior)) === JSON.stringify(candidate)) return;
       queued = candidate;
     }
-    catch { error('열린 작업 데이터가 올바르지 않거나 너무 커서 서버에 저장하지 못했어.'); return; }
+    catch { error('열린 작업 데이터가 올바르지 않거나 너무 커서 서버에 저장하지 못했습니다.'); return; }
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { void send(); }, 120);
   }

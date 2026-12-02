@@ -227,7 +227,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
         setPluginConfig(pluginId, saved);
       } catch {
         setPluginConfig(pluginId, prev);
-        setSaveError('설정을 저장하지 못했어. 데몬 연결을 확인해 줘.');
+        setSaveError('설정을 저장하지 못했습니다. 데몬 연결을 확인해 주세요.');
       }
     };
 

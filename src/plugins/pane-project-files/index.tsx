@@ -43,7 +43,7 @@ const editorStyle = {
 } as const;
 const normalizeLines = (text: string) => text.replace(/\r\n?/g, '\n');
 const isImage = (file: FileExplorerEntry) => /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(file.name);
-const message = (error: unknown) => error instanceof Error ? error.message : '파일 요청을 처리하지 못했어.';
+const message = (error: unknown) => error instanceof Error ? error.message : '파일 요청을 처리하지 못했습니다.';
 
 function FileTree({ path, dirs, expanded, selected, toggle, open, refresh }: {
   path: string;
@@ -69,7 +69,7 @@ function FileTree({ path, dirs, expanded, selected, toggle, open, refresh }: {
       const glyph = directory ? isExpanded ? FolderOpen : Folder : isImage(entry) ? Image : File;
       const Glyph = glyph;
       return <li key={entry.path}>
-        <button type="button" title={entry.openable ? entry.path : '이 파일은 미리보기를 지원하지 않아.'}
+        <button type="button" title={entry.openable ? entry.path : '이 파일은 미리보기를 지원하지 않습니다.'}
           onClick={() => directory ? toggle(entry.path) : open(entry.path)}
           aria-expanded={directory ? isExpanded : undefined} aria-current={selected === entry.path ? 'true' : undefined}
           disabled={!entry.openable}
@@ -320,7 +320,7 @@ function ProjectFilesSelection({ groupId, tab, ctx }: ProjectFilesProps) {
           <button type="button" className={button} style={divider} onClick={() => setRetry((value) => value + 1)}>다시 시도</button>
         </div>
         : !projects ? <p role="status" className="text-xs">프로젝트를 불러오는 중…</p>
-        : projects.length === 0 ? <p role="status" className="text-xs">등록된 프로젝트가 없어. 왼쪽 프로젝트 목록에서 폴더를 추가해.</p>
+        : projects.length === 0 ? <p role="status" className="text-xs">등록된 프로젝트가 없습니다. 왼쪽 프로젝트 목록에서 폴더를 추가해.</p>
         : <ul className="space-y-1.5">{projects.map((project) => <li key={project.id}>
           <button type="button" className={`${button} w-full min-w-0 text-left`} style={divider} onClick={() => open(project)} title={project.path}>
             <Folder size={15} aria-hidden="true" className="shrink-0" />

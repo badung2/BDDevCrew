@@ -675,7 +675,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
   const addAttachments = (paths: string[]) => {
     if (hostId && paths.some((file) => !attachedImages.includes(file)) && attachedImages.length >= MAX_CHAT_ATTACHMENTS) {
-      setFileStatus('한 번에 12개까지만 첨부할 수 있어.');
+      setFileStatus('한 번에 12개까지만 첨부할 수 있습니다.');
       return;
     }
     setAttachedImages((prev) => {
@@ -687,7 +687,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const uploadRemote = async (files: Array<{ blob: Blob; name: string }>) => {
     if (!hostId || files.length === 0) return;
     if (uploadRef.current) {
-      setFileStatus('진행 중인 업로드가 끝난 뒤 다시 첨부해 줘.');
+      setFileStatus('진행 중인 업로드가 끝난 뒤 다시 첨부해 주세요.');
       return;
     }
     const controller = new AbortController();
@@ -713,7 +713,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
         }
       }
       if (!controller.signal.aborted && failed) {
-        setFileStatus(`첨부 ${failed}개를 올리지 못했어. 파일당 20 MiB, 채팅당 12개 제한과 서버 연결을 확인해 줘.`);
+        setFileStatus(`첨부 ${failed}개를 올리지 못했습니다. 파일당 20 MiB, 채팅당 12개 제한과 서버 연결을 확인해 주세요.`);
       }
     } finally {
       if (uploadRef.current === controller) {
@@ -1027,7 +1027,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
         }
       }
       if (files.length) await uploadRemote(files);
-      else setFileStatus('로컬 폴더나 파일 링크는 전송하지 않아. 파일을 직접 놓거나 서버 폴더를 선택해 줘.');
+      else setFileStatus('로컬 폴더나 파일 링크는 전송하지 않습니다. 파일을 직접 놓거나 서버 폴더를 선택해 주세요.');
       return;
     }
 

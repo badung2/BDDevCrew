@@ -61,10 +61,10 @@ export function createManagement() {
     async setAgyPluginEnabled(input: unknown) {
       const { assetId, enabled } = (input ?? {}) as { assetId?: unknown; enabled?: unknown };
       if (typeof assetId !== 'string' || !AGY_PLUGIN_ID.test(assetId) || typeof enabled !== 'boolean') {
-        throw new Error('올바른 서버 플러그인 상태를 지정해 줘.');
+        throw new Error('올바른 서버 플러그인 상태를 지정해 주세요.');
       }
       const provider = providers.get(BUILTIN_PLUGIN_IDS.AGENT_AGY);
-      if (!provider?.toggleAsset) throw new Error('서버에서 이 플러그인을 제어할 수 없어.');
+      if (!provider?.toggleAsset) throw new Error('서버에서 이 플러그인을 제어할 수 없습니다.');
       if (changing) throw new Error('서버에서 다른 플러그인 상태를 변경 중이야.');
       changing = true;
       try {
@@ -74,7 +74,7 @@ export function createManagement() {
         if (!asset) throw new Error('전환할 수 있는 서버 설치 플러그인이 아니야.');
         if (asset.enabled === enabled) return { enabled, changed: false };
         const result = await provider.toggleAsset({ assetId, enabled, scope: 'global' });
-        if (!result.ok) throw new Error('서버 하네스가 플러그인 상태를 바꾸지 못했어.');
+        if (!result.ok) throw new Error('서버 하네스가 플러그인 상태를 바꾸지 못했습니다.');
         const next = (await provider.scanAssets()).assets.find((item) => item.id === assetId && canChange(provider, item));
         if (next?.enabled !== enabled) throw new Error('서버 재조회에서 새 플러그인 상태가 확인되지 않았어.');
         return { enabled, changed: true };

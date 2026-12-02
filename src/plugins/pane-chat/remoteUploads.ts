@@ -16,7 +16,7 @@ export async function uploadChatFile(
       const chunk = file.slice(offset, offset + CHAT_UPLOAD_CHUNK_BYTES, 'application/octet-stream');
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onerror = () => reject(new Error('첨부 파일을 읽지 못했어.'));
+        reader.onerror = () => reject(new Error('첨부 파일을 읽지 못했습니다.'));
         reader.onload = () => resolve(String(reader.result).split(',')[1]);
         reader.readAsDataURL(chunk);
       });

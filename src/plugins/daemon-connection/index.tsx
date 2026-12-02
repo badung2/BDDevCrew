@@ -21,7 +21,7 @@ function useConnection(invoke: Rpc) {
     let mounted = true;
     const refresh = () => void invoke<Connection>('daemon-connection:get').then((value) => {
       if (mounted) setStatus(value);
-    }).catch(() => { if (mounted) setNote('연결 설정을 읽지 못했어.'); });
+    }).catch(() => { if (mounted) setNote('연결 설정을 읽지 못했습니다.'); });
     refresh();
     window.addEventListener(changed, refresh);
     return () => { mounted = false; window.removeEventListener(changed, refresh); };
@@ -77,7 +77,7 @@ export function DaemonHostPicker({ invoke }: { invoke: Rpc }) {
             disabled={busy} onClick={async () => {
               if (host.id === status.activeId || await apply({ action: 'select', id: host.id })) setOpen(false);
             }}><span className="w-4">{host.id === status.activeId && <Check size={14} />}</span><span className="truncate">{host.name}</span></button>)}
-          {filtered.length === 0 && <p className="px-2 py-1 text-xs text-[var(--muted)]">일치하는 호스트가 없어.</p>}
+          {filtered.length === 0 && <p className="px-2 py-1 text-xs text-[var(--muted)]">일치하는 호스트가 없습니다.</p>}
         </div>
         {(busy || note) && <p role="status" className="px-2 py-1 text-xs text-[var(--muted)]">{busy ? '연결 확인 중…' : note}</p>}
       </div>}

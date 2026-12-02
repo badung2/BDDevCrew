@@ -28,29 +28,29 @@ export function ServerManagement({ invoke, hostId, hostName }: { invoke: Rpc; ho
   useEffect(() => {
     let alive = true;
     void load().then((result) => { if (alive) setReply(result); }).catch(() => {
-      if (alive) setNote('서버 관리 정보를 읽지 못했어.');
+      if (alive) setNote('서버 관리 정보를 읽지 못했습니다.');
     });
     return () => { alive = false; };
   }, [load]);
   const refresh = async () => {
     setBusy(true); setProgress('read'); setNote('');
     try { setReply(await load()); }
-    catch { setNote('서버 관리 정보를 새로 읽지 못했어.'); }
+    catch { setNote('서버 관리 정보를 새로 읽지 못했습니다.'); }
     finally { setBusy(false); setProgress(undefined); }
   };
   const toggle = async (assetId: string, name: string, enabled: boolean) => {
-    if (!window.confirm(`${hostName}의 Antigravity 전역 플러그인 ‘${name}’을 ${enabled ? '활성화' : '비활성화'}할까? 이 서버의 다른 Antigravity 세션에도 영향을 줄 수 있어.`)) return;
+    if (!window.confirm(`${hostName}의 Antigravity 전역 플러그인 ‘${name}’을 ${enabled ? '활성화' : '비활성화'}할까? 이 서버의 다른 Antigravity 세션에도 영향을 줄 수 있습니다.`)) return;
     setBusy(true); setProgress('write'); setNote('');
     let result: Reply<{ enabled: boolean; changed: boolean }> | undefined;
     try {
       result = await invoke<Reply<{ enabled: boolean; changed: boolean }>>('daemon-management:agy-plugin-set', { hostId, assetId, enabled });
       if (result.supported) setNote(result.data.changed ? '서버에서 새 상태를 확인했어.' : '서버가 이미 그 상태야.');
-      else setNote('이 데몬 버전은 관리 기능을 지원하지 않아.');
+      else setNote('이 데몬 버전은 관리 기능을 지원하지 않습니다.');
     } catch {
-      setNote('변경 결과를 확인하지 못했어. 현재 서버 상태를 다시 읽을게.');
+      setNote('변경 결과를 확인하지 못했습니다. 현재 서버 상태를 다시 읽을게.');
     }
     try { setReply(await load()); }
-    catch { setNote(result?.supported ? '서버에서 변경은 확인했지만 목록을 갱신하지 못했어.' : '변경 결과와 새 목록을 확인하지 못했어.'); }
+    catch { setNote(result?.supported ? '서버에서 변경은 확인했지만 목록을 갱신하지 못했습니다.' : '변경 결과와 새 목록을 확인하지 못했습니다.'); }
     finally { setBusy(false); setProgress(undefined); }
   };
   const status = reply?.supported ? reply.data : undefined;
@@ -63,7 +63,7 @@ export function ServerManagement({ invoke, hostId, hostName }: { invoke: Rpc; ho
     </div>
     {(note || progress || !reply) && <p role="status" className="text-xs text-[var(--muted)]">
       {progress === 'write' ? '서버 플러그인 상태 확인 중…' : progress === 'read' ? '서버 상태 읽는 중…' : note || '서버 관리 정보 읽는 중…'}</p>}
-    {reply?.supported === false && <p>이 데몬 버전은 서버 상태 및 자산 관리를 지원하지 않아.</p>}
+    {reply?.supported === false && <p>이 데몬 버전은 서버 상태 및 자산 관리를 지원하지 않습니다.</p>}
     {status && <>
       <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 rounded-md border border-[var(--border)] p-3">
         <dt>실행 버전</dt><dd>{status.version} · {status.platform}/{status.arch}</dd>
@@ -77,7 +77,7 @@ export function ServerManagement({ invoke, hostId, hostName }: { invoke: Rpc; ho
       <div className="space-y-2">
         {status.inventory.map((adapter) => <details key={adapter.id} className="rounded-md border border-[var(--border)] p-3">
           <summary className="cursor-pointer font-medium">{adapter.name}{'error' in adapter ? ' · 조회 실패' : ` · 자산 ${adapter.total}개`}</summary>
-          {'error' in adapter ? <p className="mt-2">서버에서 이 하네스의 자산을 읽지 못했어.</p> : <>
+          {'error' in adapter ? <p className="mt-2">서버에서 이 하네스의 자산을 읽지 못했습니다.</p> : <>
             <p className="mt-2 text-xs text-[var(--muted)]">서버 전역·기본 자산. 검색 시각 {new Date(adapter.scannedAt).toLocaleString()}.</p>
             {adapter.total > adapter.assets.length && <p className="text-xs text-[var(--muted)]">상위 {adapter.assets.length}개만 표시해.</p>}
             {adapter.assets.length === 0 ? <p className="mt-2">조회된 자산 없음.</p> : <ul className="mt-1 max-h-80 divide-y divide-[var(--border)] overflow-auto">

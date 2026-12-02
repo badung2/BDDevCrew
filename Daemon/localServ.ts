@@ -25,7 +25,7 @@ function readEndpoint(): Endpoint | null {
   catch (error) { if (missing(error)) return null; throw error; }
   const e: Endpoint = JSON.parse(text);
   if (!Number.isInteger(e.pid) || e.pid <= 0 || (e.port !== null && (!Number.isInteger(e.port) || e.port < 1024 || e.port > 65535)) || !/^[A-Za-z0-9_-]{43}$/.test(e.key)) {
-    throw new Error('크루의 로컬 서버 등록 정보가 올바르지 않아.');
+    throw new Error('크루의 로컬 서버 등록 정보가 올바르지 않습니다.');
   }
   return e;
 }
@@ -94,6 +94,6 @@ export async function getLocalServ() {
   });
   const late = activeEndpoint(readEndpoint());
   if (late) return late;
-  if (busy) throw new Error('크루 서버 포트가 이미 사용 중이야. 같은 Windows 계정에서 최신 크루 서버로 다시 시작해 줘.');
+  if (busy) throw new Error('크루 서버 포트가 이미 사용 중이야. 같은 Windows 계정에서 최신 크루 서버로 다시 시작해 주세요.');
   return null;
 }

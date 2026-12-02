@@ -33,8 +33,8 @@ class MobileError extends Error {
 }
 
 const deny = () => new MobileError(403, 'DENIED', '허용되지 않은 요청이야.');
-const bad = () => new MobileError(400, 'BAD_REQUEST', '요청 형식이 올바르지 않아.');
-const limited = () => new MobileError(429, 'RATE_LIMIT', '요청이 많아. 잠시 뒤에 다시 해 줘.');
+const bad = () => new MobileError(400, 'BAD_REQUEST', '요청 형식이 올바르지 않습니다.');
+const limited = () => new MobileError(429, 'RATE_LIMIT', '요청이 많습니다. 잠시 뒤에 다시 해 주세요.');
 
 const sameSecret = (received: unknown, expected: string): boolean => {
   if (typeof received !== 'string' || !expected) return false;
@@ -305,7 +305,7 @@ export function createMobileHttp(options: {
         }
 
         if (req.method !== 'POST' || (route !== 'api/pair' && route !== 'api/logout')) {
-          throw new MobileError(404, 'NOT_FOUND', '이 주소는 사용할 수 없어.');
+          throw new MobileError(404, 'NOT_FOUND', '이 주소는 사용할 수 없습니다.');
         }
 
         if (route === 'api/pair') {
@@ -324,7 +324,7 @@ export function createMobileHttp(options: {
           const suppliedCode = typeof params.code === 'string' ? params.code.trim() : '';
           const matched = validCodes.some((expected) => sameSecret(suppliedCode, expected));
           if (!matched) {
-            throw new MobileError(401, 'NOT_PAIRED', '페어링 코드가 맞지 않아.');
+            throw new MobileError(401, 'NOT_PAIRED', '페어링 코드가 맞지 않습니다.');
           }
 
           if (verified) revokeSid(verified.sid);
@@ -350,7 +350,7 @@ export function createMobileHttp(options: {
         if (err instanceof MobileError) {
           json(res, err.status, { error: { code: err.code, message: err.message } });
         } else {
-          json(res, 500, { error: { code: 'INTERNAL', message: '서버가 요청을 처리하지 못했어.' } });
+          json(res, 500, { error: { code: 'INTERNAL', message: '서버가 요청을 처리하지 못했습니다.' } });
         }
       }
     },

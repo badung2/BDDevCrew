@@ -160,7 +160,30 @@ function A2uiLoadingCard() {
   );
 }
 
-export function AssistantAnswer({ text, canRenderA2ui, streaming = false, hideSurfaces = false, cwd, remote, browser = false, onClick, onA2uiAction, onPin }: {
+function stripVisibleCrewTitle(raw: string): string {
+  if (!raw.includes('<title>')) return raw;
+  const lines = raw.split(/\r?\n/);
+  let inFence = false;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (!inFence) {
+      const stripped = line.replace(/^\s*(?:#{1,3}\s+|\*\*|`)?<title>[^<>\r\n]*<\/title>(?:\*\*|`)?\s*$/g, '');
+      if (stripped !== line) {
+        if (stripped.trim()) out.push(stripped);
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out.join('\n').replace(/^\n+/, '');
+}
+
+export function AssistantAnswer({ text: rawText, canRenderA2ui, streaming = false, hideSurfaces = false, cwd, remote, browser = false, onClick, onA2uiAction, onPin }: {
   text: string;
   canRenderA2ui: boolean;
   streaming?: boolean;
@@ -172,6 +195,7 @@ export function AssistantAnswer({ text, canRenderA2ui, streaming = false, hideSu
   onA2uiAction?: (action: A2uiAction) => void;
   onClick: React.MouseEventHandler<HTMLDivElement>;
 }) {
+  const text = useMemo(() => stripVisibleCrewTitle(rawText), [rawText]);
   const segments = useMemo(() => /a2ui/i.test(text)
     ? parseA2uiFences(text, { streaming }) : [{ type: 'text' as const, text }], [text, streaming]);
   const orderedSegments = useMemo(() => {

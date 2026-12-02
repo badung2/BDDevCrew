@@ -568,15 +568,48 @@ export class AgyPluginBridge {
     if (!canReuseBinding || !binding) {
       let sessionId: string | null = null;
       let resumedModels: AgyModelOption[] | null = null;
+      const disabledTools = [
+        'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
+        ...(req.readOnlyGuard ? ['create_file', 'edit_file', 'write_file', 'run_command'] : []),
+      ];
+      const mcpServers = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
+        ? [{
+            name: 'crew_orchestrator',
+            command: process.execPath,
+            args: [req.crewMcpBridgePath],
+            env: [
+              { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+              { name: 'CREW_MCP_URL', value: req.crewMcpUrl },
+              { name: 'CREW_MCP_TOKEN', value: req.crewMcpToken },
+            ],
+          }]
+        : [];
+      const agyMeta: Record<string, unknown> = {
+        disabledTools,
+        ...(req.systemPromptAppend ? { systemPrompt: { append: req.systemPromptAppend } } : {}),
+        ...(mcpServers.length > 0 ? { eagerMcpServers: ['crew_orchestrator'] } : {}),
+      };
 
       if (req.agyConversationId) {
         try {
-          const res = (await this.sendRequest(daemon, 'session/resume', {
-            sessionId: req.agyConversationId,
-            cwd,
-            ...(addDirs.length > 0 ? { additionalDirectories: addDirs } : {}),
-            mcpServers: [],
-          })) as Record<string, unknown>;
+          let res: Record<string, unknown>;
+          try {
+            res = (await this.sendRequest(daemon, 'session/resume', {
+              sessionId: req.agyConversationId,
+              cwd,
+              ...(addDirs.length > 0 ? { additionalDirectories: addDirs } : {}),
+              mcpServers,
+              _meta: { antigravity: agyMeta },
+            })) as Record<string, unknown>;
+          } catch (metaErr) {
+            if (isAuthRequiredError(metaErr)) throw metaErr;
+            res = (await this.sendRequest(daemon, 'session/resume', {
+              sessionId: req.agyConversationId,
+              cwd,
+              ...(addDirs.length > 0 ? { additionalDirectories: addDirs } : {}),
+              mcpServers: [],
+            })) as Record<string, unknown>;
+          }
           if (typeof res?.sessionId === 'string' && res.sessionId !== req.agyConversationId) {
             return { ok: false, error: 'Antigravity가 다른 대화 ID를 반환했습니다. 새 대화를 만들지 않았습니다.' };
           }
@@ -596,27 +629,6 @@ export class AgyPluginBridge {
       }
 
       if (!sessionId) {
-        const disabledTools = [
-          'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
-          ...(req.readOnlyGuard ? ['create_file', 'edit_file', 'write_file', 'run_command'] : []),
-        ];
-        const mcpServers = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
-          ? [{
-              name: 'crew_orchestrator',
-              command: process.execPath,
-              args: [req.crewMcpBridgePath],
-              env: [
-                { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
-                { name: 'CREW_MCP_URL', value: req.crewMcpUrl },
-                { name: 'CREW_MCP_TOKEN', value: req.crewMcpToken },
-              ],
-            }]
-          : [];
-        const agyMeta: Record<string, unknown> = {
-          disabledTools,
-          ...(req.systemPromptAppend ? { systemPrompt: { append: req.systemPromptAppend } } : {}),
-          ...(mcpServers.length > 0 ? { eagerMcpServers: ['crew_orchestrator'] } : {}),
-        };
         try {
           let res: Record<string, unknown>;
           try {

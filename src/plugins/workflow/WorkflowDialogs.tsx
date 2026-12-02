@@ -28,7 +28,7 @@ export const WorkRuleDialog: React.FC<{
     e.target.value = '';
     if (!file) return;
     if (!/\.(md|txt)$/i.test(file.name) || file.size > MAX_IMPORT_BYTES) {
-      setError('256 KB 이하의 .md 또는 .txt 파일만 불러올 수 있어.');
+      setError('256 KB 이하의 .md 또는 .txt 파일만 불러올 수 있습니다.');
       return;
     }
     setBody(await file.text());
@@ -37,14 +37,14 @@ export const WorkRuleDialog: React.FC<{
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) { setError('작업 규칙 이름을 입력해 줘.'); return; }
-    if (!body.trim()) { setError('작업 규칙 본문은 비워둘 수 없어.'); return; }
+    if (!name.trim()) { setError('작업 규칙 이름을 입력해 주세요.'); return; }
+    if (!body.trim()) { setError('작업 규칙 본문은 비워둘 수 없습니다.'); return; }
     setError('');
     try {
       await onSave({ ...(pack ? { id: pack.id } : {}), name: name.trim(), description: description.trim(), body: body.trim() });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '저장에 실패했어.');
+      setError(err instanceof Error ? err.message : '저장에 실패했습니다.');
     }
   };
 
@@ -152,7 +152,7 @@ export const AgentEditorDialog: React.FC<{
     e.target.value = '';
     if (!file) return;
     if (!/\.(md|txt)$/i.test(file.name) || file.size > MAX_IMPORT_BYTES) {
-      setError('256 KB 이하의 .md 또는 .txt 파일만 불러올 수 있어.');
+      setError('256 KB 이하의 .md 또는 .txt 파일만 불러올 수 있습니다.');
       return;
     }
     setInstructions(await file.text());
@@ -161,7 +161,7 @@ export const AgentEditorDialog: React.FC<{
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) { setError('에이전트 이름을 입력해 줘.'); return; }
+    if (!name.trim()) { setError('에이전트 이름을 입력해 주세요.'); return; }
     setError('');
     try {
       await onSave({
@@ -178,7 +178,7 @@ export const AgentEditorDialog: React.FC<{
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '저장에 실패했어.');
+      setError(err instanceof Error ? err.message : '저장에 실패했습니다.');
     }
   };
 

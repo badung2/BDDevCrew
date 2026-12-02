@@ -428,11 +428,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
 
   async function sendUserDirect(runId: string, message: string, interrupt = false): Promise<{ ok: boolean; mode: string; error?: string }> {
     const text = String(message || '').trim();
-    if (!text) return { ok: false, mode: 'none', error: '전송할 명령을 입력해 줘.' };
+    if (!text) return { ok: false, mode: 'none', error: '전송할 명령을 입력해 주세요.' };
     let live = liveRuns.get(runId);
     if (!live) {
       const persisted = deps.store.getSubagentRun(runId);
-      if (!persisted) return { ok: false, mode: 'none', error: '서브에이전트 기록을 찾지 못했어.' };
+      if (!persisted) return { ok: false, mode: 'none', error: '서브에이전트 기록을 찾지 못했습니다.' };
       live = {
         record: persisted,
         lastProgressAt: Date.now(),
@@ -447,7 +447,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       liveRuns.set(runId, live);
     }
     const adapter = deps.getAdapter(live.record.harnessId);
-    if (!adapter) return { ok: false, mode: 'none', error: '해당 하네스가 비활성화되어 있어.' };
+    if (!adapter) return { ok: false, mode: 'none', error: '해당 하네스가 비활성화되어 있습니다.' };
     if (isActiveSubagentStatus(live.record.status)) {
       if (adapter.capabilities.steering && !interrupt) {
         const agentDef = deps.store.getAgent(live.record.agentId);

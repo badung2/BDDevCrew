@@ -94,10 +94,10 @@ export function RemoteDirectoryPicker({
             </button>
           ))}
           {!folder?.entries.length && <p className="px-2 py-2" style={{ color: 'var(--muted)' }}>
-            {busy ? '서버에서 불러오는 중…' : '표시할 항목이 없어.'}
+            {busy ? '서버에서 불러오는 중…' : '표시할 항목이 없습니다.'}
           </p>}
           {folder?.truncated && <p className="px-2 py-2" style={{ color: 'var(--muted)' }}>
-            일부 항목만 표시했어. 경로를 직접 입력할 수 있어.
+            일부 항목만 표시했어. 경로를 직접 입력할 수 있습니다.
           </p>}
         </div>
         <footer className="flex justify-end gap-2 text-xs">

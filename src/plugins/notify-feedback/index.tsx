@@ -13,12 +13,14 @@ import { notifyFeedbackConfigSchema, notifyFeedbackManifest } from './manifest';
 
 interface AgentDoneEventPayload {
   type?: string;
+  tabSessionId?: string;
 }
 
 export const notifyFeedbackClient: ClientPluginModule = {
   activate(ctx) {
     const onDone = (env: EventEnvelope<AgentDoneEventPayload>) => {
       if (env.payload?.type !== 'done') return;
+      if (env.payload.tabSessionId?.startsWith('sub-')) return;
       const cfg = ctx.config.get();
       if (cfg.soundEnabled) {
         const vol = typeof cfg.soundVolume === 'number' ? cfg.soundVolume : 80;

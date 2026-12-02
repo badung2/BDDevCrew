@@ -370,27 +370,12 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   const activeChatState = activeTab?.paneType === 'chat' ? (activeTab.state as ChatTabState) : null;
   const activeConvId = activeChatState?.externalSessionId ?? activeChatState?.agyConversationId ?? null;
   const activeAdapterId = activeChatState?.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY;
-  const activeMessages = useChatSessionStore((state) => activeChatState?.sessionId
-    ? state.messagesBySession[activeChatState.sessionId] : undefined);
-  useEffect(() => {
-    if (!activeConvId || !activeChatState?.sessionId || !foreground) return;
-    const transcript = document.querySelector(`[data-crew-transcript="${CSS.escape(activeChatState.sessionId)}"]`);
-    if (!transcript) return;
-    const reply = [...transcript.querySelectorAll<HTMLElement>('[data-crew-reply-at]')].at(-1);
-    const responseAt = Number(reply?.dataset.crewReplyAt);
-    if (!reply || !Number.isFinite(responseAt)) return;
-    const key = projectSessionKey(activeAdapterId, activeConvId);
-    let observing = true;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!observing || !entry?.isIntersecting || entry.intersectionRatio < 0.5 || document.hidden || !document.hasFocus()) return;
-      observer.disconnect();
-      setReadState((state) => !sessionHasUnread(responseAt, state.baseline, state.read[key]) ? state : ({
-        ...state, read: { ...state.read, [key]: responseAt },
-      }));
-    }, { threshold: 0.5 });
-    observer.observe(reply);
-    return () => { observing = false; observer.disconnect(); };
-  }, [activeAdapterId, activeChatState?.sessionId, activeConvId, activeMessages, foreground]);
+  const markSessionRead = useCallback((key: string, responseAt: number | undefined) => {
+    if (!responseAt || !Number.isFinite(responseAt)) return;
+    setReadState((state) => !sessionHasUnread(responseAt, state.baseline, state.read[key]) ? state : ({
+      ...state, read: { ...state.read, [key]: Math.max(state.read[key] ?? 0, responseAt) },
+    }));
+  }, []);
 
   const { runningSessionKeys, liveCompletedAtByKey } = useMemo(() => {
     const running = new Set<string>(remoteRunningKeys);
@@ -415,15 +400,19 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
     return { runningSessionKeys: running, liveCompletedAtByKey: completed };
   }, [remoteRunningKeys, groups, runningSessions, messagesBySession]);
 
-  const { projectSessions, recentActiveSessions } = useMemo(() => {
+  const { projectSessions, recentActiveSessions, sessionResponseAtByKey } = useMemo(() => {
     const tabs = Object.values(groups).flatMap((group) => group.tabs);
     const history = projectSessionHistory(serverProjects, recentSessions, tabs, sentRequests, catalogHostId);
     const grouped = groupProjectSessions(serverProjects, history, effectiveVisibility, sessionLimit);
 
     const seen = new Set<string>();
+    const responseAtByKey = new Map<string, number>();
     const candidates: SessionSummary[] = [];
     for (const sess of history) {
       const key = projectSessionKey(sess.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, sess.conversationId);
+      if (sess.latestAssistantResponseAt && sess.latestAssistantResponseAt > (responseAtByKey.get(key) ?? 0)) {
+        responseAtByKey.set(key, sess.latestAssistantResponseAt);
+      }
       if (seen.has(key) || effectiveVisibility[key] === 'removed' || effectiveVisibility[key] === 'hidden') continue;
       seen.add(key);
       candidates.push(sess);
@@ -440,8 +429,23 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
       if (aRun !== bRun) return bRun - aRun;
       return activityScore(b) - activityScore(a);
     });
-    return { projectSessions: grouped, recentActiveSessions: candidates.slice(0, 5) };
+    return { projectSessions: grouped, recentActiveSessions: candidates.slice(0, 5), sessionResponseAtByKey: responseAtByKey };
   }, [serverProjects, recentSessions, groups, sentRequests, catalogHostId, effectiveVisibility, sessionLimit, runningSessionKeys, liveCompletedAtByKey]);
+
+  useEffect(() => {
+    if (!foreground) return;
+    for (const group of Object.values(groups)) {
+      const tab = group.tabs.find((t) => t.id === group.activeTabId);
+      if (tab?.paneType !== 'chat') continue;
+      const st = tab.state as ChatTabState;
+      const convId = st.externalSessionId ?? st.agyConversationId;
+      if (!convId) continue;
+      const key = projectSessionKey(st.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, convId);
+      if (runningSessionKeys.has(key)) continue;
+      const responseAt = Math.max(sessionResponseAtByKey.get(key) ?? 0, liveCompletedAtByKey.get(key) ?? 0) || undefined;
+      markSessionRead(key, responseAt);
+    }
+  }, [foreground, groups, runningSessionKeys, sessionResponseAtByKey, liveCompletedAtByKey, markSessionRead]);
 
   const handleAddProjectFolder = async () => {
     if (hostId) { setPicker({}); return; }
@@ -471,6 +475,15 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   };
 
   const openSession = (summary: SessionSummary, split: boolean | SplitDir = false) => {
+    const key = projectSessionKey(summary.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, summary.conversationId);
+    if (!runningSessionKeys.has(key)) {
+      const responseAt = Math.max(
+        summary.latestAssistantResponseAt ?? 0,
+        sessionResponseAtByKey.get(key) ?? 0,
+        liveCompletedAtByKey.get(key) ?? 0,
+      ) || undefined;
+      markSessionRead(key, responseAt);
+    }
     const project = projectForSession(serverProjects, summary);
     void ctx.commands.execute('pane-chat:open-session', {
       summary: project ? { ...summary, projectLabel: project.name } : summary,

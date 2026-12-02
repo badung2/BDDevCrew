@@ -299,7 +299,11 @@ export function composeLeadWorkflowPrompt(opts: {
 }
 
 export function composeSubagentPrompt(agent: WorkflowAgent): string {
-  const parts: string[] = [AGENT_RULES_KO, SHARED_RULES_KO];
+  const parts: string[] = [
+    AGENT_RULES_KO,
+    SHARED_RULES_KO,
+    '서브에이전트는 일반 텍스트 또는 마크다운으로만 보고하고, <a2ui-json> 태그와 ```a2ui 코드 블록은 출력하지 않습니다.',
+  ];
   if (agent.instructions?.trim()) {
     parts.push(`# 역할 지침: ${agent.name} (${agent.id})\n\n${agent.instructions.trim()}`);
   }

@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bot, CheckCircle2, Loader2, RefreshCw, Send, Square, X } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, Bot, CheckCircle2, Loader2, RefreshCw, Send, Square, X } from 'lucide-react';
 import {
   type BuiltinPluginPackage,
   type ClientPluginModule,
   type PaneComponentProps,
+  useLayoutStore,
 } from '../../kernel/client';
 import { isActiveSubagentStatus, type SubagentRunRecord, type SubagentRunStatus } from '../../shared/workflowProtocol';
+import '../pane-chat/markdown.css';
 import { PermissionPromptCard } from '../pane-chat/PermissionPromptCard';
 import { QuestionPromptCard } from '../pane-chat/QuestionPromptCard';
 import { subagentActivityManifest } from './manifest';
@@ -40,7 +42,24 @@ function formatTokens(n: number): string {
 }
 
 const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
-  const parentSessionId = typeof tab.state?.parentSessionId === 'string' ? tab.state.parentSessionId : undefined;
+  const groups = useLayoutStore((s) => s.groups);
+  const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
+  const lastFocusedChatIdRef = useRef<string | null>(null);
+  const focusedGroup = groups[focusedGroupId];
+  const focusedTab = focusedGroup?.tabs.find((t) => t.id === focusedGroup.activeTabId);
+  useLayoutEffect(() => {
+    if (focusedTab?.paneType === 'chat') lastFocusedChatIdRef.current = focusedTab.id;
+  }, [focusedTab]);
+  const linkedChat = useMemo(() => {
+    if (focusedTab?.paneType === 'chat') return focusedTab;
+    const activeChats = Object.values(groups)
+      .map((group) => group.tabs.find((t) => t.id === group.activeTabId))
+      .filter((t) => t?.paneType === 'chat');
+    return activeChats.find((t) => t?.id === lastFocusedChatIdRef.current)
+      || activeChats.find((t) => t?.state?.sessionId === tab.state?.parentSessionId) || activeChats[0];
+  }, [groups, focusedTab, tab.state?.parentSessionId]);
+  const linkedParentSessionId = typeof linkedChat?.state?.sessionId === 'string' && linkedChat.state.sessionId
+    ? linkedChat.state.sessionId : undefined;
   const runsById = useSubagentStore((s) => s.runsById);
   const transcriptsByRunId = useSubagentStore((s) => s.transcriptsByRunId);
   const liveStreamByRunId = useSubagentStore((s) => s.liveStreamByRunId);
@@ -54,28 +73,40 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   const resolvePermission = useSubagentStore((s) => s.resolvePermission);
   const resolveQuestion = useSubagentStore((s) => s.resolveQuestion);
 
-  const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all');
+  const [filter, setFilter] = useState<'all' | 'active' | 'done'>('active');
   const [now, setNow] = useState(Date.now);
   const [commandInput, setCommandInput] = useState('');
   const [sending, setSending] = useState(false);
   const [sendNotice, setSendNotice] = useState('');
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatContentRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const [scrollAway, setScrollAway] = useState(false);
+
+  const scrollToBottom = () => {
+    const el = chatScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+  };
 
   useEffect(() => {
     ensureSubscribed();
-    void refreshRuns(parentSessionId);
-  }, [ensureSubscribed, refreshRuns, parentSessionId]);
+    if (linkedParentSessionId) void refreshRuns(linkedParentSessionId);
+  }, [ensureSubscribed, refreshRuns, linkedParentSessionId]);
 
   const scopedRuns = useMemo(() => {
     const all = Object.values(runsById);
-    const filtered = parentSessionId ? all.filter((r) => r.parentSessionId === parentSessionId) : all;
+    const filtered = linkedParentSessionId ? all.filter((r) => r.parentSessionId === linkedParentSessionId) : [];
     return filtered.sort((a, b) => {
       const aAct = isActiveSubagentStatus(a.status) ? 0 : 1;
       const bAct = isActiveSubagentStatus(b.status) ? 0 : 1;
       if (aAct !== bAct) return aAct - bAct;
       return b.updatedAt - a.updatedAt;
     });
-  }, [runsById, parentSessionId]);
+  }, [runsById, linkedParentSessionId]);
 
   const activeCount = useMemo(() => scopedRuns.filter((r) => isActiveSubagentStatus(r.status)).length, [scopedRuns]);
   const visibleRuns = useMemo(() => {
@@ -90,14 +121,33 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
     return () => window.clearInterval(id);
   }, [activeCount]);
 
-  const selectedRun = selectedRunId ? runsById[selectedRunId] || null : null;
+  const selectedRun = scopedRuns.find((run) => run.id === selectedRunId) || null;
+  useEffect(() => {
+    if (selectedRunId && !selectedRun) selectRun(null);
+  }, [selectedRunId, selectedRun, selectRun]);
   const selectedMessages = selectedRun ? transcriptsByRunId[selectedRun.id] || [] : [];
   const selectedStream = selectedRun ? liveStreamByRunId[selectedRun.id] : undefined;
 
   useEffect(() => {
-    const el = chatScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [selectedMessages.length, selectedStream?.text]);
+    stickToBottomRef.current = true;
+    lastScrollTopRef.current = 0;
+    setScrollAway(false);
+    scrollToBottom();
+  }, [selectedRun?.id]);
+
+  useEffect(() => {
+    const content = chatContentRef.current;
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) scrollToBottom();
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [selectedRun?.id]);
+
+  useEffect(() => {
+    if (stickToBottomRef.current) scrollToBottom();
+  }, [selectedMessages, selectedStream?.text, selectedStream?.thinking, selectedRun?.pendingApproval, selectedRun?.pendingQuestion]);
 
   const handleSendDirect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,7 +181,8 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
             실행 {activeCount} · 전체 {scopedRuns.length}
           </span>
         </div>
-        <button type="button" onClick={() => void refreshRuns(parentSessionId)} className="p-1 rounded hover:bg-[var(--surface)] cursor-pointer" style={{ color: 'var(--muted)' }} title="새로고침">
+        {linkedParentSessionId && linkedChat?.title && <span className="text-[10px] truncate" style={{ color: 'var(--muted)' }} title={linkedChat.title}>{linkedChat.title}</span>}
+        <button type="button" onClick={() => { if (linkedParentSessionId) void refreshRuns(linkedParentSessionId); }} className="p-1 rounded hover:bg-[var(--surface)] cursor-pointer" style={{ color: 'var(--muted)' }} title="새로고침">
           <RefreshCw size={13} />
         </button>
       </div>
@@ -157,7 +208,9 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
 
       {/* Top Half: Subagent List */}
       <div className={`${selectedRun ? 'h-[42%] border-b' : 'flex-1'} min-h-[120px] overflow-y-auto scroll-thin p-2 space-y-1.5`} style={{ borderColor: 'var(--border)' }}>
-        {visibleRuns.length === 0 ? (
+        {!linkedParentSessionId ? (
+          <div className="h-full flex items-center justify-center text-center px-4 text-[12px]" style={{ color: 'var(--muted)' }}>연동된 메인 채팅 세션이 없습니다</div>
+        ) : visibleRuns.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8 text-[12px]" style={{ color: 'var(--muted)' }}>
             <Bot size={22} className="opacity-40 mb-2" />
             <div>아직 가동된 서브에이전트가 없습니다.</div>
@@ -237,14 +290,33 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
             </button>
           </div>
 
-          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto scroll-thin p-2.5 space-y-2 text-[12px]">
+          <div className="relative flex-1 min-h-0">
+          <div ref={chatScrollRef} onWheel={(e) => {
+            if (e.deltaY < 0) {
+              stickToBottomRef.current = false;
+              setScrollAway(true);
+            }
+          }} onScroll={(e) => {
+            const el = e.currentTarget;
+            const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const movingUp = el.scrollTop < lastScrollTopRef.current;
+            if (movingUp) {
+              stickToBottomRef.current = false;
+              setScrollAway(true);
+            } else if (distance <= 36 && (stickToBottomRef.current || el.scrollTop > lastScrollTopRef.current)) {
+              stickToBottomRef.current = true;
+              setScrollAway(false);
+            }
+            lastScrollTopRef.current = el.scrollTop;
+          }} className="h-full overflow-y-auto scroll-thin text-[12px]">
+          <div ref={chatContentRef} className="p-2.5 space-y-2">
             {loadingTranscript[selectedRun.id] && selectedMessages.length === 0 && (
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>원본 대화 불러오는 중…</div>
             )}
             {selectedMessages.map((msg) => (
               <div
                 key={msg.id}
-                className="rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed"
+                className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed"
                 style={{
                   background: msg.role === 'user' ? 'color-mix(in srgb, var(--accent) 8%, var(--card))' : 'var(--card)',
                   borderColor: 'var(--border)',
@@ -257,7 +329,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
               </div>
             ))}
             {isActiveSubagentStatus(selectedRun.status) && (selectedStream?.text || selectedStream?.thinking) && (
-              <div className="rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed" style={{ background: 'var(--card)', borderColor: 'var(--accent)' }}>
+              <div className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed" style={{ background: 'var(--card)', borderColor: 'var(--accent)' }}>
                 <div className="text-[10px] font-semibold mb-1 flex items-center gap-1" style={{ color: 'var(--accent)' }}>
                   <Loader2 size={10} className="animate-spin" /><span>실시간 스트림 ({selectedRun.stage})</span>
                 </div>
@@ -278,6 +350,19 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
               />
             )}
           </div>
+          </div>
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-3" style={{ background: 'linear-gradient(to bottom, var(--bg), transparent)' }} />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-3" style={{ background: 'linear-gradient(to top, var(--bg), transparent)' }} />
+          </div>
+          {scrollAway && (
+            <div className="flex justify-center py-1">
+              <button type="button" onClick={() => { stickToBottomRef.current = true; setScrollAway(false); scrollToBottom(); }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors hover:bg-[var(--surface)]"
+                style={{ background: 'var(--card)', borderColor: 'var(--border)', color: 'var(--fg-soft)' }} title="클릭하여 채팅 맨 아래로 이동">
+                <ArrowDown size={13} className="shrink-0" /><span>맨 아래로</span>
+              </button>
+            </div>
+          )}
 
           {/* Direct follow-up composer (steer/queue while running, resume when finished + auto notify Lead) */}
           <form onSubmit={(e) => void handleSendDirect(e)} className="shrink-0 p-2 border-t space-y-1" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>

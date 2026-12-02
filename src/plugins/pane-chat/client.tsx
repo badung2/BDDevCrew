@@ -387,12 +387,15 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
           source: summary.source,
         };
 
-        const baseGroupId = targetGroupId || layout.focusedGroupId;
         let openedTabId: string | null = null;
         if (split) {
+          const baseGroupId = targetGroupId || layout.focusedGroupId;
           const dir: SplitDir = split === 'v' ? 'v' : 'h';
           openedTabId = layout.splitGroup(baseGroupId, dir, 'chat', init);
         } else {
+          let firstLeaf = layout.layout;
+          while (firstLeaf.type === 'split') firstLeaf = firstLeaf.a;
+          const baseGroupId = targetGroupId || (layout.groups['grp-main'] ? 'grp-main' : firstLeaf.groupId);
           const targetGrp = layout.groups[baseGroupId] || Object.values(layout.groups)[0];
           const curActive = targetGrp?.tabs.find((t) => t.id === targetGrp.activeTabId);
           if (curActive && (curActive.paneType === 'launcher' || curActive.paneType === 'core:empty')) {

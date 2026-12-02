@@ -20,12 +20,17 @@ const common = {
   sourcemap: true,
 };
 
+const buildTimeKst = new Date(Date.now() + 9 * 60 * 60 * 1000)
+  .toISOString()
+  .replace('T', ' ')
+  .slice(0, 19) + ' KST';
+
 await Promise.all([
   ...['daemon', 'bootstrap'].map((name) => esbuild.build({
     ...common,
     entryPoints: [path.join(root, 'Daemon', name === 'daemon' ? 'main.ts' : 'bootstrap.ts')],
     outfile: path.join(outDir, name + '.cjs'),
-    define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
+    define: { __BUILD_TIME__: JSON.stringify(buildTimeKst) },
   })),
   esbuild.build({
     ...common,

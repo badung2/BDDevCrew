@@ -373,9 +373,9 @@ async function run() {
     });
     assert.equal(stdioResult[0].result.serverInfo.name, 'crew_orchestrator');
     const toolNames = stdioResult[1].result.tools.map((t) => t.name);
-    assert.deepEqual(toolNames, ['agent', 'explore']);
+    assert.deepEqual(toolNames, ['agent_spawn', 'agent_send', 'agent_manage', 'explore']);
 
-    const callMcp = async (toolName, args) => {
+    const callMcpRaw = async (toolName, args) => {
       const r = await fetch(cred.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cred.token },
@@ -383,7 +383,12 @@ async function run() {
       });
       assert.equal(r.status, 200);
       const j = await r.json();
-      return JSON.parse(j.result.content[0].text);
+      return j.result;
+    };
+    const callMcp = async (toolName, args) => {
+      const res = await callMcpRaw(toolName, args);
+      assert.notEqual(res.isError, true, res.content?.[0]?.text || 'MCP error');
+      return JSON.parse(res.content[0].text);
     };
 
     // Configure harness+model for worker & explore (default agents start unassigned until configured in Workflows)
@@ -391,7 +396,7 @@ async function run() {
       allowedCrewMcps: [allowedMcp.id], allowedCrewSkills: [allowedSkill.id], disallowedTools: ['Shell'] });
     store.saveAgent({ id: 'explore', harnessId: 'agent-codex', model: 'gpt-5.4-mini', effort: 'low', enabled: true });
     // Spawn worker + read-only explore
-    const wSpawn = await callMcp('agent', { type: 'spawn', agent: 'worker', tag: 'w-main', prompt: 'Implement module X' });
+    const wSpawn = await callMcp('agent_spawn', { agent: 'worker', tag: 'w-main', prompt: 'Implement module X' });
     assert.equal(wSpawn.ok, true);
     const eSpawn = await callMcp('explore', { query: 'Locate config parser files' });
     assert.equal(eSpawn.ok, true);
@@ -431,9 +436,11 @@ async function run() {
     catalog.close();
 
     // Test list, status, read, approval bubbling & RPC resolve, cancel, close, cleanup
-    const listed = await callMcp('agent', { type: 'list' });
+    const listed = await callMcp('agent_manage', { action: 'list' });
     assert.equal(listed.workers.length, 2);
-    const st = await callMcp('agent', { type: 'status', task_id: wSpawn.task_id });
+    const st = await callMcp('agent_manage', { action: 'status', task_id: wSpawn.task_id });
+    const legacyListed = await callMcp('agent', { type: 'list' });
+    assert.equal(legacyListed.workers.length, 2);
     assert.equal(st.task_id, wSpawn.task_id);
 
     orch.handleAdapterEvent({
@@ -448,19 +455,31 @@ async function run() {
     assert.equal(permReplies.length, 1);
     assert.equal(store.getSubagentRun(wSpawn.task_id).status, 'running');
 
-    // Finish worker & load transcript via RPC
+    // Reject non-management action on agent_manage
+    const badManage = await callMcpRaw('agent_manage', { action: 'spawn', agent: 'worker', prompt: 'blocked' });
+    assert.equal(badManage.isError, true);
+
+    // Finish worker, verify agent_manage(read), and send follow-up via agent_send without type
     orch.handleAdapterEvent({ type: 'text_delta', tabSessionId: wSpawn.task_id, adapterId: dispatched[0].id, delta: 'Status: done\nResult: Module X ready' });
     orch.handleAdapterEvent({ type: 'done', tabSessionId: wSpawn.task_id, adapterId: dispatched[0].id, exitCode: 0 });
+    const readRaw = await callMcpRaw('agent_manage', { action: 'read', task_id: wSpawn.task_id });
+    assert.notEqual(readRaw.isError, true);
+    assert.match(readRaw.content[0].text, /Module X ready/);
+    const sendOut = await callMcp('agent_send', { tag: 'w-main', message: 'Add edge-case tests' });
+    assert.equal(sendOut.ok, true);
+    assert.equal(sendOut.task_id, wSpawn.task_id);
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: wSpawn.task_id, adapterId: dispatched[0].id, exitCode: 0 });
+
     const loaded = await rpcMap.get(m.SUBAGENT_RPC.LOAD_TRANSCRIPT)({ runId: wSpawn.task_id, limit: 20 });
     assert.equal(loaded.messages[0].text, 'Original transcript ok');
 
-    // Cancel explore, close worker, cleanup
-    const cOut = await callMcp('agent', { type: 'cancel', task_id: eSpawn.task_id });
+    // Cancel explore, close worker, cleanup via agent_manage
+    const cOut = await callMcp('agent_manage', { action: 'cancel', task_id: eSpawn.task_id });
     assert.equal(cOut.ok, true);
     assert.equal(cancelled.length, 1);
-    const closeOut = await callMcp('agent', { type: 'close', task_id: wSpawn.task_id });
+    const closeOut = await callMcp('agent_manage', { action: 'close', task_id: wSpawn.task_id });
     assert.equal(closeOut.ok, true);
-    const cleanOut = await callMcp('agent', { type: 'cleanup' });
+    const cleanOut = await callMcp('agent_manage', { action: 'cleanup' });
     assert.equal(cleanOut.ok, true);
 
     // Cascade delete when main Lead session is removed

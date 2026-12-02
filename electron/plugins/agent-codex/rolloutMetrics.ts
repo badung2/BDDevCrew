@@ -34,6 +34,7 @@ export async function readCodexRolloutMetrics(file: string | undefined): Promise
     let sessionCumulative = 0;
     let totalInput = 0;
     let totalCached = 0;
+    let totalOutput = 0;
     let lastInputTokens = 0;
     let lastCacheRead = 0;
     let lastTurnOutput = 0;
@@ -68,6 +69,7 @@ export async function readCodexRolloutMetrics(file: string | undefined): Promise
         baseline = total;
         totalInput += input;
         totalCached += lastCacheRead;
+        totalOutput += lastTurnOutput;
         sessionCumulative += lastInputTokens + lastTurnOutput;
         invocations += 1;
         const prevContext = currentContext;
@@ -94,6 +96,8 @@ export async function readCodexRolloutMetrics(file: string | undefined): Promise
       invocations, lastInputTokens, lastCacheRead, lastCacheHitPct, lastCallAt,
       lastTurnTokens: lastInputTokens + lastTurnOutput, lastTurnCalls: 1, lastTurnOutput,
       sessionCumulative, overallCacheHitPct: pct(totalCached, totalInput), recentTurns,
+      totalInputTokens: Math.max(0, totalInput - totalCached), totalOutputTokens: totalOutput,
+      totalCacheRead: totalCached, totalCacheWrite: 0, lastCacheWrite: 0,
       tokPerSec: null, toolDeltas: [],
     } : null;
   } catch {

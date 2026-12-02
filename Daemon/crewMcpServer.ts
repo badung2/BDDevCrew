@@ -19,29 +19,61 @@ export interface CrewMcpToolHandler {
   handleExploreTool(ctx: CrewMcpSessionContext, args: Record<string, unknown>): Promise<string>;
 }
 
-const AGENT_TOOL_DEF = {
-  name: 'agent',
+const AGENT_SPAWN_TOOL_DEF = {
+  name: 'agent_spawn',
   description:
-    '워크플로우에 정의된 서브에이전트를 지정된 하네스·모델·추론으로 백그라운드 실행합니다. spawn/send는 즉시 task_id와 tag를 반환하며 완료 시 비동기 <task-notification>으로 자동 회신됩니다. 같은 스코프에는 동일 tag를 재사용하세요. (type: spawn | send | list | status | read | close | cancel | cleanup)',
+    '워크플로우에 정의된 서브에이전트를 지정된 하네스·모델·추론으로 백그라운드 실행합니다. 즉시 task_id와 tag를 반환하며 완료 시 비동기 <task-notification>으로 자동 회신됩니다. 같은 스코프에는 동일 tag를 재사용하세요.',
   inputSchema: {
     type: 'object',
     properties: {
-      type: {
-        type: 'string',
-        enum: ['spawn', 'send', 'list', 'status', 'read', 'close', 'cancel', 'cleanup'],
-        description: '실행할 오케스트레이션 액션 (8액션 단일 도구 계약)',
-      },
       agent: { type: 'string', description: '워크플로우 서브에이전트 ID (예: worker, heavy-worker, front-worker, reviewer, advisor, security, writer)' },
+      prompt: { type: 'string', description: '작업 브리프: 목표, 완료 기준, 소유 경로, 제약 중심으로 간결히 작성' },
       tag: { type: 'string', description: '안정적 작업 스코프 식별자 (생략 시 자동 생성, 같은 작업 재요청 시 동일 tag 재사용)' },
-      task_id: { type: 'string', description: 'spawn/send에서 반환된 run/task ID' },
-      sessionId: { type: 'string', description: '서브에이전트 세션/실행 ID' },
-      prompt: { type: 'string', description: 'spawn 브리프: 목표, 완료 기준, 소유 경로, 제약 중심으로 간결히 작성' },
-      message: { type: 'string', description: 'send 후속 지시 내용' },
       cwd: { type: 'string', description: '작업 폴더 경로 (기본: 리드 세션 작업 폴더)' },
       context: { type: 'string', description: '추가 문맥' },
+    },
+    required: ['agent', 'prompt'],
+  },
+};
+
+const AGENT_SEND_TOOL_DEF = {
+  name: 'agent_send',
+  description:
+    '기존 서브에이전트에게 변경 사항이나 후속 지시를 보냅니다. tag, task_id, sessionId 중 하나 이상을 지정해야 하며 완료 시 비동기 <task-notification>으로 자동 회신됩니다.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      message: { type: 'string', description: '후속 지시 내용' },
+      tag: { type: 'string', description: '대상 작업 스코프 tag (task_id/sessionId 미지정 시 필수)' },
+      task_id: { type: 'string', description: '대상 run/task ID' },
+      sessionId: { type: 'string', description: '대상 서브에이전트 세션/실행 ID' },
+      cwd: { type: 'string', description: '작업 폴더 경로 (기본: 리드 세션 작업 폴더)' },
+      context: { type: 'string', description: '추가 문맥' },
+    },
+    required: ['message'],
+  },
+};
+
+const AGENT_MANAGE_ACTIONS = new Set(['list', 'status', 'read', 'close', 'cancel', 'cleanup']);
+
+const AGENT_MANAGE_TOOL_DEF = {
+  name: 'agent_manage',
+  description:
+    '실행 중이거나 완료된 서브에이전트를 조회·제어합니다. (action: list | status | read | close | cancel | cleanup)',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['list', 'status', 'read', 'close', 'cancel', 'cleanup'],
+        description: '실행할 관리 액션',
+      },
+      tag: { type: 'string', description: '대상 작업 스코프 tag' },
+      task_id: { type: 'string', description: '대상 run/task ID' },
+      sessionId: { type: 'string', description: '대상 서브에이전트 세션/실행 ID' },
       force: { type: 'boolean', description: 'cleanup 시 완료 항목 즉시 정리 여부' },
     },
-    required: ['type'],
+    required: ['action'],
   },
 };
 
@@ -192,7 +224,8 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
           return;
         }
         if (rpc.method === 'tools/list') {
-          const tools = ctx.exploreAvailable ? [AGENT_TOOL_DEF, EXPLORE_TOOL_DEF] : [AGENT_TOOL_DEF];
+          const baseTools = [AGENT_SPAWN_TOOL_DEF, AGENT_SEND_TOOL_DEF, AGENT_MANAGE_TOOL_DEF];
+          const tools = ctx.exploreAvailable ? [...baseTools, EXPLORE_TOOL_DEF] : baseTools;
           reply({ tools });
           return;
         }
@@ -200,11 +233,25 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
           const name = String(rpc.params?.name || '');
           const args = (rpc.params?.arguments && typeof rpc.params.arguments === 'object' ? rpc.params.arguments : {}) as Record<string, unknown>;
           try {
-            const text = name === 'agent'
-              ? await handler.handleAgentTool(ctx, args)
-              : name === 'explore'
-                ? await handler.handleExploreTool(ctx, args)
-                : `알 수 없는 도구: ${name}`;
+            let text: string;
+            if (name === 'agent_spawn') {
+              text = await handler.handleAgentTool(ctx, { ...args, type: 'spawn' });
+            } else if (name === 'agent_send') {
+              text = await handler.handleAgentTool(ctx, { ...args, type: 'send' });
+            } else if (name === 'agent_manage') {
+              const action = typeof args.action === 'string' ? args.action.trim() : '';
+              if (!AGENT_MANAGE_ACTIONS.has(action)) {
+                throw new Error(`agent_manage는 list|status|read|close|cancel|cleanup 액션만 지원합니다: ${action || '(비어 있음)'}`);
+              }
+              text = await handler.handleAgentTool(ctx, { ...args, type: action });
+            } else if (name === 'agent') {
+              // Legacy single-tool compatibility for in-flight sessions or external callers
+              text = await handler.handleAgentTool(ctx, args);
+            } else if (name === 'explore') {
+              text = await handler.handleExploreTool(ctx, args);
+            } else {
+              text = `알 수 없는 도구: ${name}`;
+            }
             reply({ content: [{ type: 'text', text }] });
           } catch (err) {
             reply({ content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true });

@@ -175,6 +175,11 @@ export interface SessionMetrics {
   tokPerSec: number | null;
   sessionCumulative: number;
   overallCacheHitPct: number;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalCacheRead?: number;
+  totalCacheWrite?: number;
+  lastCacheWrite?: number;
   toolDeltas: ToolDeltaSummary[];
   recentTurns: TurnHistoryItem[];
   quotaBuckets: QuotaBucket[];

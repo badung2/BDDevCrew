@@ -163,6 +163,7 @@ interface ActiveThreadState {
   invocations: number;
   sessionCumulative: number;
   totalInputForCache: number;
+  totalOutputTokens: number;
   totalCacheRead: number;
   contextWindow: number;
   lastContextUsed: number;
@@ -896,6 +897,7 @@ export class CodexPluginBridge {
           invocations: 0,
           sessionCumulative: 0,
           totalInputForCache: 0,
+          totalOutputTokens: 0,
           totalCacheRead: 0,
           contextWindow: 400_000,
           lastContextUsed: 0,
@@ -1419,6 +1421,14 @@ export class CodexPluginBridge {
     }
 
     const prev = state.tokenBaseline;
+    if (
+      prev &&
+      curTotal.inputTokens === prev.inputTokens &&
+      curTotal.cachedInputTokens === prev.cachedInputTokens &&
+      curTotal.outputTokens === prev.outputTokens
+    ) {
+      return;
+    }
     const deltaInput =
       prev && curTotal.inputTokens >= prev.inputTokens
         ? curTotal.inputTokens - prev.inputTokens
@@ -1440,6 +1450,7 @@ export class CodexPluginBridge {
     state.invocations += 1;
     state.sessionCumulative += uncachedInput + deltaOutput;
     state.totalInputForCache += uncachedInput;
+    state.totalOutputTokens += deltaOutput;
     state.totalCacheRead += clampedCached;
     if (lastTotal > 0) state.lastContextUsed = lastTotal;
 
@@ -1505,6 +1516,11 @@ export class CodexPluginBridge {
       tokPerSec,
       sessionCumulative: state.sessionCumulative,
       overallCacheHitPct: overallDenom > 0 ? Number(((state.totalCacheRead / overallDenom) * 100).toFixed(1)) : 0,
+      totalInputTokens: state.totalInputForCache,
+      totalOutputTokens: state.totalOutputTokens,
+      totalCacheRead: state.totalCacheRead,
+      totalCacheWrite: 0,
+      lastCacheWrite: 0,
       toolDeltas,
       recentTurns: state.recentTurns,
       quotaBuckets: qSnap.buckets,

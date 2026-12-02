@@ -229,7 +229,10 @@ interface ClaudeWorkerSession {
   invocations: number;
   sessionCumulative: number;
   totalInputForCache: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
   totalCacheRead: number;
+  totalCacheWrite: number;
   lastMeasuredContext: number;
   pendingToolNames: string[];
   toolDeltaMap: Map<string, { count: number; deltaTokens: number }>;
@@ -821,7 +824,10 @@ export class ClaudePluginBridge {
       invocations: 0,
       sessionCumulative: 0,
       totalInputForCache: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
       totalCacheRead: 0,
+      totalCacheWrite: 0,
       lastMeasuredContext: 0,
       pendingToolNames: [],
       toolDeltaMap: new Map(),
@@ -1746,7 +1752,10 @@ export class ClaudePluginBridge {
       worker.invocations += Number(msg.num_turns || 1);
       worker.sessionCumulative += inp + cw + out;
       worker.totalInputForCache += inp + cw;
+      worker.totalInputTokens += inp;
+      worker.totalOutputTokens += out;
       worker.totalCacheRead += cr;
+      worker.totalCacheWrite += cw;
       const prevCtx = worker.lastMeasuredContext;
       const latestCtx = worker.streamUsage
         ? worker.streamUsage.inputTokens +
@@ -1817,6 +1826,11 @@ export class ClaudePluginBridge {
         tokPerSec,
         sessionCumulative: worker.sessionCumulative,
         overallCacheHitPct: overallDenom > 0 ? Number(((worker.totalCacheRead / overallDenom) * 100).toFixed(1)) : 0,
+        totalInputTokens: worker.totalInputTokens,
+        totalOutputTokens: worker.totalOutputTokens,
+        totalCacheRead: worker.totalCacheRead,
+        totalCacheWrite: worker.totalCacheWrite,
+        lastCacheWrite: cw,
         toolDeltas,
         recentTurns: worker.recentTurns,
         quotaBuckets: qSnap.buckets,

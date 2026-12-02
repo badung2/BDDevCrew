@@ -323,6 +323,9 @@ export function loadClaudeTranscript(
   let totalInput = 0;
   let totalCacheRead = 0;
   let totalOutput = 0;
+  let totalDirectInput = 0;
+  let totalCacheWrite = 0;
+  let latestCacheWrite = 0;
   let latestCtx = 0;
   let latestInput = 0;
   let latestCacheRead = 0;
@@ -396,11 +399,14 @@ export function loadClaudeTranscript(
         if (ctx > 0) {
           invocations += 1;
           totalInput += inp + cw;
+          totalDirectInput += inp;
+          totalCacheWrite += cw;
           totalCacheRead += cr;
           totalOutput += out;
           latestCtx = ctx + out;
           latestInput = inp + cw;
           latestCacheRead = cr;
+          latestCacheWrite = cw;
           latestCallAt = safeTs;
           lastTurnTokens = inp + cw + out;
           lastTurnOutput = out;
@@ -495,6 +501,11 @@ export function loadClaudeTranscript(
     tokPerSec: null,
     sessionCumulative: totalInput + totalOutput,
     overallCacheHitPct,
+    totalInputTokens: totalDirectInput,
+    totalOutputTokens: totalOutput,
+    totalCacheRead,
+    totalCacheWrite,
+    lastCacheWrite: latestCacheWrite,
     toolDeltas: [],
     recentTurns: [],
     quotaBuckets: quota.buckets,

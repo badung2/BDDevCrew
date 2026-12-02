@@ -1,3 +1,5 @@
+import { ContextDetailModal } from './ContextDetailModal';
+import { buildContextBreakdown } from './contextBreakdown';
 import { ContextGaugePopover, contextColor, contextPct } from './ContextGaugePopover';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -228,6 +230,16 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [contextGaugeOpen, setContextGaugeOpen] = useState(false);
+  const [contextDetailOpen, setContextDetailOpen] = useState(false);
+  const [contextAssets, setContextAssets] = useState<RuntimeContextAsset[] | null>(null);
+  const contextCategories = useMemo(() => buildContextBreakdown(metrics, messages, contextAssets ?? runtimeAssets ?? []), [metrics, messages, contextAssets, runtimeAssets]);
+  useEffect(() => {
+    if ((!contextGaugeOpen && !contextDetailOpen) || !adapterAvailable) return;
+    let cancelled = false;
+    setContextAssets(null);
+    void ctx.rpc.invoke<RuntimeAssetsProjection>(agentRpc(adapterId, 'assets.scan'), { cwd: state.cwd }).then(projection => { if (!cancelled && Array.isArray(projection?.assets)) setContextAssets(projection.assets); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [contextGaugeOpen || contextDetailOpen, adapterAvailable, adapterId, state.cwd, ctx.rpc]);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -2589,7 +2601,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                     onClick={(e) => { e.stopPropagation(); setPlusMenuOpen(false); setModelMenuOpen(false); setContextGaugeOpen((v) => !v); }}>
                     <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--muted)" strokeOpacity="0.35" strokeWidth="2" />{metrics && metrics.currentContext > 0 && <circle cx="10" cy="10" r="8" fill="none" stroke={contextColor(contextPct(metrics))} strokeWidth="2" strokeLinecap="round" strokeDasharray={`${Math.min(100, contextPct(metrics)) * 50.265 / 100} 50.265`} transform="rotate(-90 10 10)" />}</svg>
                   </button>
-                  {contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} onClose={() => setContextGaugeOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
+                  {contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} categories={contextCategories} compactDisabled={isRunning || !adapterAvailable || messages.length === 0} onClose={() => setContextGaugeOpen(false)} onDetail={() => { setContextGaugeOpen(false); setContextDetailOpen(true); }} onCompact={() => { if (isRunning || !adapterAvailable || messages.length === 0) return; setContextGaugeOpen(false); void sendPrompt(groupId, tab.id, state, '/compact'); }} />}
+                  {contextDetailOpen && <ContextDetailModal metrics={metrics} categories={contextCategories} onClose={() => setContextDetailOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
                 </div>
                 {isRunning && !input.trim() && attachedImages.length === 0 ? (
                   <button

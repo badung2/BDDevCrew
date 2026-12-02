@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useState } from 'react';
 import { Cable, Pencil, Plus, Puzzle, Server, Trash2, X } from 'lucide-react';
 import { getDeskKernelBridge } from '../../kernel/client';
-import { CREW_PLUGIN_RPC, type CrewMcpConfig, type CrewMcpTestResult, type CrewSkillConfig, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
+import { CREW_PLUGIN_RPC, type CrewMcpConfig, type CrewSkillConfig, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
 
 export async function crewInvoke<T>(method: string, payload: Record<string, unknown> = {}): Promise<T> {
   const bridge = getDeskKernelBridge();
@@ -123,13 +123,8 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ fingerprint: string; result: CrewMcpTestResult } | null>(null);
   const [connectorSearch, setConnectorSearch] = useState('');
   const [connectorMode, setConnectorMode] = useState<'all' | 'remote' | 'local'>('all');
-
-  const fingerprint = draft ? JSON.stringify([draft.transport, draft.command, draft.argsText, draft.url, draft.authMode, draft.bearerToken, draft.oauthClientId, draft.oauthClientSecret, draft.headerRows, draft.envRows]) : '';
-  useEffect(() => { setTestResult(null); }, [fingerprint]);
 
   const mcpPayload = (d: Draft): Record<string, unknown> => {
     const env = rowsToRecord(d.envRows);
@@ -149,28 +144,6 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
       if (d.oauthClientSecret.trim()) env.CREW_OAUTH_CLIENT_SECRET = d.oauthClientSecret.trim();
     }
     return { ...common, transport: d.transport, url: d.url.trim(), headers, env };
-  };
-
-  const testConnection = async (payload: Record<string, unknown>, key: string): Promise<boolean> => {
-    setTesting(true);
-    setTestResult(null);
-    setError('');
-    try {
-      const result = await crewInvoke<CrewMcpTestResult>(CREW_PLUGIN_RPC.MCP_TEST, payload);
-      setTestResult({ fingerprint: key, result });
-      return result.ok;
-    } catch (err) {
-      setTestResult({ fingerprint: key, result: { ok: false, latencyMs: 0, message: err instanceof Error ? err.message : '연결 테스트에 실패했습니다.' } });
-      return false;
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const handleTest = async () => {
-    if (!draft) return;
-    try { await testConnection(mcpPayload(draft), fingerprint); }
-    catch (err) { setTestResult({ fingerprint, result: { ok: false, latencyMs: 0, message: err instanceof Error ? err.message : '입력 내용을 확인해 주세요.' } }); }
   };
 
   const refresh = async () => {
@@ -258,7 +231,6 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
       let payload: Record<string, unknown>;
       if (tab === 'MCP') {
         payload = mcpPayload(draft);
-        if (!(testResult?.fingerprint === fingerprint && testResult.result.ok) && !(await testConnection(payload, fingerprint))) return;
       } else {
         if (!draft.path.trim()) throw new Error('스킬 경로를 입력해 주세요.');
         payload = { ...common, path: draft.path.trim() };
@@ -372,9 +344,8 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
           <button
             type="button"
             aria-label="추가"
-            disabled={busy || testing}
+            disabled={busy}
             onClick={() => {
-              setTestResult(null);
               setDraft(blank());
               setError('');
             }}
@@ -389,7 +360,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
             key={t}
             type="button"
             aria-pressed={t === tab}
-            disabled={busy || testing}
+            disabled={busy}
             onClick={() => {
               setTab(t);
               setDraft(null);
@@ -413,7 +384,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
         )}
         {draft ? (
           <form className="space-y-3" onSubmit={(e) => void save(e)}>
-            <fieldset disabled={busy || testing} className="space-y-3 min-w-0">
+            <fieldset disabled={busy} className="space-y-3 min-w-0">
             {field('name', '이름', tab === 'MCP' ? '예: homeserver' : '예: code-review')}
             {field('description', '설명 (선택)', '간단한 용도를 입력해 주세요.')}
             {tab === 'MCP' ? (
@@ -470,24 +441,14 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
             ) : (
               field('path', 'SKILL.md 또는 폴더 경로', 'C:\path\to\skill')
             )}
-            {tab === 'MCP' && (
-              <>
-                <button type="button" onClick={() => void handleTest()} className="w-full text-xs px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border)' }}>연결 테스트</button>
-                {testResult?.fingerprint === fingerprint && (
-                  <div role={testResult.result.ok ? 'status' : 'alert'} className="rounded-lg border px-3 py-2 text-xs break-words" style={{ borderColor: testResult.result.ok ? '#22a06b' : 'var(--danger)', color: testResult.result.ok ? '#168052' : 'var(--danger)', background: testResult.result.ok ? 'rgba(34, 160, 107, 0.1)' : 'rgba(220, 38, 38, 0.08)' }}>
-                    {testResult.result.ok ? `연결 확인됨${testResult.result.serverName ? ` · ${testResult.result.serverName}` : ''} · 도구 ${testResult.result.toolCount ?? 0}개 · ${testResult.result.latencyMs}ms` : testResult.result.message}
-                  </div>
-                )}
-              </>
-            )}
             </fieldset>
-            {testing && <p role="status" className="text-xs" style={{ color: 'var(--muted)' }}>연결 확인 중...</p>}
+            {busy && tab === 'MCP' && <p role="status" className="text-xs" style={{ color: 'var(--muted)' }}>연결 테스트 및 등록 중...</p>}
             <div className="flex justify-end gap-2 pt-1">
-              <button disabled={busy || testing} type="button" onClick={() => { setDraft(null); setTestResult(null); }} className="text-xs px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border)' }}>
+              <button disabled={busy} type="button" onClick={() => { setDraft(null); setError(''); }} className="text-xs px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border)' }}>
                 취소
               </button>
-              <button disabled={busy || testing} type="submit" className="text-xs px-3 py-1.5 rounded-lg" style={{ background: 'var(--accent)', color: 'white' }}>
-                저장
+              <button disabled={busy} type="submit" className="text-xs px-3 py-1.5 rounded-lg" style={{ background: 'var(--accent)', color: 'white' }}>
+                {busy && tab === 'MCP' ? '연결 확인 중...' : '저장'}
               </button>
             </div>
           </form>

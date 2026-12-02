@@ -43,10 +43,30 @@ async function testMcpTransports(probeMcp, tmpRoot) {
       legacyStream.write('event: endpoint\r\ndata: /legacy\r\n\r\n');
       return;
     }
-    if (req.url !== '/http' && req.url !== '/legacy') return res.writeHead(404).end();
+    if (req.url !== '/http' && req.url !== '/legacy' && req.url !== '/modern') return res.writeHead(404).end();
     let body = '';
     for await (const chunk of req) body += chunk;
-    const { method, id } = JSON.parse(body);
+    const { method, id, params } = JSON.parse(body);
+    if (req.url === '/modern') {
+      const meta = params && typeof params === 'object' ? params._meta : undefined;
+      if (!meta || typeof meta !== 'object') {
+        return res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: modern MCP requests require params._meta' },
+        }));
+      }
+      if (req.headers['mcp-protocol-version'] !== '2026-07-28' || req.headers['mcp-method'] !== 'tools/list'
+        || meta['io.modelcontextprotocol/protocolVersion'] !== '2026-07-28') {
+        return res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id, error: { code: -32022, data: { supported: ['2026-07-28'] }, message: 'UnsupportedProtocolVersionError' },
+        }));
+      }
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        jsonrpc: '2.0', id, result: {
+          _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'modern fixture', version: '4.0.0' } },
+          tools: [{ name: 'bd_repl', inputSchema: { type: 'object' } }],
+        },
+      }));
+    }
     methods.push([req.url, method]);
     if (req.url === '/http' && method !== 'initialize' &&
       (req.headers['mcp-session-id'] !== 'fixture-session' || req.headers['mcp-protocol-version'] !== version)) {
@@ -74,6 +94,10 @@ async function testMcpTransports(probeMcp, tmpRoot) {
       ['initialize', 'notifications/initialized', 'tools/list'].map((method) => [route, method])));
     assert.match((await probeMcp({ transport: 'http', url: url + '/http' })).message, /인증/);
     assert.match((await probeMcp({ transport: 'http', url: url + '/missing', headers })).message, /주소를 찾을 수 없습니다/);
+    const modern = await probeMcp({ transport: 'http', url: url + '/modern', headers });
+    assert.equal(modern.ok, true, modern.message);
+    assert.equal(modern.serverName, 'modern fixture');
+    assert.equal(modern.toolCount, 1);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

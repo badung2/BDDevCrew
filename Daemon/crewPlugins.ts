@@ -92,6 +92,7 @@ class McpHttpError extends McpProbeError {
 type Probe = (config: CrewMcpConfig) => CrewMcpTestResult | Promise<CrewMcpTestResult>;
 type RpcMessage = { jsonrpc: '2.0'; id?: number; method: string; params?: object };
 const MCP_VERSION = '2025-03-26';
+const MODERN_MCP_VERSION = '2026-07-28';
 
 function invalidResponse() {
   return new McpProbeError('서버에서 유효한 MCP 응답을 받지 못했습니다.');
@@ -165,6 +166,19 @@ async function probeRemote(config: CrewMcpConfig, signal: AbortSignal) {
     }
     return response;
   };
+  const readRpc = async (response: Response, id: number) => {
+    if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') && response.body) {
+      for await (const frame of sseEvents(response.body)) {
+        const result = rpcResult(JSON.parse(frame.data), id);
+        if (result) return result;
+      }
+    } else {
+      const result = rpcResult(await response.json(), id);
+      if (result) return result;
+    }
+    throw invalidResponse();
+  };
+
   const streamable = () => handshake(async (message) => {
     const response = await request(url, message);
     const session = response.headers.get('mcp-session-id');
@@ -173,21 +187,57 @@ async function probeRemote(config: CrewMcpConfig, signal: AbortSignal) {
       void response.body?.cancel().catch(() => {});
       return;
     }
-    if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') && response.body) {
-      for await (const frame of sseEvents(response.body)) {
-        const result = rpcResult(JSON.parse(frame.data), message.id);
-        if (result) return result;
-      }
-    } else {
-      const result = rpcResult(await response.json(), message.id);
-      if (result) return result;
-    }
-    throw invalidResponse();
+    return readRpc(response, message.id);
   }, (version) => headers.set('mcp-protocol-version', version));
+
+  const stateless = async (version = MODERN_MCP_VERSION, retried = false): Promise<{ serverName: string; toolCount: number }> => {
+    const modernHeaders = new Headers(config.headers);
+    modernHeaders.set('accept', 'application/json, text/event-stream');
+    modernHeaders.set('content-type', 'application/json');
+    modernHeaders.set('mcp-protocol-version', version);
+    modernHeaders.set('mcp-method', 'tools/list');
+    const response = await fetch(url, {
+      method: 'POST', headers: modernHeaders, signal, redirect: 'manual',
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/list',
+        params: {
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': version,
+            'io.modelcontextprotocol/clientCapabilities': {},
+          },
+        },
+      }),
+    });
+    if (!response.ok) {
+      if (response.status === 400 && !retried) {
+        const body = await response.json().catch(() => undefined) as { error?: { code?: unknown; data?: { supported?: unknown } } } | undefined;
+        const supported = Array.isArray(body?.error?.data?.supported)
+          ? body.error.data.supported.find((v): v is string => typeof v === 'string' && v.length > 0 && v !== version)
+          : undefined;
+        if (body?.error?.code === -32022 && supported) return stateless(supported, true);
+      } else {
+        void response.body?.cancel().catch(() => {});
+      }
+      throw new McpHttpError(response.status);
+    }
+    const list = await readRpc(response, 1);
+    if (!Array.isArray(list?.tools) || list.tools.some((tool) => typeof tool?.name !== 'string')) throw invalidResponse();
+    const meta = list._meta && typeof list._meta === 'object' ? list._meta as Record<string, unknown> : undefined;
+    const serverInfo = meta?.['io.modelcontextprotocol/serverInfo'] as { name?: unknown } | undefined;
+    const serverName = typeof serverInfo?.name === 'string' && serverInfo.name ? serverInfo.name : (config.name || url.hostname);
+    return { serverName, toolCount: list.tools.length };
+  };
 
   try {
     return await streamable();
   } catch (error) {
+    if (!signal.aborted && error instanceof McpHttpError && error.status === 400) {
+      try {
+        return await stateless();
+      } catch {
+        // fall through to SSE fallback or original HTTP 400 error
+      }
+    }
     if (config.transport !== 'sse' || signal.aborted
       || (error instanceof McpHttpError && ![400, 404, 405, 406, 415, 501].includes(error.status))) throw error;
   }

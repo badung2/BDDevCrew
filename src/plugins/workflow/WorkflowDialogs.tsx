@@ -2,7 +2,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import type { AgentModelOption } from '../../shared/agentProtocol';
-import type { WorkflowAgent, WorkflowAgentPermission, WorkflowPack } from '../../shared/workflowProtocol';
+import { isMandatorySubagentAsset, type WorkflowAgent, type WorkflowAgentPermission, type WorkflowPack } from '../../shared/workflowProtocol';
+import { useIntrospectionStore } from '../../kernel/client';
 import { HARNESS_OPTIONS } from './workflowStore';
 
 const MAX_IMPORT_BYTES = 256 * 1024;
@@ -114,6 +115,9 @@ export const AgentEditorDialog: React.FC<{
     model?: string | null;
     effort?: string | null;
     enabled?: boolean;
+    allowedMcps?: string[];
+    allowedSkills?: string[];
+    allowedPlugins?: string[];
   }) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
   onReset?: (id: string) => Promise<void>;
@@ -126,6 +130,10 @@ export const AgentEditorDialog: React.FC<{
   const [instructions, setInstructions] = useState(agent?.instructions || '');
   const [permission, setPermission] = useState<WorkflowAgentPermission>(agent?.permission || 'inherit');
   const [harnessId, setHarnessId] = useState(agent?.harnessId || '');
+  const [allowedMcps, setAllowedMcps] = useState<string[]>(agent?.allowedMcps || []);
+  const [allowedSkills, setAllowedSkills] = useState<string[]>(agent?.allowedSkills || []);
+  const [allowedPlugins, setAllowedPlugins] = useState<string[]>(agent?.allowedPlugins || []);
+  const runtimeAssets = useIntrospectionStore((s) => s.snapshot?.runtimeAssetsByAdapter?.[harnessId]?.assets);
   const [model, setModel] = useState(agent?.model || '');
   const [effort, setEffort] = useState(agent?.effort || 'default');
   const [enabled, setEnabled] = useState(agent ? agent.enabled : true);
@@ -167,6 +175,7 @@ export const AgentEditorDialog: React.FC<{
         model: isLead ? null : (harnessId && model ? model : null),
         effort: isLead ? null : (harnessId && model && effort && effort !== 'default' ? effort : null),
         enabled: isLead ? true : Boolean(enabled && harnessId && model),
+        ...(!isLead ? { allowedMcps, allowedSkills, allowedPlugins } : {}),
       });
       onClose();
     } catch (err) {
@@ -203,6 +212,11 @@ export const AgentEditorDialog: React.FC<{
                   value={harnessId}
                   onChange={(e) => {
                     const nextH = e.target.value;
+                    if (nextH !== harnessId) {
+                      setAllowedMcps([]);
+                      setAllowedSkills([]);
+                      setAllowedPlugins([]);
+                    }
                     setHarnessId(nextH);
                     const list = modelsByHarness[nextH] || [];
                     setModel(list[0]?.value || '');
@@ -230,6 +244,39 @@ export const AgentEditorDialog: React.FC<{
                 </select>
               </label>
             </div>
+          )}
+          {!isLead && (
+            <section className="space-y-2 rounded-xl border p-3" style={{ borderColor: 'var(--border)' }}>
+              <div className="text-[12px] font-medium">??? ??? ??</div>
+              {!harnessId ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>???? ?? ?????</p> : (
+                <>
+                  <p className="text-[11px]" style={{ color: 'var(--muted)' }}>?? ??? ??? crew_orchestrator MCP? ?? ?????.</p>
+                  {([
+                    { kind: 'mcp' as const, assetKind: 'mcp', label: 'MCP', selected: allowedMcps, setSelected: setAllowedMcps },
+                    { kind: 'skill' as const, assetKind: 'skill', label: '??', selected: allowedSkills, setSelected: setAllowedSkills },
+                    { kind: 'plugin' as const, assetKind: 'plugin-bundle', label: '????', selected: allowedPlugins, setSelected: setAllowedPlugins },
+                  ]).map(({ kind, assetKind, label, selected, setSelected }) => {
+                    const names = [...new Set((runtimeAssets || []).filter((asset) => asset.kind === assetKind).map((asset) => asset.name))]
+                      .sort((a, b) => Number(isMandatorySubagentAsset(kind, b)) - Number(isMandatorySubagentAsset(kind, a)) || a.localeCompare(b));
+                    return (
+                      <fieldset key={kind} className="space-y-1">
+                        <legend className="text-[11.5px] font-medium">{label}</legend>
+                        {names.length === 0 ? <p className="text-[11px]" style={{ color: 'var(--muted)' }}>??? ?? ??</p> : names.map((name) => {
+                          const mandatory = isMandatorySubagentAsset(kind, name);
+                          return (
+                            <label key={name} className="flex items-center gap-2 text-[11.5px]">
+                              <input type="checkbox" checked={mandatory || selected.includes(name)} disabled={mandatory} onChange={(e) => setSelected((current) => e.target.checked ? [...current, name] : current.filter((item) => item !== name))} className="accent-[var(--accent)]" />
+                              <span>{name}</span>
+                              {mandatory && <span className="rounded px-1 text-[10px]" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>??</span>}
+                            </label>
+                          );
+                        })}
+                      </fieldset>
+                    );
+                  })}
+                </>
+              )}
+            </section>
           )}
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1">

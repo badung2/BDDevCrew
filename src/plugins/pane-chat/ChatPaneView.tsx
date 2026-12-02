@@ -2360,7 +2360,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                           : 'var(--border)',
                       color: pendingSubagentAttention.length > 0 ? 'var(--warn)' : 'var(--fg-soft)',
                     }}
-                    title="서브에이전트 모니터 창 열기"
+                    title={activeSubagentCount > 0
+                      ? `실행 중 ${activeSubagentCount}개 / 전체 ${sessionSubagentRuns.length}개 · 서브에이전트 모니터 열기`
+                      : `총 ${sessionSubagentRuns.length}개 사용 · 서브에이전트 모니터 열기`}
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeSubagentCount > 0 && pendingSubagentAttention.length === 0 ? 'animate-pulse' : ''}`}
@@ -2372,7 +2374,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                             : 'var(--muted)',
                       }}
                     />
-                    <span>서브에이전트 {sessionSubagentRuns.length}</span>
+                    <span>서브에이전트 {activeSubagentCount > 0 ? activeSubagentCount : sessionSubagentRuns.length}</span>
                   </button>
                 )}
 

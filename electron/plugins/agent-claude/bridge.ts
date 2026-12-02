@@ -1,4 +1,5 @@
 import { delegationActivity } from '../../../src/shared/subagentActivity';
+import { claudeSubagentAssets, isolationKey, SUBAGENT_INSTRUCTIONS, type SubagentAssets } from '../subagentIsolation';
 import type { SubagentActivity } from '../../../src/shared/types';
 import { addPromptAttachmentContext } from '../../../src/shared/a2ui';
 import type { AgentModelCatalog } from '../../../src/shared/agentProtocol';
@@ -651,6 +652,9 @@ export class ClaudePluginBridge {
       permMode,
       configDir: cfg.configDir || '',
       cliPath: cfg.cliPath || '',
+      ...(req.isSubagent === true ? {
+        subagent: isolationKey([req.allowedMcps, req.allowedSkills, req.allowedPlugins, req.systemPromptAppend]),
+      } : {}),
     });
 
     let worker = this.workers.get(req.tabSessionId);
@@ -704,6 +708,9 @@ export class ClaudePluginBridge {
         configKey,
         systemPromptAppend: req.systemPromptAppend,
         isSubagent: req.isSubagent,
+        allowedMcps: req.allowedMcps,
+        allowedSkills: req.allowedSkills,
+        allowedPlugins: req.allowedPlugins,
         readOnlyGuard: req.readOnlyGuard,
         crewMcpUrl: req.crewMcpUrl,
         crewMcpToken: req.crewMcpToken,
@@ -760,7 +767,7 @@ export class ClaudePluginBridge {
     return req.prompt;
   }
 
-  private async openWorker(opts: {
+  private async openWorker(opts: SubagentAssets & {
     tabSessionId: string;
     cwd: string;
     addDirs: string[];
@@ -861,26 +868,41 @@ export class ClaudePluginBridge {
             },
           }
         : undefined;
+      const env = buildClaudeSpawnEnv({ configDir: cfg.configDir, isResume });
+      const isolated = opts.isSubagent === true
+        ? claudeSubagentAssets(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), opts, opts.cwd)
+        : undefined;
+      if (isolated) env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const queryOptions: Record<string, any> = {
         cwd: opts.cwd,
         additionalDirectories: validAddDirs,
         pathToClaudeCodeExecutable: resolveClaudeBinary(cfg.cliPath),
-        env: buildClaudeSpawnEnv({ configDir: cfg.configDir, isResume }),
+        env,
         includePartialMessages: true,
         thinking: { type: 'adaptive', display: 'summarized' },
-        systemPrompt: opts.systemPromptAppend
+        systemPrompt: isolated
+          ? [SUBAGENT_INSTRUCTIONS, opts.systemPromptAppend, ...isolated.skills].filter(Boolean).join('\n\n')
+          : opts.systemPromptAppend
           ? { type: 'preset', preset: 'claude_code', append: opts.systemPromptAppend }
           : { type: 'preset', preset: 'claude_code' },
         tools: { type: 'preset', preset: 'claude_code' },
         ...(effectiveDisallowed.length > 0 ? { disallowedTools: effectiveDisallowed } : {}),
-        ...(crewMcp ? { mcpServers: crewMcp } : {}),
+        ...(isolated
+          ? {
+              settingSources: [],
+              strictMcpConfig: true,
+              mcpServers: isolated.mcpServers,
+              plugins: isolated.plugins,
+              skills: isolated.nativeSkills,
+            }
+          : crewMcp ? { mcpServers: crewMcp } : {}),
         permissionMode: opts.permMode,
         ...(opts.permMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         ...(isResume ? { resume: sessionId } : { sessionId }),
         ...(opts.model && opts.model !== 'default' ? { model: opts.model } : {}),
         ...(opts.effort && opts.effort !== 'default' ? { effort: opts.effort } : {}),
-        settings: { showThinkingSummaries: true },
+        settings: { showThinkingSummaries: true, ...(isolated ? { disableBundledSkills: true } : {}) },
         abortController,
         stderr: (chunk: string) => {
           stderrLines.push(chunk);

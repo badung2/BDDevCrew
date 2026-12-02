@@ -4,6 +4,9 @@ import type { PermissionPrompt } from '../../shared/types';
 
 function translatePermissionOption(opt: { optionId: string; name: string; kind?: string }): string {
   const k = (opt.kind || opt.optionId || '').toLowerCase();
+  if (opt.optionId === 'cancel' || opt.name === '거절 후 중단') return '거절 후 중단';
+  if (k.includes('reject_always')) return /[가-힣]/.test(opt.name) ? opt.name : '항상 거부';
+  if (k.includes('reject_once') || opt.optionId === 'decline') return '거부';
   if (k.includes('allow_always') || opt.name.toLowerCase().includes('always')) return '이 세션에서 항상 허용';
   if (k.includes('allow_once') || k === 'allow' || opt.name.toLowerCase() === 'allow') return '허용';
   if (k.includes('reject') || k.includes('deny') || opt.name.toLowerCase().includes('deny') || opt.name.toLowerCase().includes('reject')) {
@@ -86,7 +89,7 @@ export function PermissionPromptCard({ prompt: permissionPrompt, onRespond, disa
             </button>
           );
         })}
-        {showCancel && <button
+        {showCancel && !permissionPrompt.options.some((opt) => opt.optionId === 'cancel') && <button
           type="button"
           disabled={disabled}
           onClick={() => onRespond(null)}

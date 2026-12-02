@@ -25,6 +25,9 @@ export interface WorkflowAgent {
   harnessId: string | null;
   model: string | null;
   effort: string | null;
+  allowedMcps?: string[];
+  allowedSkills?: string[];
+  allowedPlugins?: string[];
   enabled: boolean;
   isBuiltin: boolean;
   sortOrder: number;
@@ -118,6 +121,19 @@ export const SUBAGENT_RPC = {
 } as const;
 
 export const WORKFLOW_CHANGED = 'workflow:changed';
+
+/**
+ * 서브에이전트에서 항상 필수 허용되는 크루·homeserver 자산 판별.
+ * UI에서는 체크 해제 불가(disabled)로 고정되며, 하네스 격리 시에도 항상 유지된다.
+ */
+export function isMandatorySubagentAsset(kind: 'mcp' | 'skill' | 'plugin', name: string): boolean {
+  const n = name.trim().toLowerCase();
+  if (!n) return false;
+  if (kind === 'mcp') {
+    return n === 'homeserver' || n === 'bd-home' || n === 'crew_orchestrator' || n.startsWith('crew_') || n.startsWith('crew-');
+  }
+  return n.startsWith('crew_') || n.startsWith('crew-') || n.includes('bddevcrew');
+}
 export const SUBAGENT_BUS = {
   DELTA: 'subagent:delta',
   STREAM: 'subagent:stream',

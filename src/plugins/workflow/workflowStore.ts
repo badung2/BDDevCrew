@@ -43,6 +43,9 @@ interface WorkflowStoreState {
     model?: string | null;
     effort?: string | null;
     enabled?: boolean;
+    allowedMcps?: string[];
+    allowedSkills?: string[];
+    allowedPlugins?: string[];
   }) => Promise<WorkflowAgent>;
   toggleAgent: (id: string, enabled: boolean) => Promise<void>;
   deleteAgent: (id: string) => Promise<void>;

@@ -1,4 +1,5 @@
 import { delegationActivity } from '../../../src/shared/subagentActivity';
+import { allowsSubagentAsset, asRecord, isolationKey, SUBAGENT_INSTRUCTIONS, subagentSkillInstructions } from '../subagentIsolation';
 import { hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
 import { canonicalSessionCwd } from '../sessionCwd';
 import { readCodexProfileActivity, readCodexSessionActivity } from './projectCatalog';
@@ -149,6 +150,7 @@ interface TokenBaseline {
 }
 
 interface ActiveThreadState {
+  isolationKey?: string;
   tabSessionId: string;
   threadId: string;
   cwd: string;
@@ -737,6 +739,13 @@ export class CodexPluginBridge {
 
       const requestedThreadId = req.externalSessionId ?? req.agyConversationId ?? null;
       let state = this.tabToThread.get(req.tabSessionId);
+      const subagentKey = req.isSubagent === true
+        ? isolationKey([req.allowedMcps, req.allowedSkills, req.allowedPlugins, req.systemPromptAppend, cwd])
+        : undefined;
+      const isolationChanged = state && state.isolationKey !== subagentKey;
+      if (isolationChanged && state && (state.activeTurnId || state.pendingTurnStart)) {
+        return { ok: false, error: 'Cannot change subagent isolation while a Codex turn is active.' };
+      }
 
       // Steer active turn if user sent message while already running
       if (state && state.activeTurnId && !state.interrupting) {
@@ -750,9 +759,13 @@ export class CodexPluginBridge {
       }
 
       // Start or resume thread
-      if (!state || (requestedThreadId && state.threadId !== requestedThreadId)) {
+      if (!state || isolationChanged || (requestedThreadId && state.threadId !== requestedThreadId)) {
+        const isolated = subagentKey
+          ? await this.codexSubagentConfig(client, cwd, req)
+          : undefined;
         const threadConfig: Record<string, unknown> = {
           ...CODEX_THREAD_CONFIG,
+          ...isolated?.config,
           ...(!req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
             ? {
                 mcp_servers: {
@@ -771,21 +784,40 @@ export class CodexPluginBridge {
           approvalPolicy: policies.approvalPolicy,
           approvalsReviewer: policies.approvalsReviewer,
           sandbox: req.readOnlyGuard ? 'read-only' : policies.sandbox,
-          ...(req.systemPromptAppend ? { developerInstructions: req.systemPromptAppend } : {}),
+          ...(isolated
+            ? { baseInstructions: SUBAGENT_INSTRUCTIONS, developerInstructions: isolated.instructions }
+            : req.systemPromptAppend ? { developerInstructions: req.systemPromptAppend } : {}),
           ...(effectiveModel && effectiveModel !== 'default' ? { model: effectiveModel } : {}),
         };
 
         let threadId: string;
         let resolvedModel = effectiveModel;
+        const runThreadRequest = async <T,>(request: () => Promise<T>): Promise<T> => {
+          try {
+            return await request();
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!threadParams.baseInstructions || !/base_?instructions/i.test(message) ||
+              !/unknown|unexpected|unsupported|unrecognized|not supported|invalid (?:field|param)/i.test(message)) {
+              throw error;
+            }
+            delete threadParams.baseInstructions;
+            return request();
+          }
+        };
         if (requestedThreadId) {
-          const resumed = await this.resumeThreadWithRecovery(client, requestedThreadId, threadParams);
+          if (isolationChanged && state?.threadId === requestedThreadId) {
+            // An already-loaded thread can keep its original configuration on resume.
+            await client.request('thread/unsubscribe', { threadId: requestedThreadId }, 10_000);
+          }
+          const resumed = await runThreadRequest(() => this.resumeThreadWithRecovery(client, requestedThreadId, threadParams));
           threadId = resumed.threadId;
           if (resumed.model && effectiveModel === 'default') resolvedModel = resumed.model;
         } else {
-          const started = (await client.request('thread/start', threadParams, 60_000)) as {
+          const started = await runThreadRequest(() => client.request<{
             thread?: { id?: string };
             model?: string;
-          };
+          }>('thread/start', threadParams, 60_000));
           if (!started?.thread?.id) {
             throw new Error('codex thread/start 응답에 thread.id가 없습니다.');
           }
@@ -794,6 +826,7 @@ export class CodexPluginBridge {
         }
 
         state = {
+          isolationKey: subagentKey,
           tabSessionId: req.tabSessionId,
           threadId,
           cwd,
@@ -905,6 +938,37 @@ export class CodexPluginBridge {
       }
       return { ok: false, error: msg };
     }
+  }
+
+  private async codexSubagentConfig(client: CodexAppServerClient, cwd: string, req: AgentSendPromptRequest) {
+    // Use the app server's TOML parser and layer resolution, including CODEX_HOME and project overrides.
+    const [read, list] = await Promise.all([
+      client.request<{ config: Record<string, unknown> }>('config/read', { cwd, includeLayers: false }, 10_000),
+      client.request<{ data: Array<{ skills: Array<{ name: string; path: string; enabled: boolean }> }> }>(
+        'skills/list', { cwds: [cwd], forceReload: true }, 30_000,
+      ),
+    ]);
+    const config: Record<string, unknown> = { project_doc_max_bytes: 0 };
+    for (const [section, kind, allowed] of [
+      ['mcp_servers', 'mcp', req.allowedMcps],
+      ['plugins', 'plugin', req.allowedPlugins],
+    ] as const) {
+      const disabled = Object.keys(asRecord(read.config[section]))
+        .filter((name) => !allowsSubagentAsset(kind, name, allowed))
+        .map((name) => [name, { enabled: false }]);
+      if (disabled.length) config[section] = Object.fromEntries(disabled);
+    }
+    const skills = list.data.flatMap((entry) => entry.skills);
+    config.skills = { config: skills.map((skill) => ({
+      path: skill.path,
+      enabled: skill.enabled && allowsSubagentAsset('skill', skill.name, req.allowedSkills),
+    })) };
+    const instructions = [req.systemPromptAppend, ...subagentSkillInstructions(
+      skills.filter((skill) => allowsSubagentAsset('skill', skill.name, req.allowedSkills))
+        .map((skill) => ({ name: skill.name, dir: path.dirname(skill.path) })),
+      req.allowedSkills,
+    )].filter(Boolean).join('\n\n');
+    return { config, instructions };
   }
 
   private async resumeThreadWithRecovery(

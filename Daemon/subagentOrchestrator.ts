@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { AgentAdapterHostService, AgentLoadedSession, AgentSendPromptRequest } from '../src/shared/agentProtocol';
-import type { AgentEvent, ChatMessage, ChatMode, PermissionPrompt, QuestionPrompt } from '../src/shared/types';
+import type { AgentEvent, ChatMessage, ChatMode, PermissionPrompt, QuestionPrompt, ToolCallItem } from '../src/shared/types';
 import {
   SUBAGENT_BUS,
   SUBAGENT_RPC,
@@ -58,13 +58,14 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     (_prev, next) => next,
     (records) => deps.publish(SUBAGENT_BUS.DELTA, { runs: records })
   );
-  const streamBatcher = new KeyedEventBatcher<{ runId: string; parentSessionId: string; textDelta?: string; thinkingDelta?: string; stage?: string; reset?: boolean }>(
+  const streamBatcher = new KeyedEventBatcher<{ runId: string; parentSessionId: string; textDelta?: string; thinkingDelta?: string; stage?: string; reset?: boolean; tools?: ToolCallItem[] }>(
     35,
     (prev, next) => ({
       runId: next.runId,
       parentSessionId: next.parentSessionId,
-      textDelta: (prev.textDelta || '') + (next.textDelta || ''),
-      thinkingDelta: (prev.thinkingDelta || '') + (next.thinkingDelta || ''),
+      textDelta: (next.reset ? '' : (prev.textDelta || '')) + (next.textDelta || ''),
+      thinkingDelta: (next.reset ? '' : (prev.thinkingDelta || '')) + (next.thinkingDelta || ''),
+      tools: [...new Map([...(next.reset ? [] : (prev.tools || [])), ...(next.tools || [])].map((tool) => [tool.id, tool])).values()],
       stage: next.stage || prev.stage,
       reset: prev.reset || next.reset,
     }),
@@ -190,6 +191,9 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       mode: live.record.permissionMode,
       isSubagent: true,
       readOnlyGuard,
+      allowedMcps: agentDef?.allowedMcps ?? [],
+      allowedSkills: agentDef?.allowedSkills ?? [],
+      allowedPlugins: agentDef?.allowedPlugins ?? [],
       systemPromptAppend,
     };
     const res = await Promise.resolve(adapter.sendPrompt(req));
@@ -250,15 +254,22 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       if (isActiveSubagentStatus(existingLive.record.status)) {
         const adapter = deps.getAdapter(existingLive.record.harnessId);
         if (adapter?.capabilities.steering) {
+          const agentDef = deps.store.getAgent(existingLive.record.agentId);
           void adapter.sendPrompt({
             tabSessionId: existingLive.record.id,
             externalSessionId: existingLive.record.externalSessionId || null,
+            agyConversationId: existingLive.record.externalSessionId || null,
             prompt: fullPrompt,
             cwd: existingLive.record.cwd,
             model: existingLive.record.model,
             effort: existingLive.record.effort || 'default',
             mode: existingLive.record.permissionMode,
             isSubagent: true,
+            readOnlyGuard: agentDef?.permission === 'read',
+            systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
+            allowedMcps: agentDef?.allowedMcps,
+            allowedSkills: agentDef?.allowedSkills,
+            allowedPlugins: agentDef?.allowedPlugins,
           });
           return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered' });
         }
@@ -439,19 +450,27 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     if (!adapter) return { ok: false, mode: 'none', error: '해당 하네스가 비활성화되어 있어.' };
     if (isActiveSubagentStatus(live.record.status)) {
       if (adapter.capabilities.steering && !interrupt) {
+        const agentDef = deps.store.getAgent(live.record.agentId);
         live.pendingOrigin = 'user-direct';
         live.pendingUserInstruction = text;
         live.liveMessages.push({ id: `u-${Date.now()}`, role: 'user', text, createdAt: Date.now() });
-        await Promise.resolve(adapter.sendPrompt({
+        const steerRes = await Promise.resolve(adapter.sendPrompt({
           tabSessionId: runId,
           externalSessionId: live.record.externalSessionId || null,
+          agyConversationId: live.record.externalSessionId || null,
           prompt: text,
           cwd: live.record.cwd,
           model: live.record.model,
           effort: live.record.effort || 'default',
           mode: live.record.permissionMode,
           isSubagent: true,
+          readOnlyGuard: agentDef?.permission === 'read',
+          systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
+          allowedMcps: agentDef?.allowedMcps,
+          allowedSkills: agentDef?.allowedSkills,
+          allowedPlugins: agentDef?.allowedPlugins,
         }));
+        if (steerRes && !steerRes.ok) return { ok: false, mode: 'none', error: steerRes.error || '추가 명령 전달에 실패했습니다.' };
         return { ok: true, mode: 'steered' };
       }
       if (interrupt) {
@@ -565,6 +584,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
     if (ev.type === 'tool_use') {
       live.record.stage = `tool:${ev.tool.name}`;
+      const tail = live.liveMessages.at(-1);
+      if (tail && tail.role === 'assistant') {
+        tail.tools = [...new Map([...(tail.tools || []), ev.tool].map((tool) => [tool.id, tool])).values()];
+      }
+      streamBatcher.enqueue(sid, { runId: sid, parentSessionId: live.record.parentSessionId, stage: live.record.stage, tools: [ev.tool] });
       persistAndPublish(live);
       return true;
     }

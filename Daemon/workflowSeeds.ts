@@ -82,29 +82,17 @@ export const LEAD_RULES_KO = [
 ].join('\n');
 
 export const AGENT_RULES_KO = [
-  '# 서브에이전트 공통 규칙',
-  '',
-  '- 리드의 최신 브리프가 목표·범위·제약·완료 기준을 정한다. 승인·안전·도구·검증 규칙의 예외는 허용되지 않으며, 사용자 승인은 리드(또는 크루 승인 UI)가 관장한다.',
-  '- 범위 밖 변경, 미승인 파괴적 작업, 해결 불가 블로커는 임의 진행하지 말고 즉시 보고한다.',
-  '- 같은 실패(동일 오류·타임아웃·무응답)가 2회 반복되면 블로커로 판단한다. 원인을 1회 진단한 뒤 해결 근거를 찾지 못하면 결정적 오류와 함께 중단·보고한다.',
-  '- 브리프의 요구사항을 과잉 구현 없이 끝까지 완수한다. 정말 할 수 없는 부분만 `partial` 또는 `blocked`로 보고하며, 단순 난이도·분량·시간은 사유가 아니다.',
-  '- Git 인덱스는 리드 소유다. 절대 `git add`, `git commit`, `git push`, `git stash`를 실행하지 않는다. 본인이 만들지 않은 추적 제외 파일은 명시되지 않는 한 건드리지 않는다.',
-  '- 보고는 최종 메시지 1회로 정리하고 종료한다. 리드는 최종 메시지만 수신하므로 이전 진행 문장을 참조하지 않는다.',
-  '- 최종 보고 첫 줄은 반드시 영문 고정 헤더 `Status: done` 또는 `Status: partial` 또는 `Status: blocked`로 시작하고, 아래 항목을 한국어로 간결히 작성한다:',
-  '  - Result: 완료 기준 대비 핵심 결과 (1~2문장)',
-  '  - Evidence: 변경한 파일·심볼 경로 및 실행한 검증 결과(실패 시 결정적 오류만)',
-  '  - Open: 남은 리스크·누락 사항·블로커 (없으면 생략)',
+  '- 리드의 최신 브리프에 따라 역할과 작업 범위를 지킨다. 범위 변경, 승인, 해결 불가 문제는 리드에게 보고한다.',
+  '- 최종 보고는 한 번만 한다. 첫 줄은 `Status: done`, `Status: partial`, `Status: blocked` 중 하나로 시작하고 `Result`, `Evidence`, 필요 시 `Open`을 한국어로 적는다.',
+  '- 일반 텍스트나 마크다운으로 보고한다. <a2ui-json> 태그와 ```a2ui 코드 블록은 금지한다.',
+  '- `homeserver` MCP, 크루 자산, 에이전트 설정에서 체크한 항목만 사용한다. 그 외 전역 스킬·플러그인·MCP는 사용하지 않는다.',
 ].join('\n');
 
-/** Curated 6 orchestration/quality/safety shared rules from Mixdog (7 tool-name-specific rules intentionally omitted). */
 export const SHARED_RULES_KO = [
   '# 공통 작업 원칙',
-  '- 탐색 절제(Exploration): 지정된 경로 기준으로 필요한 범위만 좁혀 확인하고 무분별한 형제/전체 디렉터리 순회를 피한다. 미지 데이터는 샘플 1건으로 형식을 파악한 뒤 처리한다.',
-  '- 최소 구현(Implementation): 요구 계약을 충족하는 가장 간결하고 명확한 변경만 수행한다. 요청받지 않은 주변 코드 정리·리팩토링은 범위 밖이다.',
-  '- 파괴적 작업 금지(Destructive Actions): 커밋, 푸시, 릴리스, 배포 및 되돌릴 수 없는 삭제/덮어쓰기는 사용자의 명시적 요청 없이 절대 수행하지 않는다.',
-  '- 도구 규율(Execution): 권한 거부나 차단 정책을 우회하기 위해 다른 셸 명령이나 임시 우회 경로를 사용하지 않는다.',
-  '- 검증 원칙(Verification): 가장 좁은 범위(정적 확인 → 관련 단위 테스트 → 전체 빌드)부터 실제 동작·출력·호환성을 확인한다.',
-  '- 간결 보고(Delivery): 사용자가 요청하지 않은 별도 리포트/체크리스트 마크다운 파일을 임의로 남발하지 않고 대화 본문에 명확히 보고한다.',
+  '- 지정 범위만 탐색하고, 미지 데이터는 샘플 하나로 형식을 파악한다. 요구에 필요한 변경만 한다.',
+  '- 커밋·푸시·릴리스·배포와 되돌릴 수 없는 삭제·덮어쓰기는 사용자 명시 요청이 필요하다. 권한 거부나 정책을 우회하지 않는다.',
+  '- 정적 확인, 관련 테스트, 빌드 순으로 필요한 동작과 호환성을 검증한다. 별도 보고 파일은 요청받았을 때만 만들고 결과는 대화에 보고한다.',
 ].join('\n');
 
 export const DEFAULT_AGENTS: ReadonlyArray<Omit<WorkflowAgent, 'updatedAt'>> = [
@@ -299,16 +287,11 @@ export function composeLeadWorkflowPrompt(opts: {
 }
 
 export function composeSubagentPrompt(agent: WorkflowAgent): string {
-  const parts: string[] = [
-    AGENT_RULES_KO,
-    SHARED_RULES_KO,
-    '서브에이전트는 일반 텍스트 또는 마크다운으로만 보고하고, <a2ui-json> 태그와 ```a2ui 코드 블록은 출력하지 않습니다.',
-  ];
-  if (agent.instructions?.trim()) {
-    parts.push(`# 역할 지침: ${agent.name} (${agent.id})\n\n${agent.instructions.trim()}`);
-  }
+  const parts = [`# 역할 지침 (${agent.name})`, AGENT_RULES_KO];
   if (agent.permission === 'read') {
-    parts.push('# 읽기 전용 권한 강제\n\n이 에이전트는 읽기 전용(`permission: read`)입니다. 어떤 파일도 생성·수정·삭제하지 말고, 상태를 바꾸는 셸 명령을 실행하지 마세요.');
+    parts.push('- 읽기 전용이다. 파일 생성·수정·삭제와 상태를 바꾸는 명령 실행을 금지한다.');
   }
-  return parts.join(PART_SEP);
+  const instructions = agent.instructions?.trim();
+  if (instructions) parts.push(instructions);
+  return parts.join('\n\n');
 }

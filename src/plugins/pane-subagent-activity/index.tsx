@@ -1,11 +1,12 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown, Bot, CheckCircle2, Loader2, RefreshCw, Send, Square, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, Bot, CheckCircle2, ChevronDown, ChevronRight, Loader2, RefreshCw, Send, Square, X } from 'lucide-react';
 import {
   type BuiltinPluginPackage,
   type ClientPluginModule,
   type PaneComponentProps,
   useLayoutStore,
 } from '../../kernel/client';
+import type { ToolCallItem } from '../../shared/types';
 import { isActiveSubagentStatus, type SubagentRunRecord, type SubagentRunStatus } from '../../shared/workflowProtocol';
 import '../pane-chat/markdown.css';
 import { PermissionPromptCard } from '../pane-chat/PermissionPromptCard';
@@ -39,6 +40,37 @@ function formatElapsed(run: SubagentRunRecord, now: number): string {
 function formatTokens(n: number): string {
   if (!n) return '';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k tok` : `${n} tok`;
+}
+
+function MessageDetails({ thinking, tools, streaming = false }: { thinking?: string; tools?: ToolCallItem[]; streaming?: boolean }) {
+  return <div className="mt-2 space-y-1.5">
+    {thinking && <div className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
+      <div className="mb-1 text-[10px] font-semibold" style={{ color: 'var(--muted)' }}>??</div>
+      <div className={`${streaming ? 'md-stream-fade ' : ''}max-h-48 overflow-y-auto scroll-thin whitespace-pre-wrap break-words`}>{thinking}</div>
+    </div>}
+    {tools?.map((tool) => <div key={tool.id} className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
+      <div className="flex items-center gap-1.5 font-semibold">
+        {tool.status === 'running' ? <Loader2 size={12} className="animate-spin shrink-0" /> : tool.status === 'done' ? <CheckCircle2 size={12} className="shrink-0 text-green-500" /> : <AlertTriangle size={12} className="shrink-0 text-amber-500" />}
+        <span className="break-all">{tool.name}</span>
+      </div>
+      {tool.argsSummary && <div className="mt-1 whitespace-pre-wrap break-words" style={{ color: 'var(--muted)' }}>{tool.argsSummary}</div>}
+      {tool.outputPreview && <div className="mt-1 max-h-48 overflow-y-auto scroll-thin whitespace-pre-wrap break-words">{tool.outputPreview}</div>}
+    </div>)}
+  </div>;
+}
+
+function ChatBubble({ label, text, thinking, tools, streaming, user }: { label: string; text: string; thinking?: string; tools?: ToolCallItem[]; streaming?: boolean; user?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const hasDetails = !user && Boolean(thinking || tools?.length);
+  const summary = [thinking ? '??' : '', tools?.length ? `?? ${tools.length}?` : ''].filter(Boolean).join(' ? ');
+  return <div className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed" style={{ background: user ? 'color-mix(in srgb, var(--accent) 8%, var(--card))' : 'var(--card)', borderColor: streaming ? 'var(--accent)' : 'var(--border)' }}>
+    <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold" style={{ color: streaming ? 'var(--accent)' : 'var(--muted)' }}>
+      <span className="flex items-center gap-1">{streaming && <Loader2 size={10} className="animate-spin" />}{label}</span>
+      {hasDetails && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 cursor-pointer" style={{ background: 'var(--surface)' }}><span>{summary}</span>{expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>}
+    </div>
+    {hasDetails ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="block w-full text-left whitespace-pre-wrap break-words cursor-pointer">{text || '?? ??'}</button> : <div>{text}</div>}
+    {hasDetails && expanded && <MessageDetails thinking={thinking} tools={tools} streaming={streaming} />}
+  </div>;
 }
 
 const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
@@ -147,7 +179,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
 
   useEffect(() => {
     if (stickToBottomRef.current) scrollToBottom();
-  }, [selectedMessages, selectedStream?.text, selectedStream?.thinking, selectedRun?.pendingApproval, selectedRun?.pendingQuestion]);
+  }, [selectedMessages, selectedStream?.text, selectedStream?.thinking, selectedStream?.tools, selectedRun?.pendingApproval, selectedRun?.pendingQuestion]);
 
   const handleSendDirect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -314,27 +346,10 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
               <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>원본 대화 불러오는 중…</div>
             )}
             {selectedMessages.map((msg) => (
-              <div
-                key={msg.id}
-                className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed"
-                style={{
-                  background: msg.role === 'user' ? 'color-mix(in srgb, var(--accent) 8%, var(--card))' : 'var(--card)',
-                  borderColor: 'var(--border)',
-                }}
-              >
-                <div className="text-[10px] font-semibold mb-1" style={{ color: 'var(--muted)' }}>
-                  {msg.role === 'user' ? '브리프 / 지시' : selectedRun.agentName}
-                </div>
-                <div>{msg.text || (msg.thinking ? `[사고] ${msg.thinking.slice(0, 240)}` : '(도구 실행 중)')}</div>
-              </div>
+              <ChatBubble key={msg.id} label={msg.role === 'user' ? '??? / ??' : selectedRun.agentName} text={msg.text} thinking={msg.thinking} tools={msg.tools} user={msg.role !== 'assistant'} />
             ))}
-            {isActiveSubagentStatus(selectedRun.status) && (selectedStream?.text || selectedStream?.thinking) && (
-              <div className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed" style={{ background: 'var(--card)', borderColor: 'var(--accent)' }}>
-                <div className="text-[10px] font-semibold mb-1 flex items-center gap-1" style={{ color: 'var(--accent)' }}>
-                  <Loader2 size={10} className="animate-spin" /><span>실시간 스트림 ({selectedRun.stage})</span>
-                </div>
-                <div>{selectedStream.text || selectedStream.thinking}</div>
-              </div>
+            {isActiveSubagentStatus(selectedRun.status) && (selectedStream?.text || selectedStream?.thinking || selectedStream?.tools.length) && (
+              <ChatBubble key={`stream-${selectedRun.id}`} label={`??? ??? (${selectedRun.stage})`} text={selectedStream.text} thinking={selectedStream.thinking} tools={selectedStream.tools} streaming />
             )}
             {selectedRun.pendingApproval && (
               <PermissionPromptCard

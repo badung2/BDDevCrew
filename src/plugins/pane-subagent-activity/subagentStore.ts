@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { getDeskKernelBridge, useLayoutStore } from '../../kernel/client';
 import type { AgentLoadedSession } from '../../shared/agentProtocol';
-import type { ChatMessage, PermissionPrompt, QuestionPrompt } from '../../shared/types';
+import type { ChatMessage, PermissionPrompt, QuestionPrompt, ToolCallItem } from '../../shared/types';
 import {
   SUBAGENT_BUS,
   SUBAGENT_RPC,
@@ -14,7 +14,7 @@ export const SUBAGENT_ACTIVITY_PANE = 'subagent-activity';
 interface SubagentStoreState {
   runsById: Record<string, SubagentRunRecord>;
   transcriptsByRunId: Record<string, ChatMessage[]>;
-  liveStreamByRunId: Record<string, { text: string; thinking: string; stage?: string }>;
+  liveStreamByRunId: Record<string, { text: string; thinking: string; tools: ToolCallItem[]; stage?: string }>;
   loadingTranscript: Record<string, boolean>;
   selectedRunId: string | null;
   ensureSubscribed: () => void;
@@ -104,16 +104,17 @@ export const useSubagentStore = create<SubagentStoreState>((set, get) => ({
       }
     });
     bridge.bus.subscribe(SUBAGENT_BUS.STREAM, ({ payload }) => {
-      const chunks = (payload as { chunks?: Array<{ runId: string; textDelta?: string; thinkingDelta?: string; stage?: string; reset?: boolean }> } | undefined)?.chunks;
+      const chunks = (payload as { chunks?: Array<{ runId: string; textDelta?: string; thinkingDelta?: string; stage?: string; reset?: boolean; tools?: ToolCallItem[] }> } | undefined)?.chunks;
       if (!Array.isArray(chunks) || chunks.length === 0) return;
       if (isMobileHost) return; // Mobile UI intentionally does not display subagent chat content
       set((prev) => {
         const next = { ...prev.liveStreamByRunId };
         for (const c of chunks) {
-          const cur = c.reset ? { text: '', thinking: '', stage: c.stage } : (next[c.runId] || { text: '', thinking: '' });
+          const cur = c.reset ? { text: '', thinking: '', tools: [], stage: c.stage } : (next[c.runId] || { text: '', thinking: '', tools: [] });
           next[c.runId] = {
             text: cur.text + (c.textDelta || ''),
             thinking: cur.thinking + (c.thinkingDelta || ''),
+            tools: [...new Map([...cur.tools, ...(c.tools || [])].map((tool) => [tool.id, tool])).values()],
             stage: c.stage || cur.stage,
           };
         }

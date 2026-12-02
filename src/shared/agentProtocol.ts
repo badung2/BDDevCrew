@@ -65,6 +65,9 @@ export interface AgentSendPromptRequest {
   systemPromptAppend?: string;
   isSubagent?: boolean;
   readOnlyGuard?: boolean;
+  allowedMcps?: string[];
+  allowedSkills?: string[];
+  allowedPlugins?: string[];
   crewMcpUrl?: string;
   crewMcpToken?: string;
   crewMcpBridgePath?: string;

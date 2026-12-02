@@ -19,6 +19,7 @@ import {
   type AgySendPromptRequest,
 } from '../../../src/plugins/agent-agy/types';
 import { AgyQuotaService, buildAgySpawnEnv, resolveAgyBinary } from './quota';
+import { prepareAgySubagentConfig, type SubagentAssets } from '../subagentIsolation';
 import {
   analyzeSingleSession,
   registerOwnSession,
@@ -180,7 +181,8 @@ function mapChatModeToAcpMode(mode: ChatMode): string {
   }
 }
 
-type DaemonKey = 'default' | 'sandbox';
+type DaemonMode = 'default' | 'sandbox';
+type DaemonKey = DaemonMode | `${DaemonMode}:subagent:${string}`;
 
 interface PendingRpc {
   resolve: (res: unknown) => void;
@@ -512,7 +514,7 @@ export class AgyPluginBridge {
     return true;
   }
 
-  async sendPrompt(req: AgySendPromptRequest): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
+  async sendPrompt(req: AgySendPromptRequest & SubagentAssets): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
     this.killOneShot(req.tabSessionId);
 
     const trimmed = req.prompt.trim();
@@ -520,13 +522,13 @@ export class AgyPluginBridge {
     if (!trimmed && !hasAttachments) return { ok: false, error: '빈 메시지입니다.' };
 
     // CLI-only meta commands (`/usage`, `/help`, `/changelog`)
-    if (CLI_ONLY_SLASH_RE.test(trimmed)) {
+    if (req.isSubagent !== true && CLI_ONLY_SLASH_RE.test(trimmed)) {
       return this.sendOneShotCommand(req);
     }
 
     const cfg = this.getConfig();
     const effectiveMode: ChatMode = req.mode || cfg.localPermission || 'turbo';
-    const daemonKey: DaemonKey = effectiveMode === 'strict' ? 'sandbox' : 'default';
+    const daemonMode: DaemonMode = effectiveMode === 'strict' ? 'sandbox' : 'default';
     const cwd = req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir();
     const addDirs = Array.isArray(req.addDirs)
       ? Array.from(new Set(req.addDirs.filter((d) => d && d !== cwd && fs.existsSync(d))))
@@ -536,7 +538,10 @@ export class AgyPluginBridge {
     const desiredAcpMode = mapChatModeToAcpMode(effectiveMode);
 
     let daemon: AcpDaemon;
+    let daemonKey: DaemonKey = daemonMode;
     try {
+      const configDir = req.isSubagent === true ? prepareAgySubagentConfig(req) : undefined;
+      if (configDir) daemonKey = `${daemonMode}:subagent:${path.basename(configDir)}`;
       // If daemon was marked stale by Layer 2 asset toggle and idle, respawn fresh
       const existingDaemon = this.daemons.get(daemonKey);
       if (existingDaemon?.stale) {
@@ -545,7 +550,7 @@ export class AgyPluginBridge {
         );
         if (!hasBusyTab) this.shutdownDaemon(daemonKey);
       }
-      daemon = await this.ensureDaemon(daemonKey);
+      daemon = await this.ensureDaemon(daemonKey, configDir);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -836,7 +841,7 @@ export class AgyPluginBridge {
   // Persistent ACP Daemon Lifecycle & JSON-RPC Transport
   // ---------------------------------------------------------------------------
 
-  private async ensureDaemon(key: DaemonKey): Promise<AcpDaemon> {
+  private async ensureDaemon(key: DaemonKey, configDir?: string): Promise<AcpDaemon> {
     const existing = this.daemons.get(key);
     if (existing && !existing.closed && !existing.proc.killed) {
       await existing.initPromise;
@@ -845,9 +850,10 @@ export class AgyPluginBridge {
 
     const agyBin = resolveAgyBinary();
     const args = ['acp', '--stdio'];
-    if (key === 'sandbox') {
+    if (key === 'sandbox' || key.startsWith('sandbox:')) {
       args.push('--sandbox');
     }
+    if (configDir) args.push('--gemini-dir', configDir, '--include-default-customizations=false');
 
     const proc = spawn(agyBin, args, {
       cwd: os.homedir(),

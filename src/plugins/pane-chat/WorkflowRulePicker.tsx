@@ -75,7 +75,7 @@ export const WorkflowRulePicker: React.FC<{
 
       {menuOpen && (
         <div
-          className="absolute bottom-full left-0 mb-2 w-[268px] max-h-[380px] overflow-y-auto scroll-thin rounded-xl border p-1.5 shadow-xl z-[95] space-y-1.5"
+          className="absolute bottom-full left-0 mb-2 w-[268px] max-h-[min(560px,80vh)] overflow-y-auto scroll-thin rounded-xl border p-1.5 shadow-xl z-[95] space-y-1.5"
           style={{ background: 'var(--card)', borderColor: 'var(--border)' }}
         >
           <div className="px-2 pt-1 text-[10.5px] font-semibold" style={{ color: 'var(--muted)' }}>작업 규칙 (프로젝트별 자동 저장)</div>
@@ -126,7 +126,7 @@ export const WorkflowRulePicker: React.FC<{
 
       {helpOpen && (
         <div
-          className="absolute bottom-full left-0 mb-2 w-[360px] max-h-[420px] overflow-y-auto scroll-thin rounded-xl border p-3 shadow-xl z-[95] space-y-2.5"
+          className="absolute bottom-full left-0 mb-2 w-[360px] max-h-[min(560px,80vh)] overflow-y-auto scroll-thin rounded-xl border p-3 shadow-xl z-[95] space-y-2.5"
           style={{ background: 'var(--card)', borderColor: 'var(--border)', color: 'var(--fg)' }}
         >
           <div>

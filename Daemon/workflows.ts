@@ -290,14 +290,15 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       insertWf.run(wf.id, wf.name, wf.description, wf.body, wf.isBuiltin ? 1 : 0, wf.isHidden ? 1 : 0, wf.sortOrder, now);
     }
     const insertAg = opened.prepare(
-      'INSERT OR IGNORE INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT OR IGNORE INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, allowed_mcps_json, allowed_crew_mcps_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
-    // Copy the existing reviewer's routing only when seeding a missing integrator.
+    // Seed only missing rows: an empty MCP allowlist on an existing agent may be intentional.
     const reviewerRow = opened.prepare("SELECT * FROM workflow_agents WHERE id = 'reviewer'").get() as Record<string, unknown> | undefined;
     const reviewer = reviewerRow ? mapAgent(reviewerRow) : null;
     for (const ag of DEFAULT_AGENTS) {
-      const route = ag.id === 'integrator' && reviewer?.harnessId && reviewer.model ? reviewer : ag;
-      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.sessionReuseMode || defaultReuseModeForAgent(ag.id), route.harnessId, route.model, route.effort, route.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
+      const source = ag.id === 'integrator' ? reviewer : null;
+      const route = source?.harnessId && source.model ? source : ag;
+      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.sessionReuseMode || defaultReuseModeForAgent(ag.id), route.harnessId, route.model, route.effort, JSON.stringify(source?.allowedMcps ?? []), JSON.stringify(source?.allowedCrewMcps ?? []), route.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
     }
     db = opened;
     return opened;

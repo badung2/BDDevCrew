@@ -121,7 +121,19 @@ function comparableText(message: ChatMessage): string {
     .replace(/<\/task-notification>\s*(?=<task-notification[\s>])/g, '</task-notification>\n\n');
 }
 
-export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMessage[]): ChatMessage[] {
+const historyMatchWindowMs = 120000;
+
+function userBoundaries(messages: ChatMessage[]): Map<ChatMessage, ChatMessage> {
+  const boundaries = new Map<ChatMessage, ChatMessage>();
+  let user: ChatMessage | undefined;
+  for (const message of messages) {
+    if (message.role === 'user') user = message;
+    if (user) boundaries.set(message, user);
+  }
+  return boundaries;
+}
+
+export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMessage[], running = false): ChatMessage[] {
   const local = sanitizeChatHistory(rawLocal);
   const history = sanitizeChatHistory(rawHistory);
   if (!local.length) return history;
@@ -130,21 +142,69 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   const localByTurn = new Map(local.flatMap((message) =>
     message.role === 'assistant' && message.providerTurnId ? [[message.providerTurnId, message] as const] : []));
   const represented = new Set<ChatMessage>();
-  // Transcript and live UI can use different message IDs; pair equal turns from the newest end.
-  const recent = local.filter((message) => !message.streaming).slice(-256).reverse()
-    .map((message) => ({ message, text: comparableText(message) }));
+  const recent = local.slice(-256).reverse().map((message) => ({ message, text: comparableText(message) }));
+  const localBoundaries = userBoundaries(local);
+  const savedBoundaries = userBoundaries(history);
+  const savedUsers = history.filter((message) => message.role === 'user');
+  const savedUserIds = new Set(savedUsers.map((message) => message.id));
+  const localUserOrder = new Map(local.flatMap((message, index) => message.role === 'user' ? [[message, index] as const] : []));
+  const matchedUsers = new Map<ChatMessage, ChatMessage>();
+  let nextUserIndex = local.length;
+  // Pair prompts before replies. Nearest time distinguishes repeats when the transcript lags.
+  for (const saved of savedUsers.reverse()) {
+    const exact = localById.get(saved.id);
+    let user = exact?.role === 'user' ? exact : undefined;
+    if (!user) {
+      let bestGap = historyMatchWindowMs;
+      const savedText = comparableText(saved);
+      for (const { message, text } of recent) {
+        const index = localUserOrder.get(message);
+        if (index === undefined || index >= nextUserIndex || savedUserIds.has(message.id) || text !== savedText) continue;
+        const gap = Math.abs(message.createdAt - saved.createdAt);
+        if (gap <= bestGap) {
+          bestGap = gap;
+          user = message;
+        }
+      }
+    }
+    if (user) {
+      matchedUsers.set(saved, user);
+      nextUserIndex = localUserOrder.get(user)!;
+    }
+  }
+  const localTail = local.at(-1);
+  const savedTail = history.at(-1);
   const combined = [...history].reverse().map((saved) => {
     const savedText = comparableText(saved);
+    const savedUser = savedBoundaries.get(saved);
+    const localUser = savedUser && matchedUsers.get(savedUser);
     const sameTurn = saved.role === 'assistant' && saved.providerTurnId ? localByTurn.get(saved.providerTurnId) : undefined;
     const liveStreamingMatch = saved.role === 'assistant' && saved.streaming
-      ? [...local].reverse().find((message) => !represented.has(message) && message.role === 'assistant' && message.streaming)
+      ? [...local].reverse().find((message) => !represented.has(message) && message.role === 'assistant' && message.streaming &&
+          (localUser ? localBoundaries.get(message) === localUser : !savedUser && !localBoundaries.has(message)))
       : undefined;
-    const existing = sameTurn ?? localById.get(saved.id) ?? liveStreamingMatch ?? recent.find(({ message, text }) =>
-      !represented.has(message) && message.role === saved.role && text === savedText &&
-      (!message.providerTurnId || !saved.providerTurnId || message.providerTurnId === saved.providerTurnId) &&
-      Math.abs(message.createdAt - saved.createdAt) <= 120000)?.message;
+    const existing = saved.role === 'user' ? matchedUsers.get(saved) :
+      sameTurn ?? localById.get(saved.id) ?? liveStreamingMatch ?? recent.find(({ message, text }) => {
+        if (represented.has(message) || message.role !== saved.role ||
+            (message.providerTurnId && saved.providerTurnId && message.providerTurnId !== saved.providerTurnId)) return false;
+        if (saved.role !== 'assistant') {
+          return !message.streaming && text === savedText && Math.abs(message.createdAt - saved.createdAt) <= historyMatchWindowMs;
+        }
+        if (!localUser || localBoundaries.get(message) !== localUser) return false;
+        const liveText = text.trim();
+        const savedReply = savedText.trim();
+        if (!message.streaming) return liveText === savedReply;
+        return message === localTail && saved === savedTail && !saved.streaming &&
+          saved.endedAt !== undefined && !saved.providerTurnId && Boolean(liveText && savedReply) &&
+          (savedReply.startsWith(liveText) || liveText.startsWith(savedReply));
+      })?.message;
     if (!existing) return saved;
     represented.add(existing);
+    const matchesLiveStream = existing.role === 'assistant' && existing.streaming && !saved.streaming &&
+      saved.endedAt !== undefined && !saved.providerTurnId;
+    // While running, ACP still has to deliver the suffix; once stopped, only the snapshot can restore it.
+    const restoreSuffix = matchesLiveStream && !running && saved.text.trim().length > existing.text.trim().length;
+    if (matchesLiveStream && !restoreSuffix) return existing;
     if (saved.streaming && existing.streaming) {
       const preferLocal = (existing.text?.length ?? 0) > (saved.text?.length ?? 0)
         || (existing.blocks?.length ?? 0) > (saved.blocks?.length ?? 0);
@@ -161,9 +221,24 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
         ...(primary.images?.length ? {} : { images: secondary.images }),
       };
     }
+    const keepLiveTiming = saved.role === 'assistant' && saved.createdAt === saved.endedAt &&
+      existing.endedAt !== undefined && existing.endedAt > existing.createdAt;
+    const liveThinking = keepLiveTiming || restoreSuffix ? existing.blocks?.filter((block) => block.type === 'thinking') : undefined;
+    const savedBlocks = restoreSuffix && !saved.blocks?.some((block) => block.type === 'text')
+      ? [...(saved.blocks ?? existing.blocks ?? []).filter((block) => block.type !== 'text'),
+          { id: saved.id + '-text', type: 'text' as const, text: saved.text }]
+      : saved.blocks;
+    const blocks = savedBlocks?.length ? savedBlocks.map((block) => {
+      if (block.type !== 'thinking' || !liveThinking?.length) return block;
+      const index = liveThinking.findIndex((live) => live.text.trim() === block.text.trim());
+      if (index === -1) return block;
+      const [live] = liveThinking.splice(index, 1);
+      return { ...block, startedAt: live.startedAt, endedAt: live.endedAt };
+    }) : existing.blocks;
     return {
-      ...existing, ...saved, streaming: Boolean(saved.streaming),
-      ...(saved.blocks?.length ? {} : { blocks: existing.blocks }),
+      ...existing, ...saved, streaming: Boolean(saved.streaming), blocks,
+      ...(keepLiveTiming || restoreSuffix ? { createdAt: existing.createdAt, endedAt: existing.endedAt } : {}),
+      ...(restoreSuffix ? { id: existing.id, streaming: existing.streaming } : {}),
       ...(saved.tools?.length ? {} : { tools: existing.tools }),
       ...(saved.subagents?.length ? {} : { subagents: existing.subagents }),
       ...(saved.images?.length ? {} : { images: existing.images }),

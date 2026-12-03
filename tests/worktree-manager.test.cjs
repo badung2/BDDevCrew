@@ -58,6 +58,53 @@ test('creates a sibling worktree with linked dependencies and removes only the w
   assert.equal(get(repo, 'node_modules/keep.txt'), 'keep')
 })
 
+for (const rule of ['node_modules', 'node_modules/']) {
+  test('ignores linked dependencies with .gitignore rule ' + rule, async (t) => {
+    const { repo } = fixture(t)
+    put(repo, '.gitignore', rule + '\n')
+    git(repo, 'add', '--', '.gitignore')
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'ignore dependencies')
+    const info = await createWorktree(repo, 'ignored-dependencies')
+    assert.equal(info.nodeModulesLinked, true)
+    put(info.worktreePath, 'a.txt', 'updated a\n')
+    put(info.worktreePath, 'new.txt', 'new file\n')
+    const view = await inspectWorktree(info)
+    assert.equal(view.ok, true, view.error)
+    assert.deepEqual(view.changedFiles, ['a.txt', 'new.txt'])
+    const merged = await mergeWorktree(info)
+    assert.equal(merged.ok, true, merged.error)
+    assert.deepEqual(merged.mergedFiles, ['a.txt', 'new.txt'])
+    assert.equal(get(repo, 'a.txt'), 'updated a\n')
+    assert.equal(get(repo, 'new.txt'), 'new file\n')
+    assert.deepEqual(await removeWorktree(info), { ok: true })
+    assert.equal(fs.existsSync(info.worktreePath), false)
+    assert.equal(get(repo, 'node_modules/keep.txt'), 'keep')
+  })
+}
+
+test('excludes force-staged linked dependencies from the snapshot and merge', async (t) => {
+  const { repo } = fixture(t)
+  put(repo, '.git/info/exclude', '/node_modules\n')
+  const info = await createWorktree(repo, 'force-staged-dependencies')
+  const cwd = info.worktreePath
+  const link = path.join(cwd, 'node_modules')
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true)
+  git(cwd, 'add', '-f', 'node_modules')
+  assert.ok(git(cwd, 'ls-files', '--', 'node_modules').length > 0)
+  put(cwd, 'a.txt', 'updated a\n')
+  const result = await mergeWorktree(info)
+  assert.equal(result.ok, true, result.error)
+  assert.deepEqual(result.mergedFiles, ['a.txt'])
+  assert.equal(get(cwd, 'a.txt'), 'updated a\n')
+  assert.equal(git(cwd, 'show', 'HEAD:a.txt').toString(), 'updated a\n')
+  assert.equal(git(cwd, 'ls-tree', 'HEAD', '--', 'node_modules').length, 0)
+  assert.equal(git(cwd, 'ls-files', '--', 'node_modules').length, 0)
+  assert.equal(git(repo, 'ls-files', '--', 'node_modules').length, 0)
+  assert.equal(get(repo, 'a.txt'), 'updated a\n')
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true)
+  assert.equal(get(repo, 'node_modules/keep.txt'), 'keep')
+})
+
 test('inspect includes tracked and untracked files and leaves the real index alone', async (t) => {
   const { repo } = fixture(t)
   const info = await createWorktree(repo, 'inspect')

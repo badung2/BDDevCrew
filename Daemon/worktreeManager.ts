@@ -29,7 +29,6 @@ export interface WorktreeMergeResult {
   error?: string
 }
 
-type WorktreeLocation = Pick<WorktreeInfo, 'repoRoot' | 'worktreePath'>
 const names = (value: Buffer) => value.toString('utf8').split('\0').filter(Boolean)
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
@@ -91,14 +90,27 @@ export async function createWorktree(repoRoot: string, tag: string): Promise<Wor
   return { repoRoot, worktreePath, branch, baseCommit, nodeModulesLinked }
 }
 
-function stageArgs(info: WorktreeLocation): string[] {
-  const linked = path.join(info.worktreePath, 'node_modules')
+function dependencyExclusion(cwd: string): string[] {
+  return fs.lstatSync(path.join(cwd, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink()
+    ? [':(top,literal,exclude)node_modules'] : []
+}
+
+async function stageSnapshot(cwd: string, exclude: string[], env: NodeJS.ProcessEnv = {}) {
+  if (!exclude.length) {
+    await git(cwd, ['add', '-A'], env)
+    return
+  }
+  // Git for Windows may still report an ignored junction with an exclude pathspec in git add.
+  const { stdout } = await git(cwd, ['ls-files', '-m', '-o', '--exclude-standard', '-z', '--', ...exclude], env)
+  if (!stdout.length) return
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-pathspec-'))
   try {
-    if (fs.lstatSync(linked).isSymbolicLink() && fs.realpathSync(linked) === fs.realpathSync(path.join(info.repoRoot, 'node_modules'))) {
-      return ['add', '-A', '--', '.', ':(top,exclude)node_modules']
-    }
-  } catch { /* No managed dependency link. */ }
-  return ['add', '-A']
+    const file = path.join(scratch, 'paths')
+    fs.writeFileSync(file, stdout)
+    await git(cwd, ['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=' + file, '--pathspec-file-nul'], env)
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
 }
 
 export async function inspectWorktree(
@@ -111,12 +123,13 @@ export async function inspectWorktree(
     const env = { GIT_INDEX_FILE: path.join(scratch, 'index') }
     const cwd = info.worktreePath
     await git(cwd, ['read-tree', 'HEAD'], env)
-    await git(cwd, stageArgs(info), env)
+    const exclude = dependencyExclusion(cwd)
+    await stageSnapshot(cwd, exclude, env)
     const args = ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-renames']
-    const compare = [info.baseCommit, '--']
+    const compare = [info.baseCommit, '--', ...exclude]
     // Inspect the working snapshot and the real staged delta independently: either
     // can contain edits that the other has reverted.
-    const stagedCompare = ['HEAD', '--']
+    const stagedCompare = ['HEAD', '--', ...exclude]
     const stagedFiles = names((await git(cwd, [...args, '--name-only', '-z', ...stagedCompare])).stdout)
     const workingFiles = names((await git(cwd, [...args, '--name-only', '-z', ...compare], env)).stdout)
     const changedFiles = [...new Set([...workingFiles, ...stagedFiles])].sort()
@@ -162,12 +175,12 @@ export async function mergeWorktree(info: WorktreeInfo): Promise<WorktreeMergeRe
   }
 }
 
-async function stagedOnlyPaths(cwd: string, addArgs: string[], alreadyStaged: string[]): Promise<string[]> {
+async function stagedOnlyPaths(cwd: string, exclude: string[], alreadyStaged: string[]): Promise<string[]> {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-stage-'))
   try {
     const env = { GIT_INDEX_FILE: path.join(scratch, 'index') }
     await git(cwd, ['read-tree', 'HEAD'], env)
-    await git(cwd, addArgs, env)
+    await stageSnapshot(cwd, exclude, env)
     const working = new Set(names((await git(cwd, ['diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--'], env)).stdout))
     return alreadyStaged.filter(file => !working.has(file))
   } finally {
@@ -183,18 +196,17 @@ async function mergeSnapshot(info: WorktreeInfo): Promise<WorktreeMergeResult> {
     const leaf = managedLeaf(info.branch)
     const head = (await git(cwd, ['symbolic-ref', '--quiet', 'HEAD'])).stdout.toString().trim()
     if (head !== 'refs/heads/' + info.branch) throw new Error('Worktree is not on its managed branch')
-    const alreadyStaged = names((await git(cwd, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--'])).stdout)
-    const addArgs = stageArgs(info)
+    const dependencyExclude = dependencyExclusion(cwd)
+    const exclude = [...dependencyExclude]
+    const alreadyStaged = names((await git(cwd, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...exclude])).stdout)
     if (alreadyStaged.length) {
-      // Compare the working snapshot to HEAD, not the real index. Keep the staged
-      // version only where adding the working copy would erase the entire delta.
-      const stagedOnly = await stagedOnlyPaths(cwd, addArgs, alreadyStaged)
-      if (stagedOnly.length) {
-        if (!addArgs.includes('--')) addArgs.push('--', '.')
-        addArgs.push(...stagedOnly.map(file => ':(top,literal,exclude)' + file))
-      }
+      // Keep staged edits where adding the working copy would erase the entire delta.
+      const stagedOnly = await stagedOnlyPaths(cwd, exclude, alreadyStaged)
+      exclude.push(...stagedOnly.map(file => ':(top,literal,exclude)' + file))
     }
-    await git(cwd, addArgs)
+    await stageSnapshot(cwd, exclude)
+    // Excluding the link from git add does not remove already staged entries.
+    if (dependencyExclude.length) await git(cwd, ['reset', '-q', 'HEAD', '--', ':(top,literal)node_modules'])
     const staged = names((await git(cwd, ['diff', '--cached', '--name-only', '-z', '--'])).stdout)
     if (staged.length) {
       await git(cwd, ['-c', 'core.hooksPath=' + os.devNull, 'commit', '--no-verify', '--no-gpg-sign', '-m', 'crew(' + leaf.slice(0, -11) + '): worktree snapshot'], {
@@ -202,7 +214,7 @@ async function mergeSnapshot(info: WorktreeInfo): Promise<WorktreeMergeResult> {
         GIT_COMMITTER_NAME: 'BDDevCrew', GIT_COMMITTER_EMAIL: 'crew@bddevcrew.invalid',
       })
     }
-    const refs = [info.baseCommit, 'refs/heads/' + info.branch, '--']
+    const refs = [info.baseCommit, 'refs/heads/' + info.branch, '--', ...dependencyExclude]
     const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames']
     changedFiles = names((await git(cwd, [...args, '--name-only', '-z', ...refs])).stdout)
     if (!changedFiles.length) return { ok: true, mergedFiles: [], conflicts: [], skippedEmpty: true }

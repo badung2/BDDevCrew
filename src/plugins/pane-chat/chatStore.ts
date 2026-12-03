@@ -392,7 +392,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
           local = rawLocal.slice(0, -1);
         }
       }
-      const merged = Array.isArray(messages) ? mergeRemoteHistory(local, messages) : [...local];
+      const merged = Array.isArray(messages) ? mergeRemoteHistory(local, messages, running) : [...local];
       let nextList: ChatMessage[];
       if (running) {
         nextList = [...merged];

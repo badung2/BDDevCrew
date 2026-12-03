@@ -126,7 +126,7 @@ test('reopening an existing workflow DB seeds a missing integrator without overw
     assert.equal(integrator.harnessId, null);
     assert.equal(integrator.model, null);
     assert.equal(integrator.effort, null);
-    updated.saveAgent({ id: 'reviewer', harnessId: 'agent-claude', model: 'claude-opus-4-6', effort: 'high', enabled: true });
+    updated.saveAgent({ id: 'reviewer', harnessId: 'agent-claude', model: 'claude-opus-4-6', effort: 'high', enabled: true, allowedMcps: ['review-mcp'], allowedCrewMcps: ['crew-review'] });
     assert.equal(updated.getWorkflow('default').body, 'Keep the customized workflow body.');
     updated.saveAgent({ id: 'integrator', harnessId: 'agent-codex', model: 'gpt-5.4', enabled: true });
   } finally { updated.close(); }
@@ -134,6 +134,8 @@ test('reopening an existing workflow DB seeds a missing integrator without overw
   try {
     assert.equal(reopened.getAgent('integrator').enabled, true);
     assert.equal(reopened.getAgent('integrator').model, 'gpt-5.4');
+    assert.deepEqual(reopened.getAgent('integrator').allowedMcps, []);
+    assert.deepEqual(reopened.getAgent('integrator').allowedCrewMcps, []);
   }
   finally { reopened.close(); }
 });
@@ -142,9 +144,10 @@ test('a missing integrator inherits an existing configured reviewer route and en
   for (const enabled of [true, false]) await t.test('reviewer enabled=' + enabled, () => {
     const dbFile = path.join(temp, 'reviewer-route-' + enabled + '.sqlite');
     const route = { harnessId: 'agent-codex', model: 'gpt-5.4', effort: enabled ? 'xhigh' : null, enabled };
+    const mcps = { allowedMcps: ['review-mcp'], allowedCrewMcps: ['crew-review'] };
     const initial = m.createWorkflowStore(dbFile);
     try {
-      initial.saveAgent({ id: 'reviewer', ...route });
+      initial.saveAgent({ id: 'reviewer', ...route, ...mcps, allowedCrewSkills: ['review-skill'] });
       initial.openDb().prepare('DELETE FROM workflow_agents WHERE id = ?').run('integrator');
     } finally { initial.close(); }
     const reopened = m.createWorkflowStore(dbFile);
@@ -154,6 +157,9 @@ test('a missing integrator inherits an existing configured reviewer route and en
       assert.equal(integrator.permission, 'read-write');
       const { harnessId, model, effort, enabled: active } = integrator;
       assert.deepEqual({ harnessId, model, effort, enabled: active }, route);
+      assert.deepEqual(integrator.allowedMcps, mcps.allowedMcps);
+      assert.deepEqual(integrator.allowedCrewMcps, mcps.allowedCrewMcps);
+      assert.deepEqual(integrator.allowedCrewSkills, []);
     } finally { reopened.close(); }
   });
 });

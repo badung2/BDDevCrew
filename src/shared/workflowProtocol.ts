@@ -72,6 +72,8 @@ export interface SubagentTodoSummary {
 export interface SubagentRunRecord {
   id: string;
   parentSessionId: string;
+  /** Provider conversation of the lead, when known; distinct from the worker's externalSessionId. */
+  parentConversationId?: string;
   parentAdapterId: string;
   parentSubagentId?: string | null;
   projectId?: string | null;

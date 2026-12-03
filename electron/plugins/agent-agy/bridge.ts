@@ -389,7 +389,9 @@ export class AgyPluginBridge {
   }
 
   cancelTurn(tabSessionId: string): void {
-    this.killOneShot(tabSessionId);
+    if (this.killOneShot(tabSessionId)) {
+      this.emit({ type: 'done', tabSessionId, exitCode: 0 });
+    }
     this.cancelPendingPermissionsForTab(tabSessionId);
 
     const binding = this.tabBindings.get(tabSessionId);
@@ -525,7 +527,7 @@ export class AgyPluginBridge {
     return true;
   }
 
-  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'disallowedTools' | 'crewMcps' | 'crewSkills'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
+  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'disallowedTools' | 'crewMcps' | 'crewSkills' | 'refreshCrewMcpToken'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
     this.killOneShot(req.tabSessionId);
 
     const trimmed = req.prompt.trim();
@@ -578,7 +580,9 @@ export class AgyPluginBridge {
         }
       }),
     ])];
-    const guardKey = JSON.stringify([req.readOnlyGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken]);
+    let crewMcpToken = req.crewMcpToken;
+    const policyKey = () => JSON.stringify([req.readOnlyGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, crewMcpToken]);
+    let guardKey = policyKey();
     let binding = this.tabBindings.get(req.tabSessionId);
     if (binding?.inTurn && binding.guardKey !== guardKey) {
       return { ok: false, error: 'Cannot change tool policy while an Antigravity turn is active.' };
@@ -593,9 +597,16 @@ export class AgyPluginBridge {
     );
 
     if (!canReuseBinding || !binding) {
+      const previousTab = req.agyConversationId ? this.sessionToTab.get(req.agyConversationId) : undefined;
+      const previousBinding = previousTab ? this.tabBindings.get(previousTab) : undefined;
+      if (previousBinding?.inTurn) return { ok: false, error: '이 Antigravity 대화에서 응답이 진행 중입니다.' };
+      if (!req.isSubagent && req.agyConversationId && crewMcpToken && req.refreshCrewMcpToken) {
+        crewMcpToken = req.refreshCrewMcpToken();
+        guardKey = policyKey();
+      }
       let sessionId: string | null = null;
       let resumedModels: AgyModelOption[] | null = null;
-      const orchestratorMcp = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && req.crewMcpToken
+      const orchestratorMcp = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && crewMcpToken
         ? [{
             name: 'crew_orchestrator',
             command: process.execPath,
@@ -603,11 +614,11 @@ export class AgyPluginBridge {
             env: [
               { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
               { name: 'CREW_MCP_URL', value: req.crewMcpUrl },
-              { name: 'CREW_MCP_TOKEN', value: req.crewMcpToken },
+              { name: 'CREW_MCP_TOKEN', value: crewMcpToken },
             ],
           }]
         : [];
-      const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
+      const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => !/^crew_orchestrator(?:$|[_-])/.test(name.trim().toLowerCase()));
       const mcpPrompt = activeCrewMcps.length ? [
         '# 사용 가능한 크루 MCP',
         ...activeCrewMcps.map(({ name, description }) =>
@@ -712,7 +723,12 @@ export class AgyPluginBridge {
         this.cachedModels = { items: resumedModels, fetchedAt: Date.now() };
       }
 
-      if (binding) this.sessionToTab.delete(binding.sessionId);
+      if (binding && this.sessionToTab.get(binding.sessionId) === req.tabSessionId) this.sessionToTab.delete(binding.sessionId);
+      const oldTab = this.sessionToTab.get(sessionId);
+      if (oldTab && oldTab !== req.tabSessionId) {
+        this.tabBindings.delete(oldTab);
+        this.cancelPendingPermissionsForTab(oldTab);
+      }
       binding = {
         tabSessionId: req.tabSessionId,
         daemonKey,
@@ -1517,7 +1533,7 @@ export class AgyPluginBridge {
   // One-Shot Fallback (CLI-only meta commands: /usage, /help, /changelog)
   // ---------------------------------------------------------------------------
 
-  private killOneShot(tabSessionId: string): void {
+  private killOneShot(tabSessionId: string): boolean {
     const proc = this.oneShotProcs.get(tabSessionId);
     if (proc) {
       this.oneShotProcs.delete(tabSessionId);
@@ -1529,6 +1545,7 @@ export class AgyPluginBridge {
         }
       }
     }
+    return Boolean(proc);
   }
 
   private sendOneShotCommand(req: AgySendPromptRequest): { ok: boolean; error?: string } {
@@ -1623,6 +1640,7 @@ export class AgyPluginBridge {
     };
 
     child.stdout?.on('data', (buf: Buffer) => {
+      if (this.oneShotProcs.get(req.tabSessionId) !== child) return;
       lineBuf += buf.toString('utf8');
       let nl = lineBuf.indexOf('\n');
       while (nl !== -1) {

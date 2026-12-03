@@ -94,6 +94,8 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   }, [groups, focusedTab, tab.state?.parentSessionId]);
   const linkedParentSessionId = typeof linkedChat?.state?.sessionId === 'string' && linkedChat.state.sessionId
     ? linkedChat.state.sessionId : undefined;
+  const linkedConversationId = linkedChat?.state?.externalSessionId ?? linkedChat?.state?.agyConversationId;
+  const linkedAdapterId = linkedChat?.state?.adapterId;
   const runsById = useSubagentStore((s) => s.runsById);
   const transcriptsByRunId = useSubagentStore((s) => s.transcriptsByRunId);
   const liveStreamByRunId = useSubagentStore((s) => s.liveStreamByRunId);
@@ -141,14 +143,18 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
 
   const scopedRuns = useMemo(() => {
     const all = Object.values(runsById);
-    const filtered = linkedParentSessionId ? all.filter((r) => r.parentSessionId === linkedParentSessionId) : [];
+    const filtered = linkedParentSessionId ? all.filter((r) => (
+      r.parentConversationId && linkedConversationId
+        ? r.parentConversationId === linkedConversationId && r.parentAdapterId === linkedAdapterId
+        : r.parentSessionId === linkedParentSessionId
+    )) : [];
     return filtered.sort((a, b) => {
       const aAct = isActiveSubagentStatus(a.status) ? 0 : 1;
       const bAct = isActiveSubagentStatus(b.status) ? 0 : 1;
       if (aAct !== bAct) return aAct - bAct;
       return b.updatedAt - a.updatedAt;
     });
-  }, [runsById, linkedParentSessionId]);
+  }, [runsById, linkedParentSessionId, linkedConversationId, linkedAdapterId]);
 
   const activeCount = useMemo(() => scopedRuns.filter((r) => isActiveSubagentStatus(r.status)).length, [scopedRuns]);
   const visibleRuns = useMemo(() => {

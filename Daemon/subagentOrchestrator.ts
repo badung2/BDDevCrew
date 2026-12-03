@@ -36,6 +36,10 @@ interface LiveRun {
 }
 
 interface LeadContext {
+  parentSessionId: string;
+  projectId: string;
+  workflowId: string;
+  orchestrationMode: string;
   tabSessionId: string;
   adapterId: string;
   conversationId?: string;
@@ -47,13 +51,66 @@ interface LeadContext {
   pendingNotifications: string[];
 }
 
+type LeadTurn = Omit<LeadContext, 'inTurn' | 'pendingNotifications'>;
+
 export interface OrchestratorDeps {
   store: WorkflowStore;
   resolveCrewPlugins?: (agent: Pick<WorkflowAgent, 'allowedCrewMcps' | 'allowedCrewSkills'>) =>
     Pick<AgentSendPromptRequest, 'crewMcps' | 'crewSkills'>;
   publish: Publish;
   getAdapter: (adapterId: string) => AgentAdapterHostService | undefined;
-  sendToLead: (lead: { tabSessionId: string; adapterId: string; conversationId?: string; cwd: string; model: string; effort: string; mode: ChatMode; prompt: string }) => Promise<void>;
+  sendToLead: (lead: LeadTurn & { prompt: string }) => Promise<void | ((targetTab?: string) => void)>;
+  revokeLeadToken: (parentSessionId: string) => void;
+}
+
+// Keep the original tab for adapter lifecycle and inventory accounting. Only the
+// public events are projected to the same tab that received the notification.
+export function createLeadNotificationRoutes() {
+  type Route = { buffered: Array<() => void> | null; targetTab?: string };
+  const routes = new Map<string, Route>();
+  const keyFor = (adapter: string, tab: string) => JSON.stringify([adapter, tab]);
+  return {
+    begin(adapter: string, tab: string) {
+      const key = keyFor(adapter, tab);
+      const route: Route = { buffered: [] };
+      routes.set(key, route);
+      return {
+        accept(targetTab?: string) {
+          if (routes.get(key) !== route) return;
+          const events = route.buffered ?? [];
+          route.buffered = null;
+          route.targetTab = targetTab;
+          for (const emit of events) emit();
+        },
+        reject() { if (routes.get(key) === route) routes.delete(key); },
+      };
+    },
+    isPending(adapter: string, tab: string) {
+      return Boolean(routes.get(keyFor(adapter, tab))?.buffered);
+    },
+    buffer(adapter: string, tab: string, emit: () => void) {
+      const buffered = routes.get(keyFor(adapter, tab))?.buffered;
+      if (!buffered) return false;
+      buffered.push(emit);
+      return true;
+    },
+    publish(publish: Publish): Publish {
+      return (topic, payload, connectionId) => {
+        const event = payload && typeof payload === 'object' ? payload as AgentEvent : undefined;
+        const tab = event && 'tabSessionId' in event ? event.tabSessionId : undefined;
+        const adapter = event?.adapterId;
+        const key = tab && adapter && (topic === AGENT_BUS.EVENT || topic === `${adapter}:event`) ? keyFor(adapter, tab) : undefined;
+        const route = key ? routes.get(key) : undefined;
+        if (route?.buffered === null) {
+          if (topic === AGENT_BUS.EVENT && event?.type === 'done') routes.delete(key!);
+          if (!route.targetTab) return; // All tabs closed before acceptance.
+          payload = { ...event, tabSessionId: route.targetTab };
+        }
+        publish(topic, payload, connectionId);
+      };
+    },
+    clear() { routes.clear(); },
+  };
 }
 
 export function createSubagentOrchestrator(deps: OrchestratorDeps) {
@@ -63,10 +120,21 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   } : {};
   const liveRuns = new Map<string, LiveRun>();
   const leads = new Map<string, LeadContext>();
+  const tabs = new Map<string, { adapterId: string; parent: string; conversationId?: string; watched: boolean }>();
+  const owners = new Map<string, string>();
+  const departingTurns = new Map<string, string>(); // canonical parent -> detached tab still finishing a turn
+  const notificationSends = new Set<string>();
+  const visibleParent = (parent: string) => owners.get(parent) ?? parent;
+  const presentRun = (run: SubagentRunRecord, tab = visibleParent(run.parentSessionId)) => ({
+    ...run, parentSessionId: tab,
+    parentConversationId: tabs.get(tab)?.parent === run.parentSessionId ? tabs.get(tab)?.conversationId : undefined,
+  });
+  const publishApproval = (event: { runId: string; parentSessionId: string; pendingApproval: PermissionPrompt | null; pendingQuestion: QuestionPrompt | null }) =>
+    deps.publish(SUBAGENT_BUS.APPROVAL, { ...event, parentSessionId: visibleParent(event.parentSessionId) });
   const deltaBatcher = new KeyedEventBatcher<SubagentRunRecord>(
     35,
     (_prev, next) => next,
-    (records) => deps.publish(SUBAGENT_BUS.DELTA, { runs: records })
+    (records) => deps.publish(SUBAGENT_BUS.DELTA, { runs: records.map((run) => presentRun(run)) })
   );
   const streamBatcher = new KeyedEventBatcher<{ runId: string; parentSessionId: string; textDelta?: string; thinkingDelta?: string; stage?: string; reset?: boolean; tools?: ToolCallItem[] }>(
     35,
@@ -79,7 +147,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       stage: next.stage || prev.stage,
       reset: prev.reset || next.reset,
     }),
-    (chunks) => deps.publish(SUBAGENT_BUS.STREAM, { chunks })
+    (chunks) => deps.publish(SUBAGENT_BUS.STREAM, { chunks: chunks.map((chunk) => ({ ...chunk, parentSessionId: visibleParent(chunk.parentSessionId) })) })
   );
 
   function persistAndPublish(live: LiveRun, immediate = false): void {
@@ -93,19 +161,105 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     deltaBatcher.enqueue(live.record.id, enriched, immediate);
   }
 
-  function registerLeadTurn(info: { tabSessionId: string; adapterId: string; conversationId?: string; cwd: string; model: string; effort: string; mode: ChatMode }): void {
-    const prev = leads.get(info.tabSessionId);
-    leads.set(info.tabSessionId, {
+  function bindLeadTab(tab: string, adapterId: string, conversationId?: string, forTurn = false): string {
+    const previous = tabs.get(tab);
+    const reusable = previous?.adapterId === adapterId && (!conversationId || !previous.conversationId || conversationId === previous.conversationId);
+    const external = conversationId || (reusable ? previous.conversationId : undefined);
+    const known = external ? deps.store.getLeadParent(adapterId, external) : undefined;
+    const candidate = reusable ? previous.parent
+      : deps.store.isBoundLeadParent(tab) || previous ? `crew:${crypto.randomUUID()}` : tab;
+    const parent = known ?? (external ? deps.store.bindLeadParent(adapterId, external, candidate) : candidate);
+    const owner = owners.get(parent);
+    if (previous && previous.parent !== parent && owners.get(previous.parent) === tab && leads.get(previous.parent)?.inTurn) {
+      if (forTurn) throw new Error('현재 대화의 응답이 끝난 뒤 새 대화를 열어 주세요.');
+      return previous.parent;
+    }
+    if (forTurn && (departingTurns.has(parent) || [...departingTurns.values()].includes(tab) || (owner && owner !== tab && leads.get(parent)?.inTurn))) {
+      throw new Error('다른 탭에서 이 대화의 응답을 기다리고 있습니다.');
+    }
+    // An explicitly resumed legacy tab may still own rows from before the mapping existed.
+    if (known && !previous && tab !== parent && !deps.store.isBoundLeadParent(tab)) {
+      deps.store.moveUnboundLeadRuns(adapterId, tab, parent);
+      for (const live of liveRuns.values()) {
+        if (live.record.parentAdapterId === adapterId && live.record.parentSessionId === tab) live.record.parentSessionId = parent;
+      }
+    }
+    if (previous && previous.parent !== parent) detachLeadTab(tab, previous.adapterId);
+    tabs.set(tab, { adapterId, parent, conversationId: external, watched: !forTurn || Boolean(reusable && previous.watched) });
+    if (owner !== tab && (forTurn || !owner || !leads.get(parent)?.inTurn)) {
+      if (owner) deps.revokeLeadToken(parent);
+      owners.set(parent, tab);
+      const lead = leads.get(parent);
+      if (!forTurn && lead) {
+        lead.tabSessionId = tab;
+        lead.conversationId = external || lead.conversationId;
+      }
+    }
+    if (!forTurn) {
+      const runs = listRuns(parent);
+      if (runs.length) deps.publish(SUBAGENT_BUS.DELTA, { runs: runs.map((run) => presentRun(run, tab)) });
+      if (owners.get(parent) === tab) queueMicrotask(() => void flushLeadNotifications(parent));
+    }
+    return parent;
+  }
+
+  function detachLeadTab(tab: string, adapterId: string): void {
+    const binding = tabs.get(tab);
+    if (!binding || binding.adapterId !== adapterId) return;
+    tabs.delete(tab);
+    if (owners.get(binding.parent) !== tab) return;
+    const parent = binding.parent;
+    owners.delete(parent);
+    deps.revokeLeadToken(parent);
+    const lead = leads.get(parent);
+    if (lead?.inTurn && !departingTurns.has(parent)) departingTurns.set(parent, tab);
+
+    // Choose the latest surviving watcher, without waiting for it to send again.
+    const successor = [...tabs.entries()].reverse().find(([, candidate]) =>
+      candidate.watched && candidate.adapterId === adapterId && candidate.parent === parent && candidate.conversationId === binding.conversationId);
+    if (!successor) return;
+    const [nextTab, nextBinding] = successor;
+    owners.set(parent, nextTab);
+    if (lead) {
+      lead.tabSessionId = nextTab;
+      lead.conversationId = nextBinding.conversationId || lead.conversationId;
+    }
+    const runs = listRuns(parent);
+    if (runs.length) deps.publish(SUBAGENT_BUS.DELTA, { runs: runs.map((run) => presentRun(run)) });
+    queueMicrotask(() => void flushLeadNotifications(parent));
+  }
+
+  function registerLeadTurn(info: LeadTurn): (accepted: boolean) => void {
+    const prev = leads.get(info.parentSessionId);
+    const registeredTab = info.tabSessionId;
+    const current = {
       ...info,
-      conversationId: info.conversationId || prev?.conversationId,
+      conversationId: info.conversationId || prev?.conversationId || tabs.get(info.tabSessionId)?.conversationId,
       inTurn: true,
       pendingNotifications: prev?.pendingNotifications || [],
-    });
+    };
+    leads.set(info.parentSessionId, current);
+    return (accepted) => {
+      if (accepted || leads.get(info.parentSessionId) !== current) return;
+      if (!prev?.inTurn && departingTurns.get(info.parentSessionId) === registeredTab) departingTurns.delete(info.parentSessionId);
+      if (prev) {
+        prev.tabSessionId = owners.get(info.parentSessionId) ?? prev.tabSessionId;
+        leads.set(info.parentSessionId, prev);
+      } else leads.delete(info.parentSessionId);
+    };
   }
 
   function updateLeadConversation(tabSessionId: string, conversationId: string): void {
-    const lead = leads.get(tabSessionId);
-    if (lead && conversationId) lead.conversationId = conversationId;
+    const binding = tabs.get(tabSessionId);
+    if (!binding || owners.get(binding.parent) !== tabSessionId || !conversationId) return;
+    const lead = leads.get(binding.parent);
+    if (!lead || lead.tabSessionId !== tabSessionId || (binding.conversationId && binding.conversationId !== conversationId)) return;
+    const parent = deps.store.bindLeadParent(lead.adapterId, conversationId, binding.parent);
+    if (parent !== binding.parent) return;
+    binding.conversationId = conversationId;
+    lead.conversationId = conversationId;
+    const runs = listRuns(parent);
+    if (runs.length) deps.publish(SUBAGENT_BUS.DELTA, { runs: runs.map((run) => presentRun(run)) });
   }
 
   function queueLeadNotification(parentSessionId: string, envelope: string): void {
@@ -119,24 +273,24 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
 
   async function flushLeadNotifications(parentSessionId: string): Promise<void> {
     const lead = leads.get(parentSessionId);
-    if (!lead || lead.inTurn || lead.pendingNotifications.length === 0) return;
-    const batch = lead.pendingNotifications.splice(0, lead.pendingNotifications.length);
-    const combined = batch.join('\n\n');
+    if (!lead || owners.get(parentSessionId) !== lead.tabSessionId || lead.inTurn
+      || notificationSends.has(parentSessionId) || lead.pendingNotifications.length === 0) return;
+    const batchSize = lead.pendingNotifications.length;
+    const combined = lead.pendingNotifications.slice(0, batchSize).join('\n\n');
+    const sentTab = lead.tabSessionId;
+    const createdAt = Date.now();
+    notificationSends.add(parentSessionId);
     lead.inTurn = true;
+    let releaseEvents: void | ((targetTab?: string) => void);
     try {
-      // Publish the same envelope the harness will persist, before any reply deltas.
-      deps.publish(AGENT_BUS.EVENT, {
-        type: 'task_notification',
-        adapterId: lead.adapterId,
-        tabSessionId: lead.tabSessionId,
-        id: `task-notification-${crypto.randomUUID()}`,
-        text: combined,
-        createdAt: Date.now(),
-      } satisfies AgentEvent);
-      await deps.sendToLead({
+      releaseEvents = await deps.sendToLead({
         tabSessionId: lead.tabSessionId,
         adapterId: lead.adapterId,
         conversationId: lead.conversationId,
+        parentSessionId: lead.parentSessionId,
+        projectId: lead.projectId,
+        workflowId: lead.workflowId,
+        orchestrationMode: lead.orchestrationMode,
         cwd: lead.cwd,
         model: lead.model,
         effort: lead.effort,
@@ -144,16 +298,41 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         prompt: combined,
       });
     } catch {
+      // Nothing was removed or shown. Retry on a later completion, watch, or lead turn.
       lead.inTurn = false;
+      if (departingTurns.get(parentSessionId) === sentTab) departingTurns.delete(parentSessionId);
+      notificationSends.delete(parentSessionId);
+      const owner = owners.get(parentSessionId);
+      if (owner && owner !== sentTab) queueMicrotask(() => void flushLeadNotifications(parentSessionId));
+      return;
+    }
+    notificationSends.delete(parentSessionId);
+    lead.pendingNotifications.splice(0, batchSize);
+    const visibleTab = owners.get(parentSessionId);
+    try {
+      if (visibleTab) deps.publish(AGENT_BUS.EVENT, {
+        type: 'task_notification',
+        adapterId: lead.adapterId,
+        tabSessionId: visibleTab,
+        id: `task-notification-${crypto.randomUUID()}`,
+        text: combined,
+        createdAt,
+      } satisfies AgentEvent);
+    } finally {
+      releaseEvents?.(visibleTab);
     }
   }
 
   function onLeadDone(tabSessionId: string): void {
-    const lead = leads.get(tabSessionId);
-    if (!lead) return;
+    const departed = [...departingTurns.entries()].find(([, tab]) => tab === tabSessionId)?.[0];
+    const parent = departed ?? tabs.get(tabSessionId)?.parent;
+    if (!parent || (!departed && owners.get(parent) !== tabSessionId)) return;
+    if (departed) departingTurns.delete(departed);
+    const lead = leads.get(parent);
+    if (!lead || (!departed && lead.tabSessionId !== tabSessionId)) return;
     lead.inTurn = false;
     if (lead.pendingNotifications.length > 0) {
-      setTimeout(() => void flushLeadNotifications(tabSessionId), 80);
+      setTimeout(() => void flushLeadNotifications(parent), 80);
     }
   }
 
@@ -564,7 +743,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     live.record.stage = 'cancelled';
     live.record.endedAt = Date.now();
     persistAndPublish(live, true);
-    deps.publish(SUBAGENT_BUS.APPROVAL, { runId, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
+    publishApproval({ runId, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
     return { ok: true };
   }
 
@@ -682,7 +861,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
     live.lastProgressAt = Date.now();
     persistAndPublish(live, true);
-    deps.publish(SUBAGENT_BUS.APPROVAL, { runId, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: live.pendingQuestion });
+    publishApproval({ runId, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: live.pendingQuestion });
     return ok;
   }
 
@@ -699,7 +878,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
     live.lastProgressAt = Date.now();
     persistAndPublish(live, true);
-    deps.publish(SUBAGENT_BUS.APPROVAL, { runId, parentSessionId: live.record.parentSessionId, pendingApproval: live.pendingApproval, pendingQuestion: null });
+    publishApproval({ runId, parentSessionId: live.record.parentSessionId, pendingApproval: live.pendingApproval, pendingQuestion: null });
     return ok;
   }
 
@@ -787,14 +966,14 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       live.record.status = 'waiting_approval';
       live.record.stage = `승인 대기: ${ev.request.toolName}`;
       persistAndPublish(live, true);
-      deps.publish(SUBAGENT_BUS.APPROVAL, { runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: ev.request, pendingQuestion: live.pendingQuestion });
+      publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: ev.request, pendingQuestion: live.pendingQuestion });
       return true;
     }
     if (ev.type === 'permission_cleared') {
       live.pendingApproval = null;
       if (live.record.status === 'waiting_approval') { live.record.status = 'running'; live.record.stage = 'running'; }
       persistAndPublish(live, true);
-      deps.publish(SUBAGENT_BUS.APPROVAL, { runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: live.pendingQuestion });
+      publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: live.pendingQuestion });
       return true;
     }
     if (ev.type === 'question_request') {
@@ -802,14 +981,14 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       live.record.status = 'waiting_approval';
       live.record.stage = '사용자 답변 대기';
       persistAndPublish(live, true);
-      deps.publish(SUBAGENT_BUS.APPROVAL, { runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: live.pendingApproval, pendingQuestion: ev.request });
+      publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: live.pendingApproval, pendingQuestion: ev.request });
       return true;
     }
     if (ev.type === 'question_cleared') {
       live.pendingQuestion = null;
       if (live.record.status === 'waiting_approval') { live.record.status = 'running'; live.record.stage = 'running'; }
       persistAndPublish(live, true);
-      deps.publish(SUBAGENT_BUS.APPROVAL, { runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: live.pendingApproval, pendingQuestion: null });
+      publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: live.pendingApproval, pendingQuestion: null });
       return true;
     }
     if (ev.type === 'done') {
@@ -835,7 +1014,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       const summary = live.currentText.trim() || ev.error || '(완료)';
       live.record.resultSummary = summary.slice(0, 4000);
       persistAndPublish(live, true);
-      deps.publish(SUBAGENT_BUS.APPROVAL, { runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
+      publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
 
       // Build async <task-notification> for Lead (special user-direct attribution when user intervened!)
       const isUserDirect = live.pendingOrigin === 'user-direct';
@@ -899,7 +1078,10 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   watchdog.unref?.();
 
   function registerRpc(register: (method: string, handler: Handler) => void): void {
-    register(SUBAGENT_RPC.LIST, (p: any) => listRuns(typeof p?.parentSessionId === 'string' && p.parentSessionId ? p.parentSessionId : undefined));
+    register(SUBAGENT_RPC.LIST, (p: any) => {
+      const tab = typeof p?.parentSessionId === 'string' && p.parentSessionId ? p.parentSessionId : undefined;
+      return listRuns(tab ? tabs.get(tab)?.parent ?? tab : undefined).map((run) => presentRun(run, tab));
+    });
     register(SUBAGENT_RPC.LOAD_TRANSCRIPT, (p: any) => loadTranscript(String(p?.runId || ''), { limit: p?.limit, beforeIndex: p?.beforeIndex }));
     register(SUBAGENT_RPC.SEND_USER_DIRECT, (p: any) => sendUserDirect(String(p?.runId || ''), String(p?.message || ''), Boolean(p?.interrupt)));
     register(SUBAGENT_RPC.CANCEL, (p: any) => cancelRun(String(p?.runId || '')));
@@ -914,7 +1096,12 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         liveRuns.delete(id);
       }
     }
+    if (owners.delete(parentSessionId)) deps.revokeLeadToken(parentSessionId);
+    for (const [tab, binding] of tabs) {
+      if (binding.parent === parentSessionId) tabs.delete(tab);
+    }
     leads.delete(parentSessionId);
+    departingTurns.delete(parentSessionId);
     deps.store.deleteSubagentRunsForParent(parentSessionId);
   }
 
@@ -924,11 +1111,17 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     streamBatcher.dispose();
     liveRuns.clear();
     leads.clear();
+    tabs.clear();
+    owners.clear();
+    departingTurns.clear();
+    notificationSends.clear();
   }
 
   return {
     mcpHandler,
     registerLeadTurn,
+    bindLeadTab,
+    detachLeadTab,
     handleAdapterEvent,
     registerRpc,
     listRuns,

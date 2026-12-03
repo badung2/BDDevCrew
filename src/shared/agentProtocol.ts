@@ -86,6 +86,8 @@ export interface AgentSendPromptRequest {
   }>;
   crewMcpUrl?: string;
   crewMcpToken?: string;
+  /** Daemon-local callback used only when ACP must rebind a conversation. */
+  refreshCrewMcpToken?: () => string;
   crewMcpBridgePath?: string;
 }
 

@@ -8,7 +8,7 @@ import { createWorkflowStore, registerWorkflowRpc } from './workflows';
 import { createCrewPluginStore, registerCrewPluginRpc, resolveCrewPluginsForAgent, resolveCrewPluginsForLead } from './crewPlugins';
 import { composeLeadWorkflowPrompt } from './workflowSeeds';
 import { createCrewMcpServer } from './crewMcpServer';
-import { createSubagentOrchestrator } from './subagentOrchestrator';
+import { createLeadNotificationRoutes, createSubagentOrchestrator } from './subagentOrchestrator';
 import type { AgentEvent, ChatMode } from '../src/shared/types';
 import { KernelConfigStore } from '../electron/kernel/configStore';
 import { agentAgyHostPlugin } from '../electron/plugins/agent-agy/host';
@@ -36,6 +36,8 @@ import { getCrewTitle, recordCrewTitle } from './sessionTitles';
 import { hideCrewTitleInHistory } from '../src/shared/crewTitle';
 import type { AgentLoadedSession } from '../src/shared/agentProtocol';
 import { availableShells, selectShell, listListeningPorts, serverPreview } from './hostTools';
+
+const completionNotification = Symbol('completionNotification');
 
 export type Publish = (topic: string, payload: unknown, targetConnectionId?: string) => void;
 export type Handler = (p: any, caller: RuntimeCaller) => unknown;
@@ -68,7 +70,7 @@ export async function createRuntime(publish: Publish) {
   workflowStore.markInterruptedRunsOnBoot();
   registerWorkflowRpc((method, handler) => methods.set(method, handler), publish, workflowStore);
   disposers.push(() => workflowStore.close());
-  let deleteSubagentParent: ((parentId: string) => void) | undefined;
+  let deleteSubagentParent: ((adapterId: string, conversationId: string) => void) | undefined;
   const projects = registerProjects((method, handler) => methods.set(method, handler), {
     seed: () => config.getPluginConfig('sidebar-workspace').projectFolders, publish,
     isExcludedSession: (adapterId, conversationId) => {
@@ -77,8 +79,8 @@ export async function createRuntime(publish: Publish) {
         return excluded.has(`${adapterId}:${conversationId}`) || excluded.has(conversationId);
       } catch { return false; }
     },
-    onSessionRemoved: (_adapterId, conversationId) => {
-      try { deleteSubagentParent?.(conversationId); } catch { /* ignore */ }
+    onSessionRemoved: (adapterId, conversationId) => {
+      try { deleteSubagentParent?.(adapterId, conversationId); } catch { /* ignore */ }
     },
     sessionSources: () => agentManifests.flatMap(({ id, defaultEnabled }) => {
       const provider = projectHistoryProviders.get(id);
@@ -90,7 +92,9 @@ export async function createRuntime(publish: Publish) {
     }),
   });
   disposers.push(projects.close);
-  const turns = createTurnInventory(publish, recordCrewTitle, (adapterId, conversationId, cwd, requestedAt, completed) => {
+  const notificationRoutes = createLeadNotificationRoutes();
+  disposers.push(() => notificationRoutes.clear());
+  const turns = createTurnInventory(notificationRoutes.publish(publish), recordCrewTitle, (adapterId, conversationId, cwd, requestedAt, completed) => {
     try {
       const transcriptPath = projects.sessionPath(adapterId, conversationId) ?? projectHistoryProviders.get(adapterId)?.resolveSessionPath?.(conversationId) ?? undefined;
       projects.record(adapterId, {
@@ -107,22 +111,40 @@ export async function createRuntime(publish: Publish) {
     publish,
     getAdapter: (adapterId) => projectHistoryProviders.get(adapterId),
     resolveCrewPlugins: (agent) => resolveCrewPluginsForAgent(agent, crewPluginStore),
+    revokeLeadToken: (parent) => crewMcp.revokeSession(parent),
     sendToLead: async (lead) => {
       const sendHandler = methods.get(`${lead.adapterId}:prompt.send`);
-      if (!sendHandler) return;
-      await Promise.resolve(sendHandler({
-        tabSessionId: lead.tabSessionId,
-        externalSessionId: lead.conversationId || null,
-        agyConversationId: lead.conversationId || null,
-        prompt: lead.prompt,
-        cwd: lead.cwd,
-        model: lead.model,
-        effort: lead.effort,
-        mode: lead.mode,
-      }, localIpcCaller));
+      if (!sendHandler) throw new Error('리드 하네스에 연결할 수 없습니다.');
+      const route = notificationRoutes.begin(lead.adapterId, lead.tabSessionId);
+      try {
+        const result = await Promise.resolve(sendHandler({
+          tabSessionId: lead.tabSessionId,
+          externalSessionId: lead.conversationId || null,
+          agyConversationId: lead.conversationId || null,
+          prompt: lead.prompt,
+          cwd: lead.cwd,
+          model: lead.model,
+          effort: lead.effort,
+          mode: lead.mode,
+          projectId: lead.projectId,
+          workflowId: lead.workflowId,
+          orchestrationMode: lead.orchestrationMode,
+          [completionNotification]: true,
+        }, localIpcCaller));
+        if ((result as { ok?: boolean } | undefined)?.ok !== true) throw new Error('리드 완료 알림을 전달하지 못했습니다.');
+        return route.accept;
+      } catch (error) {
+        route.reject();
+        throw error;
+      }
     },
   });
-  deleteSubagentParent = (parentId) => orchestrator.deleteRunsForParent(parentId);
+  deleteSubagentParent = (adapterId, conversationId) => {
+    const parent = workflowStore.getLeadParent(adapterId, conversationId) ?? conversationId;
+    orchestrator.deleteRunsForParent(parent);
+    leadTurnSettings.delete(parent);
+    crewMcp.revokeSession(parent);
+  };
   orchestrator.registerRpc((method, handler) => methods.set(method, handler));
   const crewMcp = createCrewMcpServer(orchestrator.mcpHandler);
   await crewMcp.start().catch(() => undefined);
@@ -152,6 +174,9 @@ export async function createRuntime(publish: Publish) {
           const botId = typeof p?.tabSessionId === 'string' ? botIdFromHomeSession(p.tabSessionId) : null;
           if (typeof p.tabSessionId === 'string') {
             const tabSessionId: string = p.tabSessionId;
+            if (!p[completionNotification] && notificationRoutes.isPending(id, tabSessionId)) {
+              return { ok: false, error: '완료 알림이 전달되는 중입니다.' };
+            }
             let send = fn;
             let botPrompt = '';
             if (botId) {
@@ -172,6 +197,7 @@ export async function createRuntime(publish: Publish) {
                 botId, tabSessionId, adapterId: id, bridgeTabId: `bot-home-bridge-${randomUUID()}`,
                 startedAt: now, active: false,
               } : binding;
+              if (rotate && binding && !externalSessionId) orchestrator.detachLeadTab(tabSessionId, binding.adapterId);
               p = { ...p, isSubagent: false, externalSessionId, agyConversationId: externalSessionId };
               botPrompt = composeBotSystemPrompt(bot, false);
               send = async (request, source) => {
@@ -199,6 +225,8 @@ export async function createRuntime(publish: Publish) {
             }
             const prefKey = String(p?.projectId || p?.cwd || 'default');
             const pref = workflowStore.getProjectPref(prefKey);
+            const conversationId = [p.externalSessionId, p.agyConversationId].find((value) => typeof value === 'string' && value) as string | undefined;
+            const parent = orchestrator.bindLeadTab(tabSessionId, id, conversationId, true);
             const wfId = typeof p?.workflowId === 'string' && p.workflowId ? p.workflowId : pref.workflowId;
             const orchMode = typeof p?.orchestrationMode === 'string' && p.orchestrationMode ? p.orchestrationMode : pref.orchestrationMode;
             const allAgents = workflowStore.listAgents();
@@ -214,22 +242,24 @@ export async function createRuntime(publish: Publish) {
               exploreAvailable,
             }), botPrompt].filter(Boolean).join('\n\n');
             const nextSettings = { workflowId: wfId, orchestrationMode: orchMode };
-            const previous = leadTurnSettings.get(tabSessionId);
-            const changed = previous && (previous.workflowId !== wfId || previous.orchestrationMode !== orchMode);
-            const mcpCred = crewMcp.getPort() > 0
-              ? crewMcp.issueSessionToken({
-                  parentSessionId: p.tabSessionId,
-                  parentAdapterId: id,
-                  cwd: typeof p.cwd === 'string' ? p.cwd : process.cwd(),
-                  projectId: typeof p.projectId === 'string' ? p.projectId : undefined,
-                  permissionMode: (typeof p.mode === 'string' ? p.mode : 'accept-edits') as ChatMode,
-                  exploreAvailable,
-                })
-              : null;
-            orchestrator.registerLeadTurn({
+            const previous = leadTurnSettings.get(parent);
+            const changed = !p[completionNotification] && previous && (previous.workflowId !== wfId || previous.orchestrationMode !== orchMode);
+            const mcpContext = {
+              parentSessionId: parent,
+              parentAdapterId: id,
+              cwd: typeof p.cwd === 'string' ? p.cwd : process.cwd(),
+              projectId: prefKey,
+              permissionMode: (typeof p.mode === 'string' ? p.mode : 'accept-edits') as ChatMode,
+              exploreAvailable,
+            };
+            const mcpCred = crewMcp.getPort() > 0 ? crewMcp.issueSessionToken(mcpContext) : null;
+            const settleLeadTurn = orchestrator.registerLeadTurn({
               tabSessionId: p.tabSessionId,
               adapterId: id,
-              conversationId: typeof p.externalSessionId === 'string' ? p.externalSessionId : (typeof p.agyConversationId === 'string' ? p.agyConversationId : undefined),
+              conversationId,
+              parentSessionId: parent,
+              projectId: prefKey,
+              ...nextSettings,
               cwd: typeof p.cwd === 'string' ? p.cwd : process.cwd(),
               model: typeof p.model === 'string' ? p.model : 'default',
               effort: typeof p.effort === 'string' ? p.effort : 'default',
@@ -237,18 +267,24 @@ export async function createRuntime(publish: Publish) {
             });
             const enriched = {
               ...p,
+              ...(id === AGENT_AGY_MANIFEST.id && conversationId ? { agyConversationId: conversationId } : {}),
               systemPromptAppend,
               ...(changed && typeof p.prompt === 'string' ? {
                 prompt: '[작업 규칙 · 위임 모드 변경 알림]\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요.\n\n'
                   + systemPromptAppend + '\n\n---\n\n' + p.prompt,
               } : {}),
-              ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath } : {}),
+              ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath,
+                refreshCrewMcpToken: () => crewMcp.rotateSessionToken(parent, mcpCred.token),
+              } : {}),
             };
             return Promise.resolve(turns.invoke(send, id, enriched, caller)).then((result) => {
-              if ((result as { ok?: boolean } | undefined)?.ok === true) {
-                leadTurnSettings.set(tabSessionId, nextSettings);
-              }
+              const accepted = (result as { ok?: boolean } | undefined)?.ok === true;
+              settleLeadTurn(accepted);
+              if (accepted) leadTurnSettings.set(parent, nextSettings);
               return result;
+            }, (error) => {
+              settleLeadTurn(false);
+              throw error;
             });
           }
           return turns.invoke(fn, id, p, caller);
@@ -268,6 +304,12 @@ export async function createRuntime(publish: Publish) {
             return title === undefined && messages === loaded.messages ? loaded : { ...loaded, ...(title === undefined ? {} : { crewTitle: title }), messages };
           }).then((loaded) => (loaded && Array.isArray(loaded.messages) ? applyTranscriptWindow(loaded, { limit, beforeIndex }) : loaded));
         }
+        if (typeof p?.tabSessionId === 'string') {
+          if (name === id + ':sessions.unwatch') orchestrator.detachLeadTab(p.tabSessionId, id);
+          if (name === id + ':sessions.watch' && typeof p.conversationId === 'string' && p.conversationId) {
+            orchestrator.bindLeadTab(p.tabSessionId, id, p.conversationId);
+          }
+        }
         const home = typeof p?.tabSessionId === 'string' ? botHomes.get(p.tabSessionId) : undefined;
         return fn(home?.adapterId === id ? { ...p, tabSessionId: home.bridgeTabId } : p, caller);
       });
@@ -279,6 +321,10 @@ export async function createRuntime(publish: Publish) {
       bus: { publish: (topic: string, payload: unknown) => {
         if ((topic === 'agent:event' || topic === `${id}:event`) && payload && typeof payload === 'object') {
           let event = payload as AgentEvent;
+          if (!event.adapterId && 'tabSessionId' in event) {
+            event = { ...event, adapterId: id };
+            payload = event;
+          }
           if ('tabSessionId' in event && event.tabSessionId?.startsWith('botrun-')) {
             if (topic === 'agent:event') botScheduler?.handleAdapterEvent(event);
             return;
@@ -297,6 +343,12 @@ export async function createRuntime(publish: Publish) {
             event = { ...event, tabSessionId: home.tabSessionId };
             payload = event;
           }
+          // Commit the accepted notification before replaying early reply events.
+          if ('tabSessionId' in event && event.tabSessionId
+            && event.type !== 'auth_required' && event.type !== 'auth_cleared'
+            && notificationRoutes.buffer(id, event.tabSessionId, () => {
+              if (topic !== 'agent:event' || !orchestrator.handleAdapterEvent(event)) turns.emit(topic, event);
+            })) return;
           if (topic === 'agent:event' && orchestrator.handleAdapterEvent(event)) return;
         }
         if (topic !== 'agent-agy:assets.updated' || !management.isChanging()) turns.emit(topic, payload);

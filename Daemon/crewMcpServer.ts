@@ -181,6 +181,13 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
     }
   }
 
+  function rotateSessionToken(parentSessionId: string, expectedToken: string): string {
+    const ctx = sessions.get(expectedToken);
+    if (!ctx || parentToToken.get(parentSessionId) !== expectedToken) throw new Error('이미 종료되거나 재연결된 크루 세션입니다.');
+    revokeSession(parentSessionId);
+    return issueSessionToken(ctx).token;
+  }
+
   async function start(): Promise<{ port: number; bridgePath: string }> {
     if (server && port > 0) return { port, bridgePath };
     server = http.createServer((req, res) => {
@@ -190,14 +197,18 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
       }
       const auth = String(req.headers.authorization || '');
       const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-      const ctx = token ? sessions.get(token) : undefined;
-      if (!ctx) {
+      if (!sessions.has(token)) {
         res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Unauthorized' }));
         return;
       }
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', async () => {
+        const ctx = sessions.get(token);
+        if (!ctx) {
+          res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
         let rpc: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
         try {
           rpc = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -280,7 +291,7 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
     port = 0;
   }
 
-  return { start, close, issueSessionToken, revokeSession, getPort: () => port, getBridgePath: () => bridgePath };
+  return { start, close, issueSessionToken, revokeSession, rotateSessionToken, getPort: () => port, getBridgePath: () => bridgePath };
 }
 
 export type CrewMcpServer = ReturnType<typeof createCrewMcpServer>;

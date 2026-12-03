@@ -187,6 +187,12 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         orchestration_mode TEXT NOT NULL DEFAULT 'balanced',
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS crew_lead_conversations (
+        adapter_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        parent_session_id TEXT NOT NULL UNIQUE,
+        PRIMARY KEY (adapter_id, conversation_id)
+      );
       CREATE TABLE IF NOT EXISTS subagent_runs (
         id TEXT PRIMARY KEY,
         parent_session_id TEXT NOT NULL,
@@ -538,6 +544,27 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     );
   }
 
+  function getLeadParent(adapterId: string, conversationId: string): string | undefined {
+    const row = openDb().prepare('SELECT parent_session_id FROM crew_lead_conversations WHERE adapter_id = ? AND conversation_id = ?')
+      .get(adapterId, conversationId) as { parent_session_id: string } | undefined;
+    return row?.parent_session_id;
+  }
+
+  function isBoundLeadParent(parentSessionId: string): boolean {
+    return Boolean(openDb().prepare('SELECT 1 FROM crew_lead_conversations WHERE parent_session_id = ?').get(parentSessionId));
+  }
+
+  function bindLeadParent(adapterId: string, conversationId: string, parentSessionId: string): string {
+    openDb().prepare('INSERT INTO crew_lead_conversations(adapter_id, conversation_id, parent_session_id) VALUES (?, ?, ?) ON CONFLICT(adapter_id, conversation_id) DO NOTHING')
+      .run(adapterId, conversationId, parentSessionId);
+    return getLeadParent(adapterId, conversationId)!;
+  }
+
+  function moveUnboundLeadRuns(adapterId: string, from: string, to: string): void {
+    openDb().prepare('UPDATE subagent_runs SET parent_session_id = ? WHERE parent_session_id = ? AND parent_adapter_id = ?')
+      .run(to, from, adapterId);
+  }
+
   function listSubagentRuns(parentSessionId?: string): SubagentRunRecord[] {
     const sql = openDb();
     const rows = (parentSessionId
@@ -604,6 +631,10 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     getStateSnapshot,
     upsertSubagentRun,
     listSubagentRuns,
+    getLeadParent,
+    isBoundLeadParent,
+    bindLeadParent,
+    moveUnboundLeadRuns,
     getSubagentRun,
     findSubagentByTag,
     deleteSubagentRunsForParent,

@@ -26,6 +26,51 @@ const STRIPPED_HOST_CLAUDE_ENV = [
   'ELECTRON_RUN_AS_NODE',
 ] as const;
 
+const STRIPPED_HOST_CLAUDE_ENV_SET = new Set<string>(STRIPPED_HOST_CLAUDE_ENV);
+
+const PROTECTED_SYSTEM_ENV_KEYS = new Set<string>([
+  'PATH',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'TEMP',
+  'TMP',
+  'CLAUDE_CONFIG_DIR',
+]);
+
+const ISOLATED_CLAUDE_SETTINGS_STRIPPED_KEYS = new Set<string>([
+  'env',
+  'hooks',
+  'disableAllHooks',
+  'permissions',
+  'mcpServers',
+  'enableAllProjectMcpServers',
+  'enabledMcpjsonServers',
+  'disabledMcpjsonServers',
+  'managedMcpServers',
+  'allowedMcpServers',
+  'deniedMcpServers',
+  'allowAllClaudeAiMcps',
+  'enabledPlugins',
+  'prependPlugins',
+  'appendPlugins',
+  'extraKnownMarketplaces',
+  'additionalMarketplaces',
+  'syncClaudeAiPlugins',
+  'syncClaudeAiSkills',
+  'skillOverrides',
+  'statusLine',
+  'subagentStatusLine',
+  'theme',
+]);
+
 let warningPatched = false;
 
 /**
@@ -131,6 +176,19 @@ export function hasManagedMcpJson(): boolean {
   }
 }
 
+export function readClaudeRawSettings(configDir?: string): Record<string, unknown> {
+  try {
+    const raw = fs.readFileSync(path.join(resolveClaudeConfigDir(configDir), 'settings.json'), 'utf8');
+    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 export function readClaudeUserSettings(configDir?: string): {
   model?: unknown;
   effortLevel?: unknown;
@@ -140,20 +198,41 @@ export function readClaudeUserSettings(configDir?: string): {
   modelPicker?: { replaceBuiltInOptions?: unknown; options?: unknown };
   env?: Record<string, unknown>;
 } {
-  try {
-    const raw = fs.readFileSync(path.join(resolveClaudeConfigDir(configDir), 'settings.json'), 'utf8');
-    return JSON.parse(raw.replace(/^\uFEFF/, '')) ?? {};
-  } catch {
-    return {};
-  }
+  return readClaudeRawSettings(configDir) as {
+    model?: unknown;
+    effortLevel?: unknown;
+    maxEffortLevel?: unknown;
+    modelSettings?: Record<string, { effortLevel?: unknown; maxEffortLevel?: unknown }>;
+    modelOverrides?: unknown;
+    modelPicker?: { replaceBuiltInOptions?: unknown; options?: unknown };
+    env?: Record<string, unknown>;
+  };
 }
 
+/**
+ * Builds child Claude CLI environment by merging global/profile settings.json env
+ * while protecting host/OS variables and applying Crew runtime overrides.
+ */
 export function buildClaudeSpawnEnv(opts: {
   configDir?: string;
   isResume?: boolean;
   isProbe?: boolean;
+  model?: string;
+  effort?: string;
 }): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
+  const userSettings = readClaudeUserSettings(opts.configDir);
+
+  const settingsEnv = userSettings.env;
+  if (typeof settingsEnv === 'object' && settingsEnv !== null && !Array.isArray(settingsEnv)) {
+    for (const [rawKey, rawVal] of Object.entries(settingsEnv)) {
+      const key = rawKey.trim();
+      if (!key || typeof rawVal !== 'string') continue;
+      if (STRIPPED_HOST_CLAUDE_ENV_SET.has(key) || PROTECTED_SYSTEM_ENV_KEYS.has(key.toUpperCase())) continue;
+      env[key] = rawVal;
+    }
+  }
+
   for (const key of STRIPPED_HOST_CLAUDE_ENV) {
     delete env[key];
   }
@@ -179,11 +258,18 @@ export function buildClaudeSpawnEnv(opts: {
     env.CLAUDE_CONFIG_DIR = customDir;
   }
 
-  const settingsEntrypoint = readClaudeUserSettings(opts.configDir).env?.CLAUDE_CODE_ENTRYPOINT;
+  const settingsEntrypoint = userSettings.env?.CLAUDE_CODE_ENTRYPOINT;
   if (typeof settingsEntrypoint === 'string' && settingsEntrypoint.trim()) {
     env.CLAUDE_CODE_ENTRYPOINT = settingsEntrypoint.trim();
   } else {
     env.CLAUDE_CODE_ENTRYPOINT = 'BDDevCrew';
+  }
+
+  if (opts.model && opts.model !== 'default') {
+    delete env.ANTHROPIC_MODEL;
+  }
+  if (opts.effort && opts.effort !== 'default') {
+    delete env.CLAUDE_CODE_EFFORT_LEVEL;
   }
 
   if (opts.isResume) {
@@ -198,6 +284,35 @@ export function buildClaudeSpawnEnv(opts: {
   }
 
   return env;
+}
+
+/**
+ * Inherits safe non-isolated settings from global/profile settings.json and
+ * overlays Crew subagent isolation defaults.
+ */
+export function buildClaudeSubagentSettings(
+  configDir?: string,
+  overrides?: { model?: string; effort?: string },
+): Record<string, unknown> {
+  const raw = readClaudeRawSettings(configDir);
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!ISOLATED_CLAUDE_SETTINGS_STRIPPED_KEYS.has(key)) {
+      merged[key] = value;
+    }
+  }
+  if (overrides?.model && overrides.model !== 'default') {
+    delete merged.model;
+  }
+  if (overrides?.effort && overrides.effort !== 'default') {
+    delete merged.effortLevel;
+  }
+  return {
+    ...merged,
+    showThinkingSummaries: true,
+    disableBundledSkills: true,
+    disableClaudeAiConnectors: true,
+  };
 }
 
 /**

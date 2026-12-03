@@ -10,7 +10,6 @@ import {
   Files,
   FolderOpen,
   FolderPlus,
-  GripVertical,
   Clock,
   Eye,
   EyeOff,
@@ -713,6 +712,13 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
               return (
                 <div key={key} className="space-y-0.5">
                   <div
+                    draggable
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', pg.id);
+                      setDragging(pg.id);
+                    }}
+                    onDragEnd={() => { setDragging(null); setDragTarget(null); }}
                     onDragOver={(event) => {
                       if (!dragging || dragging === pg.id) return;
                       event.preventDefault();
@@ -781,7 +787,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
                           onSelect: () => void callProjects(PROJECT_RPC.remove, { id: pg.id }) },
                       ]);
                     }}
-                    className="group flex items-center justify-between gap-1 px-2.5 py-1 text-[12.5px] font-medium rounded-lg hover:bg-[var(--surface-active)]"
+                    className="group flex items-center justify-between gap-1 px-2.5 py-1 text-[12.5px] font-medium rounded-lg hover:bg-[var(--surface-active)] cursor-grab active:cursor-grabbing"
                     style={{
                       color: 'var(--fg-soft)',
                       opacity: dragging === pg.id ? 0.55 : undefined,
@@ -790,16 +796,6 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
                         : undefined,
                     }}
                   >
-                    <span draggable title="끌어서 프로젝트 순서 변경"
-                      className="shrink-0 cursor-grab text-[var(--muted)]"
-                      onDragStart={(event) => {
-                        event.dataTransfer.effectAllowed = 'move';
-                        event.dataTransfer.setData('text/plain', pg.id);
-                        setDragging(pg.id);
-                      }}
-                      onDragEnd={() => { setDragging(null); setDragTarget(null); }}>
-                      <GripVertical size={13} />
-                    </span>
                     <button type="button" aria-expanded={!(pg.id in collapsedMap ? collapsedMap[pg.id] : Boolean(pg.collapsed))} title={targetCwd}
                       className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
                       onClick={() => {

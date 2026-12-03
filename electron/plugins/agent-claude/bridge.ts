@@ -32,9 +32,11 @@ import { TextDeltaCoalescer } from '../agent-core/textDeltaCoalescer';
 import { loadCachedAdapterModels, saveCachedAdapterModels } from '../shared/modelCache';
 import {
   buildClaudeSpawnEnv,
+  buildClaudeSubagentSettings,
   detectClaudeCliVersion,
   hasManagedMcpJson,
   loadClaudeAgentSdk,
+  readClaudeRawSettings,
   readClaudeUserSettings,
   resolveClaudeBinary,
   suppressClaudeShadowedWarning,
@@ -848,16 +850,11 @@ export class ClaudePluginBridge {
       ];
 
       let disallowedTools: string[] = [];
-      try {
-        const settingsFile = path.join(cfg.configDir?.trim() || path.join(os.homedir(), '.claude'), 'settings.json');
-        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) as { permissions?: { deny?: unknown } };
-        if (Array.isArray(parsed?.permissions?.deny)) {
-          disallowedTools = parsed.permissions.deny
-            .filter((entry): entry is string => typeof entry === 'string' && /^[A-Za-z][A-Za-z0-9_:-]*$/.test(entry.trim()))
-            .map((entry) => entry.trim());
-        }
-      } catch {
-        // Optional user settings file; ignore if absent or unreadable.
+      const rawSettings = readClaudeRawSettings(cfg.configDir) as { permissions?: { deny?: unknown } };
+      if (Array.isArray(rawSettings?.permissions?.deny)) {
+        disallowedTools = rawSettings.permissions.deny
+          .filter((entry): entry is string => typeof entry === 'string' && /^[A-Za-z][A-Za-z0-9_:-]*$/.test(entry.trim()))
+          .map((entry) => entry.trim());
       }
 
       // Always block Claude's built-in subagent tools so all delegation routes through BDDevCrew workflow agents
@@ -919,7 +916,12 @@ export class ClaudePluginBridge {
           hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: 'BDDevCrew command guard',
         } } : {};
       };
-      const env = buildClaudeSpawnEnv({ configDir: cfg.configDir, isResume });
+      const env = buildClaudeSpawnEnv({
+        configDir: cfg.configDir,
+        isResume,
+        model: opts.model,
+        effort: opts.effort,
+      });
       if (activeCrewMcps.length) env.ENABLE_TOOL_SEARCH = 'false';
       const isolated = opts.isSubagent === true
         ? claudeSubagentAssets(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), opts, opts.cwd)
@@ -954,7 +956,9 @@ export class ClaudePluginBridge {
         ...(isResume ? { resume: sessionId } : { sessionId }),
         ...(opts.model && opts.model !== 'default' ? { model: opts.model } : {}),
         ...(opts.effort && opts.effort !== 'default' ? { effort: opts.effort } : {}),
-        settings: { showThinkingSummaries: true, ...(isolated ? { disableBundledSkills: true } : {}) },
+        settings: isolated
+          ? buildClaudeSubagentSettings(cfg.configDir, { model: opts.model, effort: opts.effort })
+          : { showThinkingSummaries: true },
         abortController,
         stderr: (chunk: string) => {
           stderrLines.push(chunk);

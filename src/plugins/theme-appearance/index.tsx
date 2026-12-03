@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Blocks, ChevronRight, Palette, Search, Settings, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Palette, Search, Settings, X } from 'lucide-react';
 import { create } from 'zustand';
 import {
   BUILTIN_PLUGIN_IDS,
@@ -325,22 +325,6 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
               ))}
             </div>
 
-            {!mobile && <div className="pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  closeModal();
-                  if (ctx.panes.getType('plugin-studio')) {
-                    ctx.workspace.openTab('plugin-studio', undefined, { split: 'h' });
-                  }
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-[12px] font-medium cursor-pointer hover:bg-[var(--surface)]"
-                style={{ background: 'var(--card)', borderColor: 'var(--border)', color: 'var(--accent)' }}
-              >
-                <Blocks size={14} />
-                <span className="truncate">Plugin Studio 열기 →</span>
-              </button>
-            </div>}
           </aside>
 
           {/* 우측: 검색 결과 또는 선택된 플러그인 설정 본문 */}

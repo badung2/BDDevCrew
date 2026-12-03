@@ -25,7 +25,7 @@ function createLauncherComponent(ctx: DeskClientContext): React.FC<PaneComponent
     const splitGroup = useLayoutStore((s) => s.splitGroup);
     const closeSplitPane = useLayoutStore((s) => s.closeSplitPane);
     const groups = useLayoutStore((s) => s.groups);
-    // Dynamically react to active pane plugins (including Plugin Studio & mounted local plugins!)
+    // Dynamically react to active pane plugins
     const paneSlotEntries = useSlotRegistry((s) => s.bySlot['pane.type']);
     const getEntries = useSlotRegistry((s) => s.getEntries);
 
@@ -150,7 +150,7 @@ function createLauncherComponent(ctx: DeskClientContext): React.FC<PaneComponent
                 type="text"
                 value={omnibox}
                 onChange={(e) => setOmnibox(e.target.value)}
-                placeholder="패인 이름, 명령어(term, studio), 또는 URL 입력..."
+                placeholder="패인 이름, 명령어(term), 또는 URL 입력..."
                 className="flex-1 bg-transparent outline-none text-[13px]"
                 style={{ color: 'var(--fg)' }}
               />

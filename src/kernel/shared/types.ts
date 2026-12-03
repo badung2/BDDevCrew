@@ -734,6 +734,7 @@ export interface PaneTypeDefinition<TState extends Record<string, unknown> = Rec
   onTabDispose?(tab: PaneTabRecord<TState>): void | Promise<void>;
   matchOmnibox?(query: string): { score: number; label: string; init: Record<string, unknown> } | null;
   TabBadge?: React.ComponentType<{ tab: PaneTabRecord<TState>; active: boolean }>;
+  TabLeadingBadge?: React.ComponentType<{ tab: PaneTabRecord<TState>; active: boolean }>;
   Component: React.ComponentType<PaneComponentProps<TState>>;
 }
 

@@ -115,6 +115,7 @@ export interface ChatMessage {
   blocks?: ChatBlock[];
   focus?: string;
   images?: string[]; // file paths attached
+  taskNotification?: boolean;
   createdAt: number;
   endedAt?: number;
   streaming?: boolean;

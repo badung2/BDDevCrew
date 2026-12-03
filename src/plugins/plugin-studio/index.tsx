@@ -2,7 +2,6 @@ import React, { useEffect } from 'react';
 import { Blocks, ScanEye, X } from 'lucide-react';
 import {
   useIntrospectionStore,
-  useLayoutStore,
   type BuiltinPluginPackage,
   type ClientPluginModule,
   type DeskClientContext,
@@ -11,63 +10,6 @@ import { PLUGIN_STUDIO_MANIFEST } from './manifest';
 import { PluginStudioPane } from './PluginStudioPane';
 import { usePluginStudioUiStore } from './studioState';
 import { XrayOverlay } from './XrayOverlay';
-
-const SidebarStudioEntryButton: React.FC = () => {
-  const studioOpen = usePluginStudioUiStore((s) => s.studioOpen);
-  const toggleStudio = usePluginStudioUiStore((s) => s.toggleStudio);
-  const snapshot = useIntrospectionStore((s) => s.snapshot);
-  const groups = useLayoutStore((s) => s.groups);
-  const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
-
-  const focusedGroup = groups[focusedGroupId];
-  const activeTab = focusedGroup?.tabs.find((t) => t.id === focusedGroup.activeTabId);
-  const isStudioFocused = studioOpen || activeTab?.paneType === 'plugin-studio';
-
-  const errorCount = snapshot
-    ? Object.values(snapshot.plugins).filter(
-        (p) => p.lifecycleState === 'error' || p.lifecycleState === 'quarantined'
-      ).length
-    : 0;
-  const localCount = snapshot
-    ? Object.values(snapshot.plugins).filter((p) => p.origin === 'local-dev').length
-    : 0;
-
-  return (
-    <button
-      type="button"
-      onClick={() => toggleStudio()}
-      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] cursor-pointer transition-colors hover:bg-[var(--surface-active)]"
-      style={{
-        background: isStudioFocused ? 'var(--surface-active)' : undefined,
-        color: isStudioFocused ? 'var(--fg)' : 'var(--fg-soft)',
-        fontWeight: isStudioFocused ? 600 : 500,
-      }}
-      title="라이브 플러그인 스튜디오 열기 (⌘⇧P)"
-    >
-      <span className="flex items-center gap-2 min-w-0">
-        <Blocks size={14} style={{ color: 'var(--accent)' }} className="shrink-0" />
-        <span className="truncate">플러그인 스튜디오</span>
-      </span>
-      <span className="flex items-center gap-1 shrink-0">
-        {localCount > 0 && (
-          <span
-            className="px-1.5 py-0.2 rounded text-[10px] font-mono"
-            style={{ background: 'color-mix(in srgb, #9333ea 14%, transparent)', color: '#9333ea' }}
-          >
-            +{localCount}
-          </span>
-        )}
-        {errorCount > 0 && (
-          <span
-            className="w-2 h-2 rounded-full animate-pulse"
-            style={{ background: 'var(--danger)' }}
-            title={`오류 플러그인 ${errorCount}개`}
-          />
-        )}
-      </span>
-    </button>
-  );
-};
 
 const TitlebarVisualControls: React.FC = () => {
   const xrayActive = useIntrospectionStore((s) => s.xrayActive);
@@ -220,8 +162,8 @@ const pluginStudioClient: ClientPluginModule = {
       accentColor: '#6366f1',
       shortcut: '⌘⇧P',
       keepAlive: 'never',
-      showInLauncher: true,
-      showInOmnibox: true,
+      showInLauncher: false,
+      showInOmnibox: false,
       order: 50,
       createDefaultState: () => ({
         title: '플러그인 스튜디오',
@@ -243,15 +185,6 @@ const pluginStudioClient: ClientPluginModule = {
       },
       Component: PluginStudioPane,
     });
-
-    // 2. Register first-class top Sidebar entry button ("플러그인 스튜디오")
-    ctx.slots.register('sidebar.section', {
-      id: 'plugin-studio-nav',
-      zone: 'top',
-      order: 1,
-      Component: SidebarStudioEntryButton,
-    });
-
 
     // 4. Register Full-Window Studio Overlay, UI X-Ray Overlay & Toast HUD in overlay.layer
     ctx.slots.register('overlay.layer', {

@@ -1,4 +1,5 @@
 import { mergeRemoteHistory, sanitizeChatHistory } from './remoteHistory';
+import { findActiveA2uiMessage } from './a2ui/activeMessage';
 import { formatA2uiActionPrompt, prepareA2uiPrompt, type A2uiAction } from '../../shared/a2ui';
 import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
 import { builtinSlashCommandsForAdapter } from './modelCatalog';
@@ -463,10 +464,10 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         current.permissionPrompts[sid] || current.questionPrompts[sid] ||
         window.deskKernel?.env.workspaceHostId !== origin.hostId) return;
     const tab = current.callbacks?.findTabBySessionId(sid);
-    const last = current.messagesBySession[sid]?.at(-1);
+    const active = findActiveA2uiMessage(current.messagesBySession[sid] ?? []);
     if (!tab || tab.state.adapterId !== origin.adapterId ||
         (tab.state.externalSessionId ?? tab.state.agyConversationId) !== origin.externalSessionId ||
-        !last || last.id !== origin.messageId || last.role !== 'assistant' || last.streaming) return;
+        !active || active.message.id !== origin.messageId) return;
     // Use the normal prompt path and permissions, never a model-specified destination or RPC.
     const prompt = formatA2uiActionPrompt(action);
     await current.sendPrompt(tab.groupId, tab.tabId, tab.state, prompt);
@@ -510,6 +511,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       text: trimmed,
       images: images && images.length > 0 ? images : undefined,
       createdAt: now,
+      taskNotification: false,
     };
     const assistantMsg: ChatMessage = {
       id: uid('a'),
@@ -971,7 +973,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       set((prev) => {
         const messages = prev.messagesBySession[sid] ?? [];
         if (messages.some((message) => message.id === ev.id)) return prev;
-        const incoming = sanitizeChatHistory([{ id: ev.id, role: 'user', text: ev.text, createdAt: ev.createdAt }]);
+        const incoming = sanitizeChatHistory([{ id: ev.id, role: 'user', text: ev.text, createdAt: ev.createdAt, taskNotification: true }]);
         if (!incoming.length) return prev;
         return { messagesBySession: { ...prev.messagesBySession, [sid]: [...messages, ...incoming] } };
       });

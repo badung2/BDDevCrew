@@ -1,4 +1,6 @@
 import { ContextDetailModal } from './ContextDetailModal';
+import { ContextEfficiencyBanner } from './ContextEfficiencyBanner';
+import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
 import { buildContextBreakdown } from './contextBreakdown';
 import { ContextGaugePopover, contextColor, contextPct } from './ContextGaugePopover';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -55,10 +57,8 @@ import { fmtKo } from '../../utils/formatKo';
 import { AssistantTurnView, StepsChecklistView, UserMessageBubble } from './AssistantTurnView';
 import { SubagentPanel } from './SubagentPanel';
 import { PinnedA2uiDock } from './a2ui/Answer';
-import { parseA2uiFences, type A2uiSegment } from '../../shared/a2ui';
+import { findActiveA2uiMessage, getAssistantA2uiText } from './a2ui/activeMessage';
 import { ChatPaneActiveContext, ComposerAttachmentStrip } from './AttachmentThumbnail';
-import { ContextEfficiencyBanner } from './ContextEfficiencyBanner';
-import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
 import { ModelPickerPopover } from './ModelPickerPopover';
 import { WorkflowRulePicker } from './WorkflowRulePicker';
 import { SUBAGENT_ACTIVITY_PANE, useSubagentStore } from '../pane-subagent-activity/subagentStore';
@@ -265,7 +265,6 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const [queueCardCollapsed, setQueueCardCollapsed] = useState(false);
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
-  const [pendingSwitch, setPendingSwitch] = useState<{ patch: Partial<ChatTabState>; label: string } | null>(null);
   const pendingContextAdvice = useChatSessionStore((s) => s.pendingContextAdviceBySession[sessionId] ?? null);
   const setPendingContextAdviceStore = useChatSessionStore((s) => s.setPendingContextAdvice);
   const setSessionAssetTokens = useChatSessionStore((s) => s.setSessionAssetTokens);
@@ -283,6 +282,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     },
     [sessionId, setPendingContextAdviceStore]
   );
+  useEffect(() => { setPendingContextAdvice(null); }, [sessionId, active]);
+  const [pendingSwitch, setPendingSwitch] = useState<{ patch: Partial<ChatTabState>; label: string } | null>(null);
   const [unpinnedStepsMsgId, setUnpinnedStepsMsgId] = useState<string | null>(null);
   const [a2uiPin, setA2uiPin] = useState<{ sessionId: string; messageId: string; pinned: boolean }>();
 
@@ -294,21 +295,18 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     return { messageId: last.id, items: block.items };
   }, [messages, isRunning, unpinnedStepsMsgId]);
 
+  const activeA2ui = useMemo(
+    () => (isRunning ? null : findActiveA2uiMessage(messages)),
+    [messages, isRunning],
+  );
+
   const pinnedA2ui = useMemo(() => {
-    if (isRunning) return null;
-    const last = messages.at(-1);
-    if (!last || last.role !== 'assistant' || last.streaming) return null;
-    const manual = a2uiPin?.sessionId === sessionId && a2uiPin.messageId === last.id ? a2uiPin.pinned : undefined;
+    if (!activeA2ui) return null;
+    const target = activeA2ui.message;
+    const manual = a2uiPin?.sessionId === sessionId && a2uiPin.messageId === target.id ? a2uiPin.pinned : undefined;
     if (!(manual ?? (cfg.a2uiAutoPin !== false))) return null;
-    const blocks = last.blocks?.flatMap((block) => block.type === 'text' && block.text.trim() ? [block.text] : []);
-    const surfaces = (blocks?.length ? blocks : [last.text]).flatMap((text) =>
-      /a2ui/i.test(text) ? parseA2uiFences(text).filter(
-        (seg): seg is Extract<A2uiSegment, { type: 'surface' }> => seg.type === 'surface',
-      ) : [],
-    );
-    if (surfaces.length === 0) return null;
-    return { messageId: last.id, surfaces };
-  }, [messages, isRunning, a2uiPin, sessionId, cfg.a2uiAutoPin]);
+    return { messageId: target.id, surfaces: activeA2ui.surfaces };
+  }, [activeA2ui, a2uiPin, sessionId, cfg.a2uiAutoPin]);
 
   const [messageWindow, setMessageWindow] = useState<{ sessionId: string; startId: string } | null>(null);
   const savedPosition = transcriptPositions.get(sessionId);
@@ -1704,10 +1702,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             messages.slice(visibleStart).map((m, visibleIndex) => {
               const idx = visibleStart + visibleIndex;
               if (m.role === 'user') {
-                const prev = idx > 0 ? messages[idx - 1] : undefined;
-                const prevAssistantText = prev?.role === 'assistant'
-                  ? (prev.blocks?.slice().reverse().find((b) => b.type === 'text' && b.text.trim()) as { type: 'text'; text: string } | undefined)?.text ?? prev.text
-                  : undefined;
+                const activeBefore = idx > 0 ? findActiveA2uiMessage(messages, idx) : null;
+                const prevAssistantText = activeBefore ? getAssistantA2uiText(activeBefore.message) : undefined;
                 return <div key={m.id} data-msg-anchor-id={m.id}><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
               }
               return (
@@ -1721,11 +1717,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   translateThinking={Boolean(cfg.translateThinking)}
                   hideInlineSteps={pinnedSteps?.messageId === m.id}
                   hideInlineA2ui={pinnedA2ui?.messageId === m.id}
-                  onA2uiPin={!isRunning && m.id === messages.at(-1)?.id
+                  onA2uiPin={!isRunning && m.id === activeA2ui?.message.id
                     ? () => setA2uiPin({ sessionId, messageId: m.id, pinned: true }) : undefined}
                   cwd={state.cwd}
                   groupId={groupId}
-                  onA2uiAction={m.id === messages.at(-1)?.id && externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt
+                  onA2uiAction={m.id === activeA2ui?.message.id && externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt
                     ? (action) => void useChatSessionStore.getState().sendA2uiAction({
                       sessionId, messageId: m.id, adapterId, externalSessionId, hostId,
                     }, action)
@@ -2070,42 +2066,37 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             </div>
           )}
 
-          {active && pendingContextAdvice && (
-            <ContextEfficiencyBanner sendKey={cfg.sendKey}
-              result={pendingContextAdvice.result}
-              onClose={() => setPendingContextAdvice(null)}
-              onCompact={() => {
-                if (!pendingContextAdvice.result.supportsCompact) return;
-                setPendingContextAdvice(null);
-                void sendPrompt(groupId, tab.id, state, '/compact');
-              }}
-              onContinue={continuePendingContextAdvice}
-              onNewSession={() => {
-                const pending = pendingContextAdvice;
-                if (!pending.fromQueue && uploadRef.current) return;
-                const liveText = pending.fromQueue ? pending.text : (textareaRef.current?.value ?? input).trim();
-                const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
-                setPendingContextAdvice(null);
-                if (!liveText && liveAttachments.length === 0) return;
-                const init = { cwd: state.cwd, addDirs: state.addDirs, projectLabel: state.projectLabel, projectOwnerKey: state.projectOwnerKey, adapterId, model: state.model, effort: state.effort, mode: state.mode };
-                const newTabId = addTabToGroup(groupId, 'chat', init);
-                if (!newTabId) return;
-                const newTab = useLayoutStore.getState().groups[groupId]?.tabs.find((t) => t.id === newTabId);
-                if (!newTab) return;
-                if (!pending.fromQueue) {
-                  postSubmitGuardUntilRef.current = Date.now() + 80;
-                  isComposingRef.current = false;
-                  compositionDataRef.current = '';
-                  setInput('');
-                  if (textareaRef.current) textareaRef.current.value = '';
-                  for (const file of liveAttachments) stagedUploads.current.delete(file);
-                  setAttachedImages([]);
-                }
-                void sendPrompt(groupId, newTabId, newTab.state as ChatTabState, liveText, liveAttachments, undefined, pending.a2uiEnabled);
-              }}
-            />
-          )}
-
+          {active && pendingContextAdvice && <ContextEfficiencyBanner result={pendingContextAdvice.result} sendKey={cfg.sendKey}
+            onClose={() => setPendingContextAdvice(null)}
+            onCompact={() => {
+              if (!pendingContextAdvice.result.supportsCompact) return;
+              setPendingContextAdvice(null);
+              void sendPrompt(groupId, tab.id, state, '/compact');
+            }}
+            onContinue={continuePendingContextAdvice}
+            onNewSession={() => {
+              const pending = pendingContextAdvice;
+              if (!pending.fromQueue && uploadRef.current) return;
+              const liveText = pending.fromQueue ? pending.text : (textareaRef.current?.value ?? input).trim();
+              const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
+              setPendingContextAdvice(null);
+              if (!liveText && liveAttachments.length === 0) return;
+              const init = { cwd: state.cwd, addDirs: state.addDirs, projectLabel: state.projectLabel, projectOwnerKey: state.projectOwnerKey, adapterId, model: state.model, effort: state.effort, mode: state.mode };
+              const newTabId = addTabToGroup(groupId, 'chat', init);
+              if (!newTabId) return;
+              const newTab = useLayoutStore.getState().groups[groupId]?.tabs.find(t => t.id === newTabId);
+              if (!newTab) return;
+              if (!pending.fromQueue) {
+                postSubmitGuardUntilRef.current = Date.now() + 80;
+                isComposingRef.current = false;
+                compositionDataRef.current = '';
+                setInput('');
+                if (textareaRef.current) textareaRef.current.value = '';
+                for (const file of liveAttachments) stagedUploads.current.delete(file);
+                setAttachedImages([]);
+              }
+              void sendPrompt(groupId, newTabId, newTab.state as ChatTabState, liveText, liveAttachments, undefined, pending.a2uiEnabled);
+            }} />}
           {/* 동적 플러그인 슬롯: chat:above-composer (hud-token-bar 등) */}
           <SlotOutlet
             slotId="pane.widget"

@@ -65,7 +65,7 @@ function createCommandPalette(ctx: DeskClientContext): React.FC {
       const list: PaletteEntry[] = [];
 
       for (const cmd of Object.values(commandsMap)) {
-        if (cmd.id === 'palette:open') continue;
+        if (cmd.id === 'palette:open' || cmd.id === 'plugin-studio:open') continue;
         if (cmd.when && !cmd.when()) continue;
         list.push({
           id: `cmd:${cmd.id}`,
@@ -78,7 +78,7 @@ function createCommandPalette(ctx: DeskClientContext): React.FC {
 
       const panes = getEntries('pane.type')
         .map((e) => e.contribution as unknown as PaneTypeDefinition)
-        .filter((p) => p.type !== 'launcher');
+        .filter((p) => p.type !== 'launcher' && p.type !== 'plugin-studio');
 
       for (const pane of panes) {
         list.push({

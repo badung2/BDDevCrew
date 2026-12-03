@@ -67,7 +67,7 @@ export const PLUGIN_STUDIO_MANIFEST: PluginManifest = {
     },
   ],
   contributes: {
-    slots: ['pane.type', 'sidebar.section', 'titlebar.actions', 'overlay.layer', 'settings.section'],
+    slots: ['pane.type', 'titlebar.actions', 'overlay.layer', 'settings.section'],
     paneTypes: [
       {
         type: 'plugin-studio',

@@ -8,13 +8,13 @@ const root = path.join(__dirname, '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-a2ui-protocol-'));
 const bundle = path.join(temp, 'test.cjs');
 buildSync({ stdin: { contents:
-  "export * from './src/shared/a2ui'; export * from './src/plugins/pane-chat/chatStore'; export {DEFAULT_WORKFLOW_RULES} from './src/shared/vendor/a2ui-direct-json-constants'; export * from './src/shared/a2uiUserPrompt'; export * from './electron/plugins/agent-claude/bridge'; export * from './electron/plugins/agent-agy/bridge'; export * from './electron/plugins/agent-codex/bridge';",
+  "export * from './src/shared/a2ui'; export * from './src/plugins/pane-chat/chatStore'; export * from './src/plugins/pane-chat/a2ui/activeMessage'; export {DEFAULT_WORKFLOW_RULES} from './src/shared/vendor/a2ui-direct-json-constants'; export * from './src/shared/a2uiUserPrompt'; export * from './electron/plugins/agent-claude/bridge'; export * from './electron/plugins/agent-agy/bridge'; export * from './electron/plugins/agent-codex/bridge';",
   resolveDir: root }, platform: 'node', format: 'cjs', bundle: true, external: ['electron','node-pty','@anthropic-ai/claude-agent-sdk','ws'], outfile: bundle });
 const { Module } = require('node:module');
 process.env.NODE_PATH = path.join(root,'node_modules')+(process.env.NODE_PATH ? path.delimiter+process.env.NODE_PATH : '');
 Module._initPaths();
 const { A2UI_USER_PROMPT, ClaudePluginBridge, AgyPluginBridge, CodexPluginBridge, A2UI_VERSION: version, A2UI_CATALOG_ID: catalogId, DEFAULT_WORKFLOW_RULES,
-  parseA2uiFences, prepareA2uiPrompt, stripA2uiPromptPrefix, materializeA2uiAction, useChatSessionStore: store } = require(bundle);
+  parseA2uiFences, prepareA2uiPrompt, stripA2uiPromptPrefix, materializeA2uiAction, findActiveA2uiMessage, useChatSessionStore: store } = require(bundle);
 fs.rmSync(temp, { recursive: true, force: true });
 const wrap = (messages) => '<a2ui-json>' + JSON.stringify(messages) + '</a2ui-json>';
 const surfaceId = 'weather';
@@ -189,5 +189,95 @@ test('all shipped harnesses use the original conversation and actual prompted se
     }
     store.getState().cleanupSession(sid);
   }
+  delete global.window;
+});
+
+test('subagent task-notification reports do not deactivate pending A2UI card actions', async () => {
+  const hostId = 'fixture-host';
+  global.window = { deskKernel: { env: { workspaceHostId: hostId } } };
+  const sid = 'a2ui-subagent-report';
+  const adapterId = 'agent-agy';
+  const ext = 'conv-subagent-report';
+  const chat = { groupId: 'project', tabId: 'chat', state: { sessionId: sid, adapterId, externalSessionId: ext, cwd: 'C:/fixture', mode: 'strict' } };
+  const rpc = [];
+  store.getState().setCallbacks({
+    invokeRpc(method, payload) { rpc.push({ method, payload }); return Promise.resolve({ ok: true }); },
+    findTabBySessionId: (id) => (id === sid ? chat : null),
+    getPendingMessageMode: () => 'queue',
+    getA2uiEnabled: () => true,
+    updateTabTitleIfDefault: () => {},
+    updateTabTitleBySession: () => {},
+    updateTabStateBySession: () => {},
+  });
+
+  const notif = '<task-notification>\n<task-id>sub-1</task-id>\n<tag>explore-d324</tag>\n<agent>explore</agent>\n<status>done</status>\n<result>done</result>\n</task-notification>';
+  const a1 = { id: 'a1', role: 'assistant', text: wrap(scene), createdAt: 1000, streaming: false };
+  const n1 = { id: 'n1', role: 'user', text: notif, createdAt: 1100 };
+  const a2Text = { id: 'a2-text', role: 'assistant', text: '서브에이전트 보고를 확인했습니다. 승인 대기 중입니다.', createdAt: 1200, streaming: false };
+  const a2Streaming = { id: 'a2-stream', role: 'assistant', text: '', createdAt: 1200, streaming: true };
+  const a2NewCard = { id: 'a2-card', role: 'assistant', text: wrap(scene), createdAt: 1200, streaming: false };
+  const u2 = { id: 'u2', role: 'user', text: '직접 텍스트로 답변함', createdAt: 1300 };
+
+  // 1) A1 -> N1 (서브에이전트 보고만 도착)
+  assert.equal(findActiveA2uiMessage([a1, n1])?.message.id, 'a1');
+  // 2) A1 -> N1 -> A2 (깨어나서 텍스트 전용 응답 완료)
+  assert.equal(findActiveA2uiMessage([a1, n1, a2Text])?.message.id, 'a1');
+  // 3) A1 -> N1 -> A2 (스트리밍 중이면 비활성)
+  assert.equal(findActiveA2uiMessage([a1, n1, a2Streaming]), null);
+  // 4) A1 -> N1 -> A2 (새 A2UI 카드 제시 시 A2가 활성)
+  assert.equal(findActiveA2uiMessage([a1, n1, a2NewCard])?.message.id, 'a2-card');
+  // 5) A1 -> N1 -> U2 (사용자가 실제 응답을 보낸 경우 비활성)
+  assert.equal(findActiveA2uiMessage([a1, n1, u2]), null);
+  assert.equal(findActiveA2uiMessage([a1, n1, u2, a2Text]), null);
+
+  // 6) store.sendA2uiAction도 서브에이전트 보고 및 텍스트 응답 이후 A1 액션 전송을 허용
+  store.getState().cleanupSession(sid);
+  store.getState().hydrateSession(sid, [a1, n1, a2Text]);
+  const card = parsed();
+  const action = materializeA2uiAction(card.surfaceId, card.root.children[2], card.data);
+  const origin = { sessionId: sid, messageId: 'a1', adapterId, externalSessionId: ext, hostId };
+  await store.getState().sendA2uiAction(origin, action);
+  assert.equal(rpc.length, 1, 'pending A2UI card remains clickable after subagent report');
+
+  // 전송 완료 후(사용자 액션이 기록된 뒤)에는 이전 A1 재전송이 거부되어야 함
+  store.getState().handleAgentEvent({ type: 'done', adapterId, tabSessionId: sid });
+  await store.getState().sendA2uiAction(origin, action);
+  assert.equal(rpc.length, 1, 'card deactivates once user submits an action');
+
+  // 7) 사용자가 직접 <task-notification> 텍스트를 보낸 경우 이전 카드가 재활성화되면 안 됨 (병합 후에도 유지)
+  store.getState().cleanupSession(sid);
+  store.getState().hydrateSession(sid, [a1]);
+  await store.getState().sendPrompt('project', 'chat', chat.state, notif);
+  store.getState().handleAgentEvent({ type: 'text', adapterId, tabSessionId: sid, text: '직접 입력 확인' });
+  store.getState().handleAgentEvent({ type: 'done', adapterId, tabSessionId: sid });
+  const afterDirect = store.getState().messagesBySession[sid];
+  assert.equal(findActiveA2uiMessage(afterDirect), null, 'direct user prompt with notification markup deactivates previous card');
+  // 원격 히스토리와 병합되어도 직접 입력 출처(taskNotification: false)가 유지되어야 함
+  const savedCopy = afterDirect.map(({ taskNotification: _drop, ...rest }) => rest);
+  store.getState().reconcileRemoteSession(sid, savedCopy, undefined, false);
+  assert.equal(findActiveA2uiMessage(store.getState().messagesBySession[sid]), null, 'reconciled direct user prompt still deactivates previous card');
+  const rpcBeforeDirect = rpc.length;
+  await store.getState().sendA2uiAction(origin, action);
+  assert.equal(rpc.length, rpcBeforeDirect, 'sendA2uiAction rejects after direct user prompt');
+
+  // 8) 실제 서브에이전트 보고 본문에 </task-notification>이 인용되어 있어도 실시간·복원 경로 모두 카드 활성 유지
+  const quotedNotif = '<task-notification>\n<task-id>sub-2</task-id>\n<tag>reviewer-1</tag>\n<agent>reviewer</agent>\n<status>done</status>\n<result>파서가 </task-notification> 인용 태그에서 닫히지 않아야 합니다.</result>\n</task-notification>';
+  store.getState().cleanupSession(sid);
+  store.getState().hydrateSession(sid, [a1]);
+  store.getState().handleAgentEvent({ type: 'task_notification', adapterId, tabSessionId: sid, id: 'n-quoted', text: quotedNotif, createdAt: 1500 });
+  assert.equal(findActiveA2uiMessage(store.getState().messagesBySession[sid])?.message.id, 'a1', 'live report with quoted closing tag keeps card active');
+  // 복원 경로(taskNotification 미지정)에서도 정상 파싱되어야 함
+  assert.equal(findActiveA2uiMessage([a1, { id: 'n-quoted-restored', role: 'user', text: quotedNotif, createdAt: 1500 }])?.message.id, 'a1', 'restored report with quoted closing tag keeps card active');
+  // 빈 <task-notification></task-notification>은 복원 경로에서도 보고로 오인되지 않아야 함
+  assert.equal(findActiveA2uiMessage([a1, { id: 'u-empty-tag', role: 'user', text: '<task-notification></task-notification>', createdAt: 1500 }]), null);
+  // 로컬 상태 없이 원격 기록만 복원된 경우에도 필수 메타 태그가 없는 부분 태그는 보고로 오인되지 않아야 함
+  store.getState().cleanupSession(sid);
+  store.getState().hydrateSession(sid, [a1, { id: 'u-partial-restored', role: 'user', text: '<task-notification><status>done</status></task-notification>', createdAt: 1500 }, a2Text]);
+  assert.equal(findActiveA2uiMessage(store.getState().messagesBySession[sid]), null);
+  const rpcBeforePartial = rpc.length;
+  await store.getState().sendA2uiAction(origin, action);
+  assert.equal(rpc.length, rpcBeforePartial, 'partial notification markup after cold restore rejects sendA2uiAction');
+
+  store.getState().cleanupSession(sid);
   delete global.window;
 });

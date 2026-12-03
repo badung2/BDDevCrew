@@ -28,7 +28,7 @@ import type { ChatBlock, ChatMessage, ChatStepItem, ToolCallItem } from '../../s
 import { fmtAgo } from '../../utils/formatKo';
 import { isRenderableLocalImagePath, renderSanitizedMarkdown } from './sanitizeMarkdown';
 import { ChatPaneActiveContext, MessageAttachmentGrid } from './AttachmentThumbnail';
-import { stripInternalUserPrefixes } from './remoteHistory';
+import { parseTaskNotifications, stripInternalUserPrefixes, type ParsedTaskNotification } from './remoteHistory';
 import { isArtifactPreviewablePath, openLocalArtifactInPane, parseLineRange } from '../pane-artifact/openArtifact';
 
 function formatElapsedKo(ms: number): string {
@@ -977,46 +977,6 @@ function formatA2uiContextValue(value: unknown): string {
   return String(value ?? '');
 }
 
-interface ParsedTaskNotification {
-  origin?: string;
-  taskId: string;
-  tag: string;
-  agent: string;
-  status: string;
-  userInstruction?: string;
-  summary?: string;
-  result?: string;
-}
-
-function parseTaskNotifications(text: string): ParsedTaskNotification[] | null {
-  if (!text || !text.includes('<task-notification')) return null;
-  const blockRe = /<task-notification(?:\s+origin="([^"]*)")?>([\s\S]*?)<\/task-notification>/g;
-  const items: ParsedTaskNotification[] = [];
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  const readTag = (body: string, name: string): string | undefined => {
-    const m = body.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`));
-    return m ? m[1].trim() : undefined;
-  };
-  while ((match = blockRe.exec(text)) !== null) {
-    if (text.slice(cursor, match.index).trim()) return null;
-    const body = match[2] || '';
-    items.push({
-      origin: match[1] || undefined,
-      taskId: readTag(body, 'task-id') || '',
-      tag: readTag(body, 'tag') || '',
-      agent: readTag(body, 'agent') || 'subagent',
-      status: readTag(body, 'status') || 'done',
-      userInstruction: readTag(body, 'user-instruction'),
-      summary: readTag(body, 'summary'),
-      result: readTag(body, 'result'),
-    });
-    cursor = blockRe.lastIndex;
-  }
-  if (items.length === 0 || text.slice(cursor).trim()) return null;
-  return items;
-}
-
 const TASK_NOTIF_STATUS_KO: Record<string, { label: string; color: string }> = {
   done: { label: '완료', color: '#22c55e' },
   partial: { label: '부분 완료', color: '#f59e0b' },
@@ -1119,7 +1079,10 @@ export const UserMessageBubble: React.FC<{
   const [showRawAction, setShowRawAction] = useState(false);
 
   const visibleText = useMemo(() => stripInternalUserPrefixes(message.text), [message.text]);
-  const taskNotifications = useMemo(() => parseTaskNotifications(visibleText), [visibleText]);
+  const taskNotifications = useMemo(
+    () => (message.taskNotification === false ? null : parseTaskNotifications(visibleText)),
+    [message.taskNotification, visibleText],
+  );
   const a2uiAction = useMemo(() => parseA2uiActionPrompt(visibleText), [visibleText]);
   const a2uiLabel = useMemo(
     () => (a2uiAction ? findA2uiActionLabel(previousAssistantText, a2uiAction) : null),

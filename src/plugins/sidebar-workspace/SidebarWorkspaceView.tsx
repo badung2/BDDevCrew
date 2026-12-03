@@ -47,7 +47,8 @@ import {
   type SessionVisibilityMap,
   type ProjectEntry,
 } from '../../shared/projectProtocol';
-import { groupProjectSessions, projectForSession, projectSessionHistory, sessionActivityAt, sessionCompletedAt, sessionHasUnread } from './projectSessions';
+import { groupProjectSessions, projectForSession, projectSessionHistory, sessionActivityAt, sessionCompletedAt } from './projectSessions';
+import { sessionHasUnread, useSessionReadState, useWindowForeground } from '../../shared/sessionReadState';
 import { PROJECT_FILES_PANE } from '../pane-project-files';
 import { SessionCliIcon } from './SessionCliIcon';
 
@@ -68,29 +69,8 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   const cfg = ctx.config.useConfig();
   const hostId = window.deskKernel?.env.workspaceHostId;
   const catalogHostId = hostId ?? 'local';
-  const unreadStorageKey = `bddevcrew:session-read:v1:${catalogHostId}`;
-  const [readState, setReadState] = useState<{ baseline: number; read: Record<string, number> }>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(unreadStorageKey) || 'null');
-      if (Number.isFinite(saved?.baseline) && saved.read && typeof saved.read === 'object' && !Array.isArray(saved.read)) return saved;
-    } catch { /* A missing or unavailable local profile starts at the current time. */ }
-    return { baseline: Date.now(), read: {} };
-  });
-  const [foreground, setForeground] = useState(() => !document.hidden && document.hasFocus());
-  useEffect(() => {
-    const update = () => setForeground(!document.hidden && document.hasFocus());
-    window.addEventListener('focus', update);
-    window.addEventListener('blur', update);
-    document.addEventListener('visibilitychange', update);
-    return () => {
-      window.removeEventListener('focus', update);
-      window.removeEventListener('blur', update);
-      document.removeEventListener('visibilitychange', update);
-    };
-  }, []);
-  useEffect(() => {
-    try { localStorage.setItem(unreadStorageKey, JSON.stringify(readState)); } catch { /* Keep session state in memory. */ }
-  }, [unreadStorageKey, readState]);
+  const { state: readState, markRead: markSessionRead } = useSessionReadState(catalogHostId);
+  const foreground = useWindowForeground();
   const [serverProjects, setServerProjects] = useState<ProjectEntry[]>([]);
   const [visibility, setVisibility] = useState<SessionVisibilityMap>({});
   const [confirmDelete, setConfirmDelete] = useState<SessionSummary | null>(null);
@@ -370,12 +350,6 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   const activeChatState = activeTab?.paneType === 'chat' ? (activeTab.state as ChatTabState) : null;
   const activeConvId = activeChatState?.externalSessionId ?? activeChatState?.agyConversationId ?? null;
   const activeAdapterId = activeChatState?.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY;
-  const markSessionRead = useCallback((key: string, responseAt: number | undefined) => {
-    if (!responseAt || !Number.isFinite(responseAt)) return;
-    setReadState((state) => !sessionHasUnread(responseAt, state.baseline, state.read[key]) ? state : ({
-      ...state, read: { ...state.read, [key]: Math.max(state.read[key] ?? 0, responseAt) },
-    }));
-  }, []);
 
   const { runningSessionKeys, liveCompletedAtByKey } = useMemo(() => {
     const running = new Set<string>(remoteRunningKeys);

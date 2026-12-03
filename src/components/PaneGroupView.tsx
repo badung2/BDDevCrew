@@ -411,6 +411,7 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
               const paneDef = paneTypesMap[tab.paneType];
               const Icon = paneDef?.icon || LayoutGrid;
               const TabBadge = paneDef?.TabBadge;
+              const TabLeadingBadge = paneDef?.TabLeadingBadge;
               const displayTitle = workspaceTabTitle(tab);
 
               return (
@@ -464,9 +465,13 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ background: tab.color }} />
                   )}
                   {tab.pinned && <Pin size={10} className="shrink-0 opacity-70" />}
-                  <span className="shrink-0">
-                    <Icon size={12} />
-                  </span>
+                  {TabLeadingBadge ? (
+                    <PluginErrorBoundary pluginId={tab.ownerPluginId} slotId="pane.type" compact>
+                      <TabLeadingBadge tab={tab} active={isActive} />
+                    </PluginErrorBoundary>
+                  ) : (
+                    <span className="shrink-0"><Icon size={12} /></span>
+                  )}
 
                   {isEditing ? (
                     <input

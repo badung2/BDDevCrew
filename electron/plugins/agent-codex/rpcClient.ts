@@ -215,7 +215,7 @@ export class CodexAppServerClient {
     const args = ['app-server', '-c', 'thread_unload_delay_secs=0'];
     const proc = spawn(bin, args, {
       cwd: os.homedir(),
-      env: buildCodexSpawnEnv({ codexHome: this.codexHome }),
+      env: { ...buildCodexSpawnEnv({ codexHome: this.codexHome }), BDDEVCREW_CODEX_HARNESS: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;

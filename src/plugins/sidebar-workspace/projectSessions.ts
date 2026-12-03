@@ -11,9 +11,7 @@ export function sessionCompletedAt(session: SessionSummary): number {
   return session.latestAssistantResponseAt ?? session.updatedAt ?? session.latestUserRequestAt ?? 0;
 }
 
-export function sessionHasUnread(responseAt: number | undefined, baseline: number, readAt?: number): boolean {
-  return responseAt !== undefined && responseAt > Math.max(baseline, readAt ?? 0);
-}
+export { sessionHasUnread } from '../../shared/sessionReadState';
 
 // The registered ID takes priority over path nesting only when it still encloses the session.
 export function projectForSession(projects: ProjectEntry[], session: SessionSummary): ProjectEntry | undefined {

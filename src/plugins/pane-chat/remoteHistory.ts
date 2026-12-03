@@ -50,6 +50,60 @@ export function stripInternalUserPrefixes(raw: string): string {
   return body ? attachments + body : attachments.trimEnd();
 }
 
+export interface ParsedTaskNotification {
+  origin?: string;
+  taskId: string;
+  tag: string;
+  agent: string;
+  status: string;
+  userInstruction?: string;
+  summary?: string;
+  result?: string;
+}
+
+export function parseTaskNotifications(text: string): ParsedTaskNotification[] | null {
+  if (!text || !text.includes('<task-notification')) return null;
+  const blockRe = /<task-notification(?:\s+origin="([^"]*)")?>([\s\S]*?)<\/task-notification>(?=\s*(?:<task-notification(?:\s+origin="[^"]*")?>|$))/g;
+  const items: ParsedTaskNotification[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  const readTag = (body: string, name: string): string | undefined => {
+    const m = body.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`));
+    return m ? m[1].trim() : undefined;
+  };
+  while ((match = blockRe.exec(text)) !== null) {
+    if (text.slice(cursor, match.index).trim()) return null;
+    const body = match[2] || '';
+    const taskId = readTag(body, 'task-id') || '';
+    const tag = readTag(body, 'tag') || '';
+    const agent = readTag(body, 'agent');
+    const status = readTag(body, 'status');
+    const userInstruction = readTag(body, 'user-instruction');
+    const summary = readTag(body, 'summary');
+    const result = readTag(body, 'result');
+    if (!taskId || !agent || !status) return null;
+    items.push({
+      origin: match[1] || undefined,
+      taskId,
+      tag,
+      agent: agent || 'subagent',
+      status: status || 'done',
+      userInstruction,
+      summary,
+      result,
+    });
+    cursor = blockRe.lastIndex;
+  }
+  if (items.length === 0 || text.slice(cursor).trim()) return null;
+  return items;
+}
+
+export function isTaskNotificationMessage(message: ChatMessage): boolean {
+  if (message.role !== 'user' || message.images?.length) return false;
+  if (typeof message.taskNotification === 'boolean') return message.taskNotification;
+  return parseTaskNotifications(stripInternalUserPrefixes(message.text)) !== null;
+}
+
 export function sanitizeChatHistory(history: ChatMessage[]): ChatMessage[] {
   return history.flatMap((message) => {
     if (message.role !== 'user') return [message];
@@ -113,6 +167,7 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
       ...(saved.tools?.length ? {} : { tools: existing.tools }),
       ...(saved.subagents?.length ? {} : { subagents: existing.subagents }),
       ...(saved.images?.length ? {} : { images: existing.images }),
+      ...(saved.taskNotification === undefined && existing.taskNotification !== undefined ? { taskNotification: existing.taskNotification } : {}),
     };
   }).reverse();
   const firstSaved = history.reduce((time, message) => Math.min(time, message.createdAt), Number.POSITIVE_INFINITY);

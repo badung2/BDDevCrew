@@ -4,6 +4,7 @@ import { PermissionPromptCard } from '../../src/plugins/pane-chat/PermissionProm
 import { QuestionPromptCard } from '../../src/plugins/pane-chat/QuestionPromptCard';
 import { useSubagentStore } from '../../src/plugins/pane-subagent-activity/subagentStore';
 import { isActiveSubagentStatus, type SubagentRunRecord } from '../../src/shared/workflowProtocol';
+import { useMobileBack } from './mobileRuntime';
 
 function shortHarness(harnessId: string): string {
   if (harnessId === 'agent-claude') return 'Claude';
@@ -59,12 +60,14 @@ export const MobileSubagentBar: React.FC<{ sessionId?: string }> = ({ sessionId 
     if (popupRunId && !popupRun) setPopupRunId(null);
   }, [popupRunId, popupRun]);
 
+  useMobileBack(Boolean(popupRun), () => setPopupRunId(null), 'modal');
+
   if (activeRuns.length === 0) return null;
 
   return (
     <>
       <div
-        className="shrink-0 px-3 py-1.5 border-b flex items-center gap-2 overflow-x-auto no-scrollbar"
+        className="bd-mobile-activity shrink-0 px-3 py-1.5 border-b flex items-center gap-2 overflow-x-auto no-scrollbar"
         style={{
           background: 'var(--orca-bg-panel)',
           borderColor: 'var(--orca-border-subtle)',

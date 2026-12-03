@@ -136,6 +136,8 @@ export async function createWebDeskKernelBridge(options: {
   const wsUrl = `${proto}//${location.host}${wsPath}`;
 
   let socket: WebSocket | null = null;
+  let socketEvents: AbortController | undefined;
+  const lifetime = new AbortController();
   let ready = false;
   let closed = false;
   let disconnected = false;
@@ -376,7 +378,7 @@ export async function createWebDeskKernelBridge(options: {
 
   async function checkStillPaired(): Promise<boolean> {
     try {
-      const res = await fetch('/mobile/api/status', { credentials: 'same-origin', cache: 'no-store' });
+      const res = await fetch('/mobile/api/status', { credentials: 'same-origin', cache: 'no-store', signal: lifetime.signal });
       if (!res.ok) return false;
       const data = await res.json();
       return Boolean(data?.paired);
@@ -413,12 +415,15 @@ export async function createWebDeskKernelBridge(options: {
       scheduleReconnect();
       return;
     }
+    socketEvents?.abort();
+    socketEvents = new AbortController();
+    const { signal } = socketEvents;
     socket = ws;
 
     ws.addEventListener('open', () => {
       if (socket !== ws) return;
       ws.send(JSON.stringify({ since: cursor, clientId, daemonId }));
-    });
+    }, { signal });
 
     ws.addEventListener('message', (event) => {
       if (socket !== ws) return;
@@ -428,10 +433,11 @@ export async function createWebDeskKernelBridge(options: {
       } catch {
         // ignore malformed frame
       }
-    });
+    }, { signal });
 
     ws.addEventListener('close', (ev) => {
       if (socket !== ws) return;
+      socketEvents?.abort();
       const wasReady = ready;
       ready = false;
       for (const [id, p] of pending) {
@@ -458,7 +464,7 @@ export async function createWebDeskKernelBridge(options: {
 
       if (!wasReady) {
         void checkStillPaired().then((paired) => {
-          if (closed) return;
+          if (closed || socket !== ws) return;
           if (!paired) {
             setConnection({ state: 'unauthorized', error: '페어링 인증이 필요해.' });
             onUnauthorized?.();
@@ -477,11 +483,7 @@ export async function createWebDeskKernelBridge(options: {
         setConnection({ state: navigator.onLine ? 'reconnecting' : 'offline', error: '연결이 끊겨 다시 연결 중…' });
         scheduleReconnect();
       }
-    });
-
-    ws.addEventListener('error', () => {
-      // close event handles reconnect/auth verification
-    });
+    }, { signal });
   }
 
   const onVisibility = () => {
@@ -505,24 +507,58 @@ export async function createWebDeskKernelBridge(options: {
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
 
-  connect();
+  function close() {
+    if (closed) return;
+    closed = true;
+    initialReadyResolve = null;
+    initialReadyReject = null;
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('offline', onOffline);
+    if (reconnectTimer !== undefined) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    lifetime.abort();
+    socketEvents?.abort();
+    const ws = socket;
+    socket = null;
+    try { ws?.close(); } catch {}
+    for (const p of pending.values()) {
+      window.clearTimeout(p.timer);
+      p.reject(new Error('연결을 닫았어.'));
+    }
+    pending.clear();
+  }
 
-  // Wait for initial WS handshake + status & agent state hydration
-  await Promise.race([
-    initialReady,
-    new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('데몬 WebSocket 연결 시간 초과')), 12_000)),
-  ]);
+  try {
+    let handshakeTimer: number | undefined;
+    try {
+      connect();
+      await Promise.race([
+        initialReady,
+        new Promise<never>((_, reject) => {
+          handshakeTimer = window.setTimeout(() => reject(new Error('데몬 WebSocket 연결 시간 초과')), 12_000);
+        }),
+      ]);
+    } finally {
+      window.clearTimeout(handshakeTimer);
+    }
 
-  const status = await invokeDaemon<{
-    pid: number;
-    protocol: number;
-    platform?: string;
-    home?: string;
-    management?: boolean;
-  }>('daemon:status', undefined, 8000);
-  if (status.platform) envObj.platform = status.platform;
-  if (status.home) envObj.homeDir = status.home;
-  agentState = (await invokeDaemon<Record<string, AgentStateEntry>>('daemon:agent-state', undefined, 8000)) || {};
+    const status = await invokeDaemon<{
+      pid: number;
+      protocol: number;
+      platform?: string;
+      home?: string;
+      management?: boolean;
+    }>('daemon:status', undefined, 8000);
+    if (status.platform) envObj.platform = status.platform;
+    if (status.home) envObj.homeDir = status.home;
+    agentState = (await invokeDaemon<Record<string, AgentStateEntry>>('daemon:agent-state', undefined, 8000)) || {};
+  } catch (error) {
+    close();
+    throw error;
+  }
 
   // Local mobile workspace store (never overwrites PC desktop split layout)
   let localWorkspaceRevision = 1;
@@ -801,20 +837,6 @@ export async function createWebDeskKernelBridge(options: {
       }
       connect();
     },
-    close: () => {
-      closed = true;
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
-      if (socket) {
-        try { socket.close(); } catch {}
-      }
-      for (const p of pending.values()) {
-        window.clearTimeout(p.timer);
-        p.reject(new Error('연결을 닫았어.'));
-      }
-      pending.clear();
-    },
+    close,
   };
 }

@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161616">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181818">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f7f7">
+  <meta name="color-scheme" content="dark light">
   <meta name="referrer" content="no-referrer">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -14,6 +15,31 @@
   <link rel="icon" href="/mobile/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/mobile/icon-192.png">
   <link rel="stylesheet" href="/mobile/app.css">
+  <style>
+    html[data-bdcrew-mobile-tabs] {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      text-size-adjust: 100%;
+      -webkit-text-size-adjust: 100%;
+    }
+    html[data-crew-mobile][data-bdcrew-mobile-tabs] body {
+      left: var(--bdcrew-vv-left, 0px);
+      overflow: clip;
+      overscroll-behavior: none;
+      transform: translateZ(0);
+    }
+    html[data-bdcrew-mobile-tabs] #root {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    html[data-bdcrew-ios]
+      :is(input:not([type="hidden"]), select, textarea:not(.inputarea):not(.xterm-helper-textarea)) {
+      font-size: max(16px, 1em) !important;
+    }
+  </style>
 </head>
 <body>
   <div id="root"></div>

@@ -50,6 +50,7 @@ import { workspaceTabTitle } from '../../src/workspaceTitle';
 import type { MobileBridgeHandle, MobileConnectionSnapshot } from './webDeskKernel';
 import { useSubagentStore } from '../../src/plugins/pane-subagent-activity/subagentStore';
 import { MobileSubagentBar, isSubagentWaitingApproval } from './MobileSubagentBar';
+import { installMobileSurfaceRuntime, useMobileBack } from './mobileRuntime';
 
 export const ALL_MOBILE_PLUGINS: readonly BuiltinPluginPackage[] = [
   ...AGENT_CLIENT_PLUGINS,
@@ -130,37 +131,27 @@ export const MobileShell: React.FC<{
   const [signingOut, setSigningOut] = useState(false);
   const [renaming, setRenaming] = useState<{ groupId: string; tabId: string; title: string } | null>(null);
 
+  useEffect(() => installMobileSurfaceRuntime(), []);
+  const [renderedSheet, setRenderedSheet] = useState<SheetKind>('none');
   useEffect(() => {
-    if (!matchMedia('(display-mode: standalone)').matches && !(('standalone' in navigator) && navigator.standalone)) return;
-    const arm = (event: Event) => {
-      if (!event.isTrusted || history.state?.crewBack === 'guard') return;
-      history.replaceState({ ...history.state, crewBack: 'base' }, '');
-      history.pushState({ ...history.state, crewBack: 'guard' }, '');
-    };
-    const back = (event: PopStateEvent) => {
-      if (event.state?.crewBack !== 'base') return;
-      history.pushState({ ...history.state, crewBack: 'guard' }, '');
-      const settings = useDynamicSettingsModalStore.getState();
-      if (settings.open) {
-        if (settings.activeSectionKey !== null) settings.setActiveSectionKey(null);
-        else settings.closeModal();
-        return;
-      }
-      useContextMenuStore.getState().closeMenu();
-      setRenaming(null);
-      setSheet('none');
-      setRightOpen(false);
-      setLeftOpen(false);
-    };
-    document.addEventListener('click', arm, true);
-    document.addEventListener('touchend', arm, { passive: true });
-    window.addEventListener('popstate', back);
-    return () => {
-      document.removeEventListener('click', arm, true);
-      document.removeEventListener('touchend', arm);
-      window.removeEventListener('popstate', back);
-    };
-  }, []);
+    if (sheet !== 'none') { setRenderedSheet(sheet); return; }
+    const timer = window.setTimeout(() => setRenderedSheet('none'), 200);
+    return () => window.clearTimeout(timer);
+  }, [sheet]);
+  const settingsOpen = useDynamicSettingsModalStore((s) => s.open);
+  const settingsSectionOpen = useDynamicSettingsModalStore((s) => s.open && s.activeSectionKey !== null);
+  const contextMenuOpen = useContextMenuStore((s) => s.open);
+  useMobileBack(settingsOpen, () => {
+    useDynamicSettingsModalStore.getState().closeModal();
+  }, 'modal');
+  useMobileBack(settingsSectionOpen, () => {
+    useDynamicSettingsModalStore.getState().setActiveSectionKey(null);
+  }, 'modal');
+  useMobileBack(contextMenuOpen, () => {
+    useContextMenuStore.getState().closeMenu();
+  }, 'modal');
+  useMobileBack(sheet !== 'none', () => { setRenaming(null); setSheet('none'); }, 'sheet');
+  useMobileBack(leftOpen || rightOpen, () => { setLeftOpen(false); setRightOpen(false); }, 'drawer');
 
   const bootPhase = useLayoutStore((s) => s.bootPhase);
   const groups = useLayoutStore((s) => s.groups);
@@ -183,22 +174,6 @@ export const MobileShell: React.FC<{
   const permissionPrompts = useChatSessionStore((s) => s.permissionPrompts);
   const questionPrompts = useChatSessionStore((s) => s.questionPrompts);
   const subagentRunsById = useSubagentStore((s) => s.runsById);
-
-  // Sync visualViewport height so soft keyboard never hides composer or header
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const sync = () => {
-      document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
-    };
-    sync();
-    vv.addEventListener('resize', sync);
-    vv.addEventListener('scroll', sync);
-    return () => {
-      vv.removeEventListener('resize', sync);
-      vv.removeEventListener('scroll', sync);
-    };
-  }, []);
 
   // Subscribe to daemon WS connection state
   useEffect(() => handle.subscribeConnection(setConn), [handle]);
@@ -254,6 +229,10 @@ export const MobileShell: React.FC<{
   const primaryGroup = groups[focusedGroupId] || groups['grp-main'] || Object.values(groups)[0];
   const tabs = primaryGroup?.tabs ?? [];
   const activeTab = tabs.find((t) => t.id === primaryGroup?.activeTabId) || tabs[0];
+  const chatSurface = tabs.find((tab) => tab.paneType === 'chat');
+  useMobileBack(Boolean(activeTab && activeTab.paneType !== 'chat' && chatSurface && primaryGroup), () => {
+    if (primaryGroup && chatSurface) setActiveTab(primaryGroup.id, chatSurface.id);
+  }, 'surface');
 
   // Auto-close left project drawer on mobile when user picks a session/file
   const prevSelectionSig = useRef<string>('');
@@ -462,7 +441,7 @@ export const MobileShell: React.FC<{
                   setLeftOpen(true);
                 }}
               >
-                <PanelLeft size={20} strokeWidth={1.9} />
+                <img src="/mobile/icon-192.png" alt="" width={24} height={24} className="rounded-md" />
                 {connIssue && <span className="orca-nav-dot" />}
               </button>
             </div>
@@ -708,8 +687,8 @@ export const MobileShell: React.FC<{
       </aside>
 
       {/* Bottom Sheet: More Actions (⋯) */}
-      {sheet === 'more' && (
-        <div className="orca-sheet-overlay" onClick={() => setSheet('none')}>
+      {renderedSheet === 'more' && (
+        <div className={`orca-sheet-overlay ${sheet === 'none' ? 'is-closing' : ''}`} aria-hidden={sheet === 'none'} onClick={() => setSheet('none')}>
           <div className="orca-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="orca-sheet-handle" />
             <div className="px-4 pb-2 flex items-center justify-between">
@@ -788,8 +767,8 @@ export const MobileShell: React.FC<{
       )}
 
       {/* Bottom Sheet: New Tab */}
-      {sheet === 'new-tab' && (
-        <div className="orca-sheet-overlay" onClick={() => setSheet('none')}>
+      {renderedSheet === 'new-tab' && (
+        <div className={`orca-sheet-overlay ${sheet === 'none' ? 'is-closing' : ''}`} aria-hidden={sheet === 'none'} onClick={() => setSheet('none')}>
           <div className="orca-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="orca-sheet-handle" />
             <div className="px-4 pb-2 flex items-center justify-between">
@@ -853,8 +832,8 @@ export const MobileShell: React.FC<{
       )}
 
       {/* Bottom Sheet: Active Tab Actions */}
-      {sheet === 'tab-actions' && activeTab && primaryGroup && (
-        <div className="orca-sheet-overlay" onClick={closeOverlays}>
+      {renderedSheet === 'tab-actions' && activeTab && primaryGroup && (
+        <div className={`orca-sheet-overlay ${sheet === 'none' ? 'is-closing' : ''}`} aria-hidden={sheet === 'none'} onClick={closeOverlays}>
           <div className="orca-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="orca-sheet-handle" />
             <div className="px-4 pb-2 flex items-center justify-between">

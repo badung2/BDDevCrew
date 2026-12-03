@@ -611,21 +611,21 @@ body,
 }
 
 /* Polish ChatPaneView inside Mobile Shell to match Orca Native Chat */
-html[data-crew-mobile="true"] .orca-pane-stage form {
+html[data-crew-mobile="true"] .orca-pane-stage form:has(> textarea) {
   border-radius: var(--radius-floating) !important;
   background: var(--orca-composer-surface) !important;
   border-color: var(--orca-composer-border) !important;
   padding: 10px 12px !important;
 }
 
-html[data-crew-mobile="true"] .orca-pane-stage form textarea {
+html[data-crew-mobile="true"] .orca-pane-stage form:has(> textarea) > textarea {
   font-size: 16px !important;
   line-height: 22px !important;
   min-height: 28px;
 }
 
 /* Ensure bottom composer sits comfortably above home indicator */
-html[data-crew-mobile="true"] .orca-pane-stage > div > div:last-child {
+html[data-crew-mobile="true"] .orca-pane-stage div:has(> form > textarea) {
   padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
 }
 
@@ -750,3 +750,65 @@ html[data-crew-mobile="true"] .xterm {
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Mixdog-inspired mobile chrome, scoped away from the desktop plugins. */
+html[data-crew-mobile="true"][data-theme="dark"] {
+  --orca-bg-base:#222225; --orca-bg-panel:#18181b; --orca-bg-raised:#2a2a2d;
+  --orca-chat-canvas:#111111; --orca-sheet-surface:#111111; --orca-sheet-group:#2a2a2d;
+  --orca-composer-surface:#232326; --orca-chat-user-surface:#232326;
+  --orca-border-subtle:rgba(255, 255, 255, 0.125); --orca-border-strong:#ffffff29;
+  --orca-text-primary:#e9e9e9; --orca-text-secondary:#aeaeae; --orca-text-muted:#808080;
+  --orca-accent:#5bb0ff;
+  --orca-status-green:#6bd586; --orca-status-amber:#f2cf76; --orca-status-red:#f17471;
+}
+html[data-crew-mobile="true"] .orca-navbar-wrap { padding:max(8px, env(safe-area-inset-top, 0px)) 8px 8px; border:0; background:var(--orca-chat-canvas); }
+html[data-crew-mobile="true"] .orca-navbar { height:44px; min-height:44px; padding:0; gap:4px; }
+html[data-crew-mobile="true"] .orca-navbar-side { width:auto; gap:0; }
+html[data-crew-mobile="true"] .orca-nav-btn { min-width:44px; width:44px; height:44px; }
+html[data-crew-mobile="true"] .orca-title-btn { height:44px; min-width:0; padding:0 14px; border-radius:999px; background:var(--orca-bg-raised); align-items:center; font-size:14px; }
+html[data-crew-mobile="true"] .orca-title-row { justify-content:flex-start; gap:8px; width:100%; }
+html[data-crew-mobile="true"] .orca-title-row svg { width:20px; height:20px; flex-shrink:0; }
+html[data-crew-mobile="true"] .orca-title-text { font-size:14px; }
+html[data-crew-mobile="true"] .orca-subtitle-row { display:none; }
+html[data-crew-mobile="true"] .orca-drawer { width:min(320px, 78vw); background:var(--orca-bg-panel); }
+html[data-crew-mobile="true"] .orca-sheet { border-radius:16px 16px 0 0; transition:transform 180ms ease; }
+html[data-crew-mobile="true"] .orca-sheet-group { border-radius:10px; }
+html[data-crew-mobile="true"] .orca-sheet-row { min-height:44px; }
+html[data-crew-mobile="true"] textarea:not(.xterm-helper-textarea):not(.inputarea) { min-height:44px; font-size:16px; padding-top:10px; padding-bottom:10px; }
+html[data-crew-mobile="true"][data-bdcrew-mobile-tabs] body { position:fixed; top:var(--bdcrew-vv-top, 0px); width:var(--bdcrew-vvw, 100vw); height:var(--bdcrew-vvh, 100dvh); overflow:hidden; }
+
+/* Mixdog surface palette and touch geometry, mapped to Crew's semantic tokens. */
+html[data-crew-mobile="true"][data-theme="light"] {
+  --orca-bg-base:#ffffff; --orca-bg-panel:#f7f7f7; --orca-bg-raised:#f3f3f3;
+  --orca-chat-canvas:#fcfcfc; --orca-sheet-surface:#fcfcfc; --orca-sheet-group:#f3f3f3;
+  --orca-composer-surface:#fff; --orca-composer-control:#f3f3f3;
+  --orca-chat-user-surface:#eee; --orca-chat-fg-strong:#222222;
+  --orca-border-subtle:rgba(20, 20, 20, 0.15); --orca-border-strong:rgba(20,20,20,.3);
+  --orca-text-primary:#222222; --orca-text-secondary:#606060; --orca-text-muted:#606060;
+  --orca-accent:#0a5fd1;
+}
+html[data-crew-mobile="true"] .orca-shell { height:var(--bdcrew-vvh, 100dvh); }
+html[data-crew-mobile="true"][data-bdcrew-mobile-tabs] body { left:var(--bdcrew-vv-left, 0px); overscroll-behavior:none; }
+html[data-crew-mobile="true"] .orca-pane-stage form:has(> textarea) {
+  min-height:88px; border-radius:16px !important; padding:0 8px 4px !important;
+  box-shadow:inset 0 0 0 .5px var(--orca-border-strong), 0 12px 24px -4px #00000029 !important;
+}
+html[data-crew-mobile="true"] .orca-pane-stage form:has(> textarea) > textarea {
+  min-height:44px !important; padding:10px 4px !important; line-height:24px !important; font-size:16px !important;
+}
+html[data-crew-mobile="true"][data-bdcrew-keyboard-open] .orca-pane-stage div:has(> form > textarea) {
+  /* The visual viewport already excludes the keyboard; do not add its height twice. */
+  padding-bottom:clamp(0px, calc(var(--bdcrew-keyboard-inset, 0px) * 0), 0px);
+}
+html[data-crew-mobile="true"] .orca-sheet-overlay { transition:background-color 180ms ease; }
+html[data-crew-mobile="true"] .orca-sheet-overlay.is-closing { background-color:transparent; }
+html[data-crew-mobile="true"] .orca-sheet-overlay.is-closing .orca-sheet { pointer-events:none; animation:bd-sheet-down 180ms ease forwards; }
+@keyframes bd-sheet-down { to { transform:translateY(100%); } }
+html[data-crew-mobile="true"] .bd-mobile-activity { background:var(--orca-chat-canvas) !important; border-color:var(--orca-border-subtle); min-height:42px; }
+html[data-crew-mobile="true"] .bd-mobile-activity > div > * { min-height:30px; border-radius:8px; }
+html[data-crew-mobile="true"] .orca-drawer-left .group { min-height:40px; border-radius:8px; }
+html[data-crew-mobile="true"] .orca-pair-page { background:var(--orca-chat-canvas); }
+html[data-crew-mobile="true"] .orca-pair-card { background:var(--orca-bg-panel); border-radius:16px; box-shadow:0 12px 32px #00000024; }
+html[data-crew-mobile="true"] .orca-pair-input, html[data-crew-mobile="true"] .orca-pair-submit { border-radius:10px; }
+html[data-crew-mobile="true"] [data-crew-transcript] { overscroll-behavior:contain; }
+@media (prefers-reduced-motion: reduce) { html[data-crew-mobile="true"] .orca-sheet-overlay.is-closing .orca-sheet { animation-duration:1ms; } }

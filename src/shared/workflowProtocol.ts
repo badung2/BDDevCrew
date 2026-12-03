@@ -1,6 +1,6 @@
 import type { ChatMode, PermissionPrompt, QuestionPrompt } from './types';
 
-export type OrchestrationMode = 'balanced' | 'focused' | 'swarm' | 'none';
+export type OrchestrationMode = 'balanced' | 'focused' | 'swarm' | 'conductor' | 'none';
 export type WorkflowAgentKind = 'lead' | 'builtin' | 'subagent';
 export type WorkflowAgentPermission = 'inherit' | 'read' | 'read-write';
 export type SubagentSessionReuseMode = 'auto' | 'tag-only' | 'fresh';
@@ -172,6 +172,13 @@ export const ORCHESTRATION_MODE_GUIDES: readonly OrchestrationModeGuide[] = [
     shortLabel: '병렬',
     summary: '겹치지 않는 파일·모듈 단위로 모든 독립 스코프를 병렬 분해해 각자 전담 에이전트를 동시 투입합니다.',
     whenToUse: '대규모 멀티모듈 작업·동시 리서치·다영역 일괄 수정 시',
+  },
+  {
+    id: 'conductor',
+    label: 'Conductor (풀위임)',
+    shortLabel: '풀위임',
+    summary: '리드는 설계·작업 분할·브리핑·결과 통합만 맡고, 탐색·소규모 수정·검증까지 모든 실행을 서브에이전트에 병렬 위임합니다.',
+    whenToUse: '리드 컨텍스트·토큰 소모를 최소화하고 전 과정을 병렬 위임할 때',
   },
   {
     id: 'none',

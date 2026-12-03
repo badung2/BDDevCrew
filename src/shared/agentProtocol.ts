@@ -61,7 +61,7 @@ export interface AgentSendPromptRequest {
   mode: ChatMode;
   images?: string[];
   workflowId?: string;
-  orchestrationMode?: 'balanced' | 'focused' | 'swarm' | 'none';
+  orchestrationMode?: 'balanced' | 'focused' | 'swarm' | 'conductor' | 'none';
   systemPromptAppend?: string;
   isSubagent?: boolean;
   readOnlyGuard?: boolean;

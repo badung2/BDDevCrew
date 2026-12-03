@@ -51,6 +51,30 @@ test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project pre
   assert.ok(leadPrompt.includes('`worker`'));
   assert.ok(leadPrompt.includes('`reviewer`'));
   assert.ok(!leadPrompt.includes('`heavy-worker`'));
+
+  // Conductor (풀위임) persistence across reopen, guide ordering (right after swarm), and prompt override rules
+  s2.setProjectPref({ projectId: 'proj-conductor', workflowId: 'default', orchestrationMode: 'conductor' });
   s2.close();
+
+  const s3 = m.createWorkflowStore(dbFile);
+  const condPref = s3.getProjectPref('proj-conductor');
+  assert.equal(condPref.orchestrationMode, 'conductor');
+  const guideIds = m.ORCHESTRATION_MODE_GUIDES.map((g) => g.id);
+  assert.equal(guideIds.indexOf('conductor'), guideIds.indexOf('swarm') + 1);
+  const conductorPrompt = m.composeLeadWorkflowPrompt({
+    workflow: s3.getWorkflow('default'),
+    leadAgent: s3.getAgent('lead'),
+    orchestrationMode: condPref.orchestrationMode,
+    availableSubagents: s3.listAgents().filter((a) => a.kind === 'subagent' && a.enabled && a.harnessId && a.model),
+    exploreAvailable: true,
+  });
+  assert.ok(conductorPrompt.includes('# 위임 모드: Conductor (풀위임)'));
+  assert.ok(conductorPrompt.includes('앞선 리드 에이전트 규칙 및 리드 추가 지침의 직접 실행·직접 수정·직접 검증 조항보다 우선한다'));
+  assert.ok(conductorPrompt.includes('2회 검수 반려 시에도 리드가 직접 diff를 수정하지 않고'));
+  const leadExtraIdx = conductorPrompt.indexOf('# 리드 추가 지침');
+  assert.ok(leadExtraIdx >= 0);
+  assert.ok(conductorPrompt.indexOf('# 위임 모드: Conductor (풀위임)') > leadExtraIdx);
+
+  s3.close();
   fs.rmSync(temp, { recursive: true, force: true });
 });

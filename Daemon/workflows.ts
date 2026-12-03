@@ -22,7 +22,7 @@ import type { Handler, Publish } from './runtime';
 
 const DEFAULT_DB_FILE = path.join(crewProfile, 'workflows.sqlite');
 const VALID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const VALID_MODES = new Set<OrchestrationMode>(['balanced', 'focused', 'swarm', 'none']);
+const VALID_MODES = new Set<OrchestrationMode>(['balanced', 'focused', 'swarm', 'conductor', 'none']);
 const VALID_KINDS = new Set<WorkflowAgentKind>(['lead', 'builtin', 'subagent']);
 const VALID_PERMS = new Set<WorkflowAgentPermission>(['inherit', 'read', 'read-write']);
 const VALID_REUSE_MODES = new Set<SubagentSessionReuseMode>(['auto', 'tag-only', 'fresh']);

@@ -1,4 +1,11 @@
-import { checkDangerousCommand, crewSkillPrompt, isReadOnlyShellCommand, shellCommandText } from '../dangerousCommandGuard';
+import { checkDangerousCommand, crewSkillPrompt, shellCommandText } from '../dangerousCommandGuard';
+import {
+  DEFAULT_COMMAND_GUARD_CONFIG,
+  formatCommandGuardDenyReason,
+  getBlockedCommandGuardTools,
+  resolveActiveCommandGuard,
+  type ActiveCommandGuardPolicy,
+} from '../../../src/shared/commandGuard';
 import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { allowsSubagentAsset, asRecord, isolationKey, SUBAGENT_INSTRUCTIONS, subagentSkillInstructions } from '../subagentIsolation';
 import { hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
@@ -158,8 +165,10 @@ interface ActiveThreadState {
   fileChangeCache: Map<string, RawFileChange[]>; // itemId -> changes (needed by requestApproval!)
   sessionAllowance: Set<string>;
   readOnlyGuard?: boolean;
+  commandGuard?: ActiveCommandGuardPolicy;
   bashBlocked: boolean;
   editBlocked: boolean;
+  writeBlocked: boolean;
   crewMcpNames: Set<string>;
   retryPolicies?: Pick<CodexPolicyMapping, 'approvalPolicy' | 'approvalsReviewer' | 'sandboxPolicy'>;
   latestErrorText: string | null;
@@ -764,20 +773,22 @@ export class CodexPluginBridge {
     const effectiveEffort = req.effort && req.effort !== 'default' ? req.effort : cfg.defaultEffort || 'xhigh';
     const effectiveMode: ChatMode = req.mode || cfg.localPermission || 'auto';
     const policies = mapChatModeToCodexPolicies(effectiveMode, cwd, req.addDirs);
-    const disallowedTools = req.disallowedTools ?? [];
-    const bashBlocked = disallowedTools.some((tool) => /^bash$/i.test(tool));
-    const editBlocked = disallowedTools.some((tool) => /^(edit|write)$/i.test(tool));
-    const webSearchBlocked = disallowedTools.some((tool) => /^websearch$/i.test(tool.trim()));
-    if (bashBlocked || editBlocked) {
+    const activeCommandGuard = req.commandGuard ?? resolveActiveCommandGuard(DEFAULT_COMMAND_GUARD_CONFIG, req.readOnlyGuard ? 'read' : 'readWrite');
+    const blockedGuardTools = getBlockedCommandGuardTools(activeCommandGuard);
+    const bashBlocked = !activeCommandGuard.allowedTools.Bash;
+    const editBlocked = !activeCommandGuard.allowedTools.Edit;
+    const writeBlocked = !activeCommandGuard.allowedTools.Write;
+    const webSearchBlocked = !activeCommandGuard.allowedTools.WebSearch;
+    if (bashBlocked || editBlocked || writeBlocked) {
       policies.approvalPolicy = 'on-request';
       policies.approvalsReviewer = 'user';
     }
-    if (req.readOnlyGuard || editBlocked) {
+    if (editBlocked && writeBlocked) {
       policies.sandbox = 'read-only';
       policies.sandboxPolicy = { type: 'readOnly' };
       policies.approvalsReviewer = 'user';
     }
-    const autoApproveCrewMcps = effectiveMode === 'turbo' && !req.readOnlyGuard && !editBlocked;
+    const autoApproveCrewMcps = effectiveMode === 'turbo' || Boolean(req.readOnlyGuard);
     const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
     const mcpPrompt = activeCrewMcps.length ? [
       '# 사용 가능한 크루 MCP',
@@ -787,7 +798,9 @@ export class CodexPluginBridge {
     const crewInstructions = [
       mcpPrompt,
       crewSkillPrompt(req.crewSkills),
-      disallowedTools.length ? `Forbidden tools (do not call or substitute for these): ${disallowedTools.join(', ')}.` : undefined,
+      blockedGuardTools.length
+        ? `Forbidden built-in tools (do not call or substitute for these): ${blockedGuardTools.join(', ')}.${activeCommandGuard.denyMessage.trim() ? ' ' + activeCommandGuard.denyMessage.trim() : ''}`
+        : undefined,
     ];
 
     try {
@@ -812,7 +825,7 @@ export class CodexPluginBridge {
       const requestedThreadId = req.externalSessionId ?? req.agyConversationId ?? null;
       let state = this.tabToThread.get(req.tabSessionId);
       const subagentKey = isolationKey([req.isSubagent, req.allowedMcps, req.allowedSkills, req.allowedPlugins,
-        req.systemPromptAppend, req.readOnlyGuard, disallowedTools, req.crewMcps, req.crewSkills, autoApproveCrewMcps,
+        req.systemPromptAppend, req.readOnlyGuard, activeCommandGuard, req.crewMcps, req.crewSkills, autoApproveCrewMcps,
         req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken, cwd]);
       const isolationChanged = state && state.isolationKey !== subagentKey;
       const modeChanged = Boolean(state && state.mode !== effectiveMode);
@@ -926,8 +939,10 @@ export class CodexPluginBridge {
           cwd,
           mode: effectiveMode,
           readOnlyGuard: req.readOnlyGuard,
+          commandGuard: activeCommandGuard,
           bashBlocked,
           editBlocked,
+          writeBlocked,
           crewMcpNames: new Set(activeCrewMcps.map((m) => m.name)),
           model: resolvedModel,
           activeTurnId: null,
@@ -1672,7 +1687,7 @@ export class CodexPluginBridge {
     const state = this.getStateByThread(params.threadId || params.conversationId);
 
     // 1. MCP Elicitation: route empty-schema MCP tool approval prompts to BDDevCrew permission cards;
-    // scope auto/session approval strictly to identified (server, tool) pairs and block plan/read-only/edit-blocked modes.
+    // scope auto/session approval strictly to identified (server, tool) pairs without blocking MCP in read-only mode.
     if (method === 'mcpServer/elicitation/request') {
       const elicMode = String(params.mode || '');
       const serverName = String(params.serverName || 'mcp');
@@ -1685,10 +1700,7 @@ export class CodexPluginBridge {
       if (
         !state ||
         elicMode === 'url' ||
-        propKeys.length > 0 ||
-        state.readOnlyGuard ||
-        state.editBlocked ||
-        state.mode === 'plan'
+        propKeys.length > 0
       ) {
         return { action: 'cancel', content: null, _meta: null };
       }
@@ -1704,7 +1716,7 @@ export class CodexPluginBridge {
       const allowKey = identifiedTool ? `mcp:${serverName}:${toolDetail}` : null;
       if (
         allowKey &&
-        ((state.mode === 'turbo' && state.crewMcpNames.has(serverName) && approvalKind === 'mcp_tool_call') ||
+        ((((state.mode === 'turbo' || state.readOnlyGuard) && state.crewMcpNames.has(serverName) && approvalKind === 'mcp_tool_call')) ||
           state.sessionAllowance.has(allowKey))
       ) {
         return { action: 'accept', content: {}, _meta: null };
@@ -1804,20 +1816,31 @@ export class CodexPluginBridge {
         method === 'applyPatchApproval')
     ) {
       const commandRequest = method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval';
+      const fileChangeRequest = method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval';
       const permissionRequest = method === 'item/permissions/requestApproval';
       const legacy = method === 'execCommandApproval' || method === 'applyPatchApproval';
       const cmd = shellCommandText(params.command);
       const dangerous = commandRequest && (!cmd || checkDangerousCommand(cmd) ||
         (params.kind != null && params.kind !== 'command'));
       const network = Boolean(params.networkApprovalContext);
-      const readOnlyCommand = commandRequest && !dangerous && !network &&
-        !params.additionalPermissions && isReadOnlyShellCommand(cmd);
-      const prohibited = !state || (commandRequest && state.bashBlocked) ||
-        (state.readOnlyGuard && !readOnlyCommand) ||
-        (state.editBlocked && (!commandRequest || !readOnlyCommand));
+      const isFileChangeBlocked = (s: ActiveThreadState, reqParams: Record<string, unknown>): boolean => {
+        if (s.editBlocked && s.writeBlocked) return true;
+        if (!s.editBlocked && !s.writeBlocked) return false;
+        const changes = s.fileChangeCache.get(String(reqParams.itemId || '')) || [];
+        if (changes.length === 0) return true;
+        return changes.some((c) => {
+          const k = String(c.kind?.type || '').toLowerCase();
+          const isWrite = k === 'add' || k === 'create' || k === 'delete';
+          return isWrite ? Boolean(s.writeBlocked) : Boolean(s.editBlocked);
+        });
+      };
+      const prohibited = !state ||
+        (commandRequest && Boolean(state.bashBlocked)) ||
+        (fileChangeRequest && isFileChangeBlocked(state, params)) ||
+        (permissionRequest && Boolean(state.editBlocked && state.writeBlocked));
       if (prohibited) {
         if (permissionRequest) return { permissions: {}, scope: 'turn' };
-        return legacy ? { decision: { denied: { rejection: 'Blocked by BDDevCrew tool policy.' } } }
+        return legacy ? { decision: { denied: { rejection: formatCommandGuardDenyReason('Blocked by BDDevCrew tool policy.', state?.commandGuard?.denyMessage) } } }
           : { decision: 'decline' };
       }
       if (!state) return { decision: 'decline' };

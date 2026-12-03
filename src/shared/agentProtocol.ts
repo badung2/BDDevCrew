@@ -6,6 +6,7 @@ import type {
   SessionMetrics,
   SessionSummary,
 } from './types';
+import type { ActiveCommandGuardPolicy } from './commandGuard';
 import type { RuntimeAssetsProjection } from '../kernel/shared/types';
 
 /**
@@ -68,7 +69,7 @@ export interface AgentSendPromptRequest {
   allowedMcps?: string[];
   allowedSkills?: string[];
   allowedPlugins?: string[];
-  disallowedTools?: string[];
+  commandGuard?: ActiveCommandGuardPolicy;
   crewMcps?: Array<{
     name: string;
     description?: string;

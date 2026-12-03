@@ -1,4 +1,11 @@
-import { checkDangerousCommand, crewSkillPrompt, isReadOnlyShellCommand, shellCommandText } from '../dangerousCommandGuard';
+import { checkDangerousCommand, crewSkillPrompt, shellCommandText } from '../dangerousCommandGuard';
+import {
+  DEFAULT_COMMAND_GUARD_CONFIG,
+  classifyClaudeBuiltinCommandGuardTool,
+  formatCommandGuardDenyReason,
+  resolveActiveCommandGuard,
+  type ActiveCommandGuardPolicy,
+} from '../../../src/shared/commandGuard';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { claudeSubagentAssets, isolationKey, SUBAGENT_INSTRUCTIONS, type SubagentAssets } from '../subagentIsolation';
@@ -650,7 +657,7 @@ export class ClaudePluginBridge {
       addDirs: req.addDirs || [],
       permMode,
       effectiveMode,
-      guard: isolationKey([req.readOnlyGuard, req.disallowedTools, req.crewMcps, req.crewSkills,
+      guard: isolationKey([req.readOnlyGuard, req.commandGuard, req.crewMcps, req.crewSkills,
         req.systemPromptAppend, req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken]),
       configDir: cfg.configDir || '',
       cliPath: cfg.cliPath || '',
@@ -715,7 +722,7 @@ export class ClaudePluginBridge {
         allowedPlugins: req.allowedPlugins,
         readOnlyGuard: req.readOnlyGuard,
         turbo: effectiveMode === 'turbo',
-        disallowedTools: req.disallowedTools,
+        commandGuard: req.commandGuard,
         crewMcps: req.crewMcps,
         crewSkills: req.crewSkills,
         crewMcpUrl: req.crewMcpUrl,
@@ -773,7 +780,7 @@ export class ClaudePluginBridge {
     return req.prompt;
   }
 
-  private async openWorker(opts: SubagentAssets & Pick<AgentSendPromptRequest, 'disallowedTools' | 'crewMcps' | 'crewSkills'> & {
+  private async openWorker(opts: SubagentAssets & Pick<AgentSendPromptRequest, 'commandGuard' | 'crewMcps' | 'crewSkills'> & {
     turbo?: boolean;
     tabSessionId: string;
     cwd: string;
@@ -858,11 +865,11 @@ export class ClaudePluginBridge {
       }
 
       // Always block Claude's built-in subagent tools so all delegation routes through BDDevCrew workflow agents
+      const activeCommandGuard: ActiveCommandGuardPolicy =
+        opts.commandGuard ?? resolveActiveCommandGuard(DEFAULT_COMMAND_GUARD_CONFIG, opts.readOnlyGuard ? 'read' : 'readWrite');
       const mergedDisallowed = new Set<string>([
         ...disallowedTools,
-        ...(opts.disallowedTools ?? []),
         'Agent', 'Task', 'TeamCreate', 'TeamDelete', 'SendMessage',
-        ...(opts.readOnlyGuard ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : []),
       ]);
       const effectiveDisallowed = [...mergedDisallowed];
       const crewMcp = !opts.isSubagent && opts.crewMcpBridgePath && opts.crewMcpUrl && opts.crewMcpToken
@@ -886,25 +893,38 @@ export class ClaudePluginBridge {
         ]));
       const append = [opts.systemPromptAppend, mcpPrompt, crewSkillPrompt(opts.crewSkills)].filter(Boolean).join('\n\n');
       const isShell = (tool: string) => /^(?:bash|powershell)$/i.test(tool);
-      const blocked = (tool: string) => effectiveDisallowed.some((entry) => entry.toLowerCase() === tool.toLowerCase()) ||
-        (isShell(tool) && opts.disallowedTools?.some((entry) => /^bash$/i.test(entry)));
-      const decideReadOnly = (tool: string, input: Record<string, unknown>) => !blocked(tool) &&
-        (isShell(tool) ? isReadOnlyShellCommand(shellCommandText(input.command)) : /^(?:read|grep|glob|ls)$/i.test(tool));
+      const blocked = (tool: string) => effectiveDisallowed.some((entry) => entry.toLowerCase() === tool.toLowerCase());
+      const blockedByCommandGuard = (tool: string) => {
+        const builtin = classifyClaudeBuiltinCommandGuardTool(tool);
+        return builtin !== null && !activeCommandGuard.allowedTools[builtin];
+      };
+      const guardDenyReason = formatCommandGuardDenyReason('BDDevCrew command guard', activeCommandGuard.denyMessage);
+      const canUseDenyReason = formatCommandGuardDenyReason('Blocked by BDDevCrew tool policy.', activeCommandGuard.denyMessage);
       const guardHook: HookCallback = async (input) => {
         if (input.hook_event_name !== 'PreToolUse') return {};
         const args = (input.tool_input ?? {}) as Record<string, unknown>;
         const cmd = shellCommandText(args.command);
-        const decision = blocked(input.tool_name) ? 'deny' : opts.readOnlyGuard
-          ? (decideReadOnly(input.tool_name, args) ? 'allow' : 'deny')
-          : opts.turbo && isShell(input.tool_name) && (!cmd || checkDangerousCommand(cmd)) ? 'ask' : undefined;
+        let decision: 'allow' | 'deny' | 'ask' | undefined;
+        let reason = 'BDDevCrew command guard';
+        if (blocked(input.tool_name)) {
+          decision = 'deny';
+        } else if (blockedByCommandGuard(input.tool_name)) {
+          decision = 'deny';
+          reason = guardDenyReason;
+        } else if ((opts.turbo || opts.readOnlyGuard) && isShell(input.tool_name) && (!cmd || checkDangerousCommand(cmd))) {
+          decision = 'ask';
+        } else if (opts.readOnlyGuard && !['ExitPlanMode', 'AskUserQuestion'].includes(input.tool_name)) {
+          decision = 'allow';
+        }
         return decision ? { hookSpecificOutput: {
-          hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: 'BDDevCrew command guard',
+          hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason,
         } } : {};
       };
       const skillShellHook: HookCallback = async (input, _, { signal }) => {
         if (input.hook_event_name !== 'PreSkillShellCommand') return {};
         const { tool_name, tool_input, tool_use_id } = input;
-        let denied = blocked(tool_name) || (opts.readOnlyGuard && !decideReadOnly(tool_name, tool_input));
+        const hitGuard = blockedByCommandGuard(tool_name);
+        let denied = blocked(tool_name) || hitGuard;
         if (!denied && opts.turbo && !opts.readOnlyGuard &&
           (!tool_input.command || checkDangerousCommand(tool_input.command))) {
           const result = await this.handleCanUseTool(worker, tool_name, tool_input, {
@@ -913,7 +933,7 @@ export class ClaudePluginBridge {
           denied = result.behavior !== 'allow';
         }
         return denied ? { hookSpecificOutput: {
-          hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: 'BDDevCrew command guard',
+          hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: hitGuard ? guardDenyReason : 'BDDevCrew command guard',
         } } : {};
       };
       const env = buildClaudeSpawnEnv({
@@ -979,13 +999,16 @@ export class ClaudePluginBridge {
           }
         ) => {
           const toolUseID = callbackOptions.toolUseID;
-          if (blocked(toolName) || (opts.readOnlyGuard && !decideReadOnly(toolName, toolInput))) {
+          if (blocked(toolName)) {
             return { behavior: 'deny', message: 'Blocked by BDDevCrew tool policy.', toolUseID };
+          }
+          if (blockedByCommandGuard(toolName)) {
+            return { behavior: 'deny', message: canUseDenyReason, toolUseID };
           }
           const command = shellCommandText(toolInput.command);
           const dangerous = isShell(toolName) && (!command || checkDangerousCommand(command));
-          if (!worker.closed && worker.inTurn && (opts.readOnlyGuard ||
-            (opts.turbo && !dangerous && !['ExitPlanMode', 'AskUserQuestion'].includes(toolName)))) {
+          if (!worker.closed && worker.inTurn && !dangerous &&
+            !['ExitPlanMode', 'AskUserQuestion'].includes(toolName) && (opts.readOnlyGuard || opts.turbo)) {
             return { behavior: 'allow', updatedInput: toolInput, toolUseID };
           }
           return this.handleCanUseTool(worker, toolName, toolInput, {

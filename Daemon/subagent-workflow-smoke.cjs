@@ -258,7 +258,12 @@ async function run() {
     const customPack = store.saveWorkflow({ name: 'Smoke Custom Pack', description: 'temp', body: 'Always write tests.' });
     const customAgent = store.saveAgent({ name: 'Smoke Specialist', description: 'temp specialist', instructions: 'Focus on smoke tests.', permission: 'read', harnessId: 'agent-codex', model: 'gpt-5.4', effort: 'medium', enabled: true });
     store.saveAgent({ id: customAgent.id, allowedCrewMcps: [allowedMcp.id], allowedCrewSkills: [allowedSkill.id],
-      allowedCrewConnectors: ['git-github'], disallowedTools: ['Shell'] });
+      allowedCrewConnectors: ['git-github'] });
+    store.saveCommandGuard({
+      read: { Bash: true, Edit: false, Write: false, Read: true, Glob: true, Grep: true, WebFetch: false, WebSearch: true },
+      readWrite: { Bash: true, Edit: true, Write: false, Read: true, Glob: true, Grep: true, WebFetch: true, WebSearch: true },
+      denyMessage: 'Use MCP tools instead.',
+    });
     store.setProjectPref({ projectId: 'proj-smoke', workflowId: customPack.id, orchestrationMode: 'swarm' });
     const interruptedId = 'run-interrupted-1';
     const doneId = 'run-done-1';
@@ -288,7 +293,12 @@ async function run() {
     assert.deepEqual(reloadedAgent.allowedCrewMcps, [allowedMcp.id]);
     assert.deepEqual(reloadedAgent.allowedCrewSkills, [allowedSkill.id]);
     assert.deepEqual(reloadedAgent.allowedCrewConnectors, ['git-github']);
-    assert.deepEqual(reloadedAgent.disallowedTools, ['Shell']);
+    const reloadedGuard = store.getCommandGuard();
+    assert.equal(reloadedGuard.read.Bash, true);
+    assert.equal(reloadedGuard.read.WebFetch, false);
+    assert.equal(reloadedGuard.readWrite.Write, false);
+    assert.equal(reloadedGuard.denyMessage, 'Use MCP tools instead.');
+    assert.deepEqual(store.getStateSnapshot().commandGuard, reloadedGuard);
 
     // 2. Orchestrator + MCP loopback + stdio bridge child process + explore + 8 actions
     const events = [];
@@ -325,6 +335,7 @@ async function run() {
       publish: (topic, payload) => events.push({ topic, payload }),
       getAdapter: (id) => adapters[id],
       sendToLead: async (lead) => { wakeups.push(lead); },
+      revokeLeadToken: () => {},
     });
     orch.registerRpc((name, fn) => rpcMap.set(name, fn));
     const mcp = m.createCrewMcpServer(orch.mcpHandler, profileDir);
@@ -339,6 +350,10 @@ async function run() {
       exploreAvailable: true,
     });
     orch.registerLeadTurn({
+      parentSessionId: 'lead-smoke',
+      projectId: 'proj-smoke',
+      workflowId: 'default',
+      orchestrationMode: 'balanced',
       tabSessionId: 'lead-smoke',
       adapterId: 'agent-agy',
       conversationId: 'ext-lead-main',
@@ -393,7 +408,7 @@ async function run() {
 
     // Configure harness+model for worker & explore (default agents start unassigned until configured in Workflows)
     store.saveAgent({ id: 'worker', harnessId: 'agent-claude', model: 'claude-sonnet-4-6', effort: 'high', enabled: true,
-      allowedCrewMcps: [allowedMcp.id], allowedCrewSkills: [allowedSkill.id], disallowedTools: ['Shell'] });
+      allowedCrewMcps: [allowedMcp.id], allowedCrewSkills: [allowedSkill.id] });
     store.saveAgent({ id: 'explore', harnessId: 'agent-codex', model: 'gpt-5.4-mini', effort: 'low', enabled: true });
     // Spawn worker + read-only explore
     const wSpawn = await callMcp('agent_spawn', { agent: 'worker', tag: 'w-main', prompt: 'Implement module X' });
@@ -409,7 +424,13 @@ async function run() {
     assert.equal(dispatched[1].req.mode, 'plan');
     assert.deepEqual(dispatched[0].req.crewMcps.map(({ id }) => id), [allowedMcp.id]);
     assert.deepEqual(dispatched[0].req.crewSkills.map(({ id }) => id), [allowedSkill.id]);
-    assert.deepEqual(dispatched[0].req.disallowedTools, ['Shell']);
+    assert.equal(dispatched[0].req.commandGuard.scope, 'readWrite');
+    assert.equal(dispatched[0].req.commandGuard.allowedTools.Write, false);
+    assert.equal(dispatched[0].req.commandGuard.denyMessage, 'Use MCP tools instead.');
+    assert.equal(dispatched[1].req.commandGuard.scope, 'read');
+    assert.equal(dispatched[1].req.commandGuard.allowedTools.Bash, true);
+    assert.equal(dispatched[1].req.commandGuard.allowedTools.WebFetch, false);
+    assert.equal(dispatched[1].req.commandGuard.denyMessage, 'Use MCP tools instead.');
     assert.deepEqual(dispatched[1].req.crewMcps, []);
     assert.deepEqual(dispatched[1].req.crewSkills, []);
 
@@ -483,7 +504,7 @@ async function run() {
     assert.equal(cleanOut.ok, true);
 
     // Verify lead mode ceiling (plan/strict), active-turn downgrade restart, and daemon-restart safe fallback
-    const modeLead = { tabSessionId: 'lead-mode-test', adapterId: 'agent-claude', cwd: tmpRoot, model: 'claude-sonnet-4-6', effort: 'medium', mode: 'auto' };
+    const modeLead = { parentSessionId: 'lead-mode-test', projectId: 'proj-smoke', workflowId: 'default', orchestrationMode: 'balanced', tabSessionId: 'lead-mode-test', adapterId: 'agent-claude', cwd: tmpRoot, model: 'claude-sonnet-4-6', effort: 'medium', mode: 'auto' };
     orch.registerLeadTurn(modeLead);
     const t1Out = JSON.parse(await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'auto' }, { type: 'spawn', agent: 'worker', tag: 'mode-sync', prompt: 'Turn 1' }));
     await new Promise((r) => setTimeout(r, 20));

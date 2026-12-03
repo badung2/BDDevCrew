@@ -45,20 +45,23 @@ test('crew_orchestrator MCP auth + cross-harness spawn + read-only guard + appro
     publish: (topic, payload) => published.push({ topic, payload }),
     getAdapter: (id) => adapters[id],
     sendToLead: async (lead) => { leadWakeups.push(lead); },
+    revokeLeadToken: () => {},
   });
   const mcp = m.createCrewMcpServer(orch.mcpHandler, temp);
   await mcp.start();
-  const { token, url } = mcp.issueSessionToken({ parentSessionId: 'lead-1', parentAdapterId: 'agent-claude', cwd: temp, permissionMode: 'turbo', exploreAvailable: false });
-  orch.registerLeadTurn({ tabSessionId: 'lead-1', adapterId: 'agent-claude', conversationId: 'conv-lead-1', cwd: temp, model: 'claude-opus-4-6', effort: 'high', mode: 'turbo' });
+  try {
+  const leadParent = orch.bindLeadTab('lead-1', 'agent-claude', undefined, true);
+  const { token, url } = mcp.issueSessionToken({ parentSessionId: leadParent, parentAdapterId: 'agent-claude', cwd: temp, permissionMode: 'turbo', exploreAvailable: false });
+  orch.registerLeadTurn({ parentSessionId: leadParent, projectId: 'proj-1', workflowId: 'default', orchestrationMode: 'balanced', tabSessionId: 'lead-1', adapterId: 'agent-claude', conversationId: 'conv-lead-1', cwd: temp, model: 'claude-opus-4-6', effort: 'high', mode: 'turbo' });
 
   const unauth = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
   assert.equal(unauth.status, 401);
 
   const listRes = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) });
   const listJson = await listRes.json();
-  assert.equal(listJson.result.tools[0].name, 'agent');
+  assert.deepEqual(listJson.result.tools.map((t) => t.name), ['agent_spawn', 'agent_send', 'agent_manage']);
 
-  const spawnRes = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'agent', arguments: { type: 'spawn', agent: 'reviewer', tag: 'rev-1', prompt: 'Inspect diff' } } }) });
+  const spawnRes = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'agent_spawn', arguments: { agent: 'reviewer', tag: 'rev-1', prompt: 'Inspect diff' } } }) });
   const spawnOut = JSON.parse((await spawnRes.json()).result.content[0].text);
   assert.equal(spawnOut.ok, true);
   assert.equal(spawnOut.harness, 'agent-codex');
@@ -95,11 +98,12 @@ test('crew_orchestrator MCP auth + cross-harness spawn + read-only guard + appro
   assert.ok(leadWakeups[1].prompt.includes('origin="user-direct"'));
   assert.ok(leadWakeups[1].prompt.includes('Reviewer'));
 
-  orch.deleteRunsForParent('lead-1');
-  assert.equal(store.listSubagentRuns('lead-1').length, 0);
-
-  mcp.close();
-  orch.dispose();
-  store.close();
-  fs.rmSync(temp, { recursive: true, force: true });
+  orch.deleteRunsForParent(leadParent);
+  assert.equal(store.listSubagentRuns(leadParent).length, 0);
+  } finally {
+    mcp.close();
+    orch.dispose();
+    store.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });

@@ -298,7 +298,8 @@ test('Conductor composes mode-consistent delegation and Korean user-facing text 
   const opts = { workflow: store.getWorkflow('default'), leadAgent: store.getAgent('lead'), availableSubagents: [], exploreAvailable: false };
   const full = composeLeadWorkflowPrompt({ ...opts, orchestrationMode: 'conductor' });
   assert.match(full, /Conductor/);
-  assert.match(full, /homeserver.*위임을 우회하지 않는다/);
+  assert.match(full, /실행용 MCP.*위임을 우회하지 않는다/);
+  assert.ok(!full.includes('homeserver'));
   assert.match(full, /update_steps.*도구 호출 요약.*한국어/);
   assert.match(full, /활성 서브에이전트가 없다\. 직접 실행하지 말고/);
   assert.doesNotMatch(full, /Balanced|직접 조사해 해결|실제 검증 명령을 새로 실행해|리드가 직접 작업을 수행한다/);

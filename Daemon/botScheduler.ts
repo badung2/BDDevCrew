@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentAdapterHostService } from '../src/shared/agentProtocol';
 import { BOT_BUS, type BotSchedule, type BotScheduleRun } from '../src/shared/botProtocol';
 import type { AgentEvent } from '../src/shared/types';
+import { DEFAULT_COMMAND_GUARD_CONFIG, resolveActiveCommandGuard, type CommandGuardConfig } from '../src/shared/commandGuard';
 import { composeBotSystemPrompt, type BotStore } from './bots';
 import type { Publish } from './runtime';
 
@@ -33,6 +34,7 @@ export function createBotScheduler(deps: {
   publish: Publish;
   getAdapter: (harnessId: string | null) => ScheduledAdapter | undefined;
   resolveCwd: (cwd: string | null) => string;
+  getCommandGuard?: () => CommandGuardConfig;
 }) {
   const { store, publish } = deps;
   const runningSchedules = new Set<string>();
@@ -120,6 +122,7 @@ export function createBotScheduler(deps: {
           tabSessionId: active.tabSessionId, externalSessionId: null, agyConversationId: null,
           prompt: schedule.prompt, cwd: deps.resolveCwd(bot.cwd), model: bot.model || 'default',
           effort: bot.effort || 'default', mode: 'strict', readOnlyGuard: true, isSubagent: true,
+          commandGuard: resolveActiveCommandGuard(deps.getCommandGuard?.() ?? DEFAULT_COMMAND_GUARD_CONFIG, 'read'),
           systemPromptAppend: composeBotSystemPrompt(bot, true),
         });
         if (!result.ok) finish(active, result.error || 'Bot harness rejected the prompt');

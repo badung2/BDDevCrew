@@ -2,11 +2,13 @@ import { create } from 'zustand';
 import { getDeskKernelBridge } from '../../kernel/client';
 import { agentRpc, type AgentModelCatalog, type AgentModelOption } from '../../shared/agentProtocol';
 import {
+  DEFAULT_COMMAND_GUARD_CONFIG,
   WORKFLOW_CHANGED,
   WORKFLOW_RPC,
   type OrchestrationMode,
   type ProjectWorkflowPref,
   type WorkflowAgent,
+  type CommandGuardConfig,
   type WorkflowAgentPermission,
   type WorkflowPack,
   type WorkflowStateSnapshot,
@@ -22,6 +24,7 @@ interface WorkflowStoreState {
   workflows: WorkflowPack[];
   agents: WorkflowAgent[];
   prefs: Record<string, ProjectWorkflowPref>;
+  commandGuard: CommandGuardConfig;
   modelsByHarness: Record<string, AgentModelOption[]>;
   loading: boolean;
   loadedHostId: string | null;
@@ -49,12 +52,12 @@ interface WorkflowStoreState {
     allowedCrewMcps?: string[];
     allowedCrewSkills?: string[];
     allowedCrewConnectors?: string[];
-    disallowedTools?: string[];
   }) => Promise<WorkflowAgent>;
   toggleAgent: (id: string, enabled: boolean) => Promise<void>;
   deleteAgent: (id: string) => Promise<void>;
   resetAgent: (id: string) => Promise<void>;
   reorderAgents: (ids: string[]) => Promise<void>;
+  saveCommandGuard: (input: Partial<CommandGuardConfig>) => Promise<CommandGuardConfig>;
   setProjectPref: (projectId: string, input: { workflowId?: string; orchestrationMode?: OrchestrationMode }) => Promise<ProjectWorkflowPref>;
   getProjectPref: (projectId: string) => ProjectWorkflowPref;
 }
@@ -76,6 +79,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   workflows: [],
   agents: [],
   prefs: {},
+  commandGuard: DEFAULT_COMMAND_GUARD_CONFIG,
   modelsByHarness: {},
   loading: false,
   loadedHostId: null,
@@ -90,7 +94,15 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       bridge.bus.subscribe(WORKFLOW_CHANGED, ({ payload }) => {
         const s = payload as WorkflowStateSnapshot | undefined;
         if (s && Array.isArray(s.workflows) && Array.isArray(s.agents)) {
-          set({ workflows: s.workflows, agents: s.agents, prefs: s.prefs || {}, initialized: true, loadedHostId: currentHostId(), error: null });
+          set({
+            workflows: s.workflows,
+            agents: s.agents,
+            prefs: s.prefs || {},
+            commandGuard: s.commandGuard ?? DEFAULT_COMMAND_GUARD_CONFIG,
+            initialized: true,
+            loadedHostId: currentHostId(),
+            error: null,
+          });
         }
       });
       bridge.bus.subscribe('daemon:reconnected', () => {
@@ -106,6 +118,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         workflows: snap.workflows || [],
         agents: snap.agents || [],
         prefs: snap.prefs || {},
+        commandGuard: snap.commandGuard ?? DEFAULT_COMMAND_GUARD_CONFIG,
         loading: false,
         initialized: true,
         loadedHostId: hostId,
@@ -177,6 +190,11 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   reorderAgents: async (ids) => {
     await invokeWf(WORKFLOW_RPC.AGENT_REORDER, { ids });
     await get().ensureLoaded(true);
+  },
+  saveCommandGuard: async (input) => {
+    const saved = await invokeWf<CommandGuardConfig>(WORKFLOW_RPC.COMMAND_GUARD_SAVE, input as Record<string, unknown>);
+    set({ commandGuard: saved });
+    return saved;
   },
   setProjectPref: async (projectId, input) => {
     const key = projectId.trim() || 'default';

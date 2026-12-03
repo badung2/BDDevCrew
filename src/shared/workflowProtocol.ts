@@ -1,4 +1,14 @@
 import type { ChatMode, PermissionPrompt, QuestionPrompt } from './types';
+export {
+  COMMAND_GUARD_TOOLS,
+  DEFAULT_COMMAND_GUARD_CONFIG,
+  type ActiveCommandGuardPolicy,
+  type CommandGuardConfig,
+  type CommandGuardPolicyScope,
+  type CommandGuardTool,
+  type CommandGuardToolAllowMap,
+} from './commandGuard';
+import type { CommandGuardConfig } from './commandGuard';
 
 export type OrchestrationMode = 'balanced' | 'focused' | 'swarm' | 'conductor' | 'none';
 export type WorkflowAgentKind = 'lead' | 'builtin' | 'subagent';
@@ -33,7 +43,6 @@ export interface WorkflowAgent {
   allowedCrewMcps?: string[];
   allowedCrewSkills?: string[];
   allowedCrewConnectors?: string[];
-  disallowedTools?: string[];
   enabled: boolean;
   isBuiltin: boolean;
   sortOrder: number;
@@ -51,6 +60,7 @@ export interface WorkflowStateSnapshot {
   workflows: WorkflowPack[];
   agents: WorkflowAgent[];
   prefs: Record<string, ProjectWorkflowPref>;
+  commandGuard: CommandGuardConfig;
 }
 
 export type SubagentRunStatus =
@@ -126,6 +136,8 @@ export const WORKFLOW_RPC = {
   AGENT_REORDER: 'workflow:agent.reorder',
   PROJECT_PREF_GET: 'workflow:projectPref.get',
   PROJECT_PREF_SET: 'workflow:projectPref.set',
+  COMMAND_GUARD_GET: 'workflow:commandGuard.get',
+  COMMAND_GUARD_SAVE: 'workflow:commandGuard.save',
 } as const;
 
 export const SUBAGENT_RPC = {

@@ -3,6 +3,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { crewProfile } from './profile';
 import {
+  DEFAULT_COMMAND_GUARD_CONFIG,
+  normalizeCommandGuardConfig,
+  type CommandGuardConfig,
+} from '../src/shared/commandGuard';
+import {
   WORKFLOW_CHANGED,
   WORKFLOW_RPC,
   type OrchestrationMode,
@@ -84,7 +89,6 @@ function mapAgent(row: Record<string, unknown>): WorkflowAgent {
     allowedCrewMcps: readAllowlist(row.allowed_crew_mcps_json),
     allowedCrewSkills: readAllowlist(row.allowed_crew_skills_json),
     allowedCrewConnectors: readAllowlist(row.allowed_crew_connectors_json),
-    disallowedTools: readAllowlist(row.disallowed_tools_json),
     enabled: Number(row.enabled) === 1,
     isBuiltin: Number(row.is_builtin) === 1,
     sortOrder: Number(row.sort_order) || 0,
@@ -185,6 +189,11 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         project_id TEXT PRIMARY KEY,
         workflow_id TEXT NOT NULL DEFAULT 'default',
         orchestration_mode TEXT NOT NULL DEFAULT 'balanced',
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS command_guard_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        config_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS crew_lead_conversations (
@@ -368,7 +377,6 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     allowedCrewMcps?: string[];
     allowedCrewSkills?: string[];
     allowedCrewConnectors?: string[];
-    disallowedTools?: string[];
     enabled?: boolean;
   }): WorkflowAgent {
     const sql = openDb();
@@ -380,7 +388,6 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const allowedCrewMcps = JSON.stringify(normalizeAllowlist(input.allowedCrewMcps ?? existing?.allowedCrewMcps));
     const allowedCrewSkills = JSON.stringify(normalizeAllowlist(input.allowedCrewSkills ?? existing?.allowedCrewSkills));
     const allowedCrewConnectors = JSON.stringify(normalizeAllowlist(input.allowedCrewConnectors ?? existing?.allowedCrewConnectors));
-    const disallowedTools = JSON.stringify(normalizeAllowlist(input.disallowedTools ?? existing?.disallowedTools));
     const harnessId = typeof input.harnessId === 'string' && input.harnessId.trim() ? input.harnessId.trim() : null;
     const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : null;
     const effort = typeof input.effort === 'string' && input.effort.trim() ? input.effort.trim() : null;
@@ -400,8 +407,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
           ? Boolean(input.enabled && hasRoute)
           : (existing.enabled && hasRoute) || (!existing.harnessId && hasRoute);
       sql.prepare(
-        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, session_reuse_mode = ?, harness_id = ?, model = ?, effort = ?, allowed_mcps_json = ?, allowed_skills_json = ?, allowed_plugins_json = ?, allowed_crew_mcps_json = ?, allowed_crew_skills_json = ?, allowed_crew_connectors_json = ?, disallowed_tools_json = ?, enabled = ?, updated_at = ? WHERE id = ?'
-      ).run(name, description, instructions, permission, sessionReuseMode, nextHarness, nextModel, nextEffort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, now, existing.id);
+        'UPDATE workflow_agents SET name = ?, description = ?, instructions = ?, permission = ?, session_reuse_mode = ?, harness_id = ?, model = ?, effort = ?, allowed_mcps_json = ?, allowed_skills_json = ?, allowed_plugins_json = ?, allowed_crew_mcps_json = ?, allowed_crew_skills_json = ?, allowed_crew_connectors_json = ?, enabled = ?, updated_at = ? WHERE id = ?'
+      ).run(name, description, instructions, permission, sessionReuseMode, nextHarness, nextModel, nextEffort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, enabled ? 1 : 0, now, existing.id);
       return getAgent(existing.id)!;
     }
     const name = String(input.name || '').trim().slice(0, 80);
@@ -415,8 +422,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const enabled = Boolean(harnessId && model && input.enabled !== false);
     const maxOrder = (sql.prepare('SELECT COALESCE(MAX(sort_order), 20) AS m FROM workflow_agents').get() as { m?: number })?.m ?? 20;
     sql.prepare(
-      'INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, allowed_mcps_json, allowed_skills_json, allowed_plugins_json, allowed_crew_mcps_json, allowed_crew_skills_json, allowed_crew_connectors_json, disallowed_tools_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-    ).run(id, 'subagent', name, description, instructions, permission, sessionReuseMode, harnessId, model, effort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, disallowedTools, enabled ? 1 : 0, maxOrder + 1, now);
+      "INSERT INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, allowed_mcps_json, allowed_skills_json, allowed_plugins_json, allowed_crew_mcps_json, allowed_crew_skills_json, allowed_crew_connectors_json, disallowed_tools_json, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?)"
+    ).run(id, 'subagent', name, description, instructions, permission, sessionReuseMode, harnessId, model, effort, allowedMcps, allowedSkills, allowedPlugins, allowedCrewMcps, allowedCrewSkills, allowedCrewConnectors, enabled ? 1 : 0, maxOrder + 1, now);
     return getAgent(id)!;
   }
 
@@ -479,6 +486,30 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     return { projectId: key, workflowId, orchestrationMode, updatedAt: now };
   }
 
+  function getCommandGuard(): CommandGuardConfig {
+    const row = openDb().prepare('SELECT config_json FROM command_guard_settings WHERE id = 1').get() as { config_json?: unknown } | undefined;
+    if (typeof row?.config_json !== 'string') return normalizeCommandGuardConfig(DEFAULT_COMMAND_GUARD_CONFIG);
+    try {
+      return normalizeCommandGuardConfig(JSON.parse(row.config_json));
+    } catch {
+      return normalizeCommandGuardConfig(DEFAULT_COMMAND_GUARD_CONFIG);
+    }
+  }
+
+  function saveCommandGuard(input: Partial<CommandGuardConfig>): CommandGuardConfig {
+    const cur = getCommandGuard();
+    const next = normalizeCommandGuardConfig({
+      read: { ...cur.read, ...(input?.read && typeof input.read === 'object' ? input.read : undefined) },
+      readWrite: { ...cur.readWrite, ...(input?.readWrite && typeof input.readWrite === 'object' ? input.readWrite : undefined) },
+      denyMessage: input?.denyMessage !== undefined ? input.denyMessage : cur.denyMessage,
+    });
+    const now = Date.now();
+    openDb().prepare(
+      'INSERT INTO command_guard_settings(id, config_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at'
+    ).run(JSON.stringify(next), now);
+    return next;
+  }
+
   function getStateSnapshot(): WorkflowStateSnapshot {
     const prefRows = openDb().prepare('SELECT * FROM project_workflow_prefs').all() as Record<string, unknown>[];
     const prefs: Record<string, ProjectWorkflowPref> = {};
@@ -491,7 +522,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         updatedAt: Number(r.updated_at) || 0,
       };
     }
-    return { workflows: listWorkflows(false), agents: listAgents(), prefs };
+    return { workflows: listWorkflows(false), agents: listAgents(), prefs, commandGuard: getCommandGuard() };
   }
 
   // --- Subagent Run Persistence ---
@@ -628,6 +659,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     reorderAgents,
     getProjectPref,
     setProjectPref,
+    getCommandGuard,
+    saveCommandGuard,
     getStateSnapshot,
     upsertSubagentRun,
     listSubagentRuns,
@@ -664,4 +697,6 @@ export function registerWorkflowRpc(
   register(WORKFLOW_RPC.AGENT_REORDER, (p: any) => { const res = store.reorderAgents(Array.isArray(p?.ids) ? p.ids : []); broadcast(); return res; });
   register(WORKFLOW_RPC.PROJECT_PREF_GET, (p: any) => store.getProjectPref(String(p?.projectId || 'default')));
   register(WORKFLOW_RPC.PROJECT_PREF_SET, (p: any) => { const res = store.setProjectPref(p || {}); broadcast(); return res; });
+  register(WORKFLOW_RPC.COMMAND_GUARD_GET, () => store.getCommandGuard());
+  register(WORKFLOW_RPC.COMMAND_GUARD_SAVE, (p: any) => { const res = store.saveCommandGuard(p || {}); broadcast(); return res; });
 }

@@ -385,7 +385,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
         {draft ? (
           <form className="space-y-3" onSubmit={(e) => void save(e)}>
             <fieldset disabled={busy} className="space-y-3 min-w-0">
-            {field('name', '이름', tab === 'MCP' ? '예: homeserver' : '예: code-review')}
+            {field('name', '이름', tab === 'MCP' ? '예: local-mcp' : '예: code-review')}
             {field('description', '설명 (선택)', '간단한 용도를 입력해 주세요.')}
             {tab === 'MCP' ? (
               <>

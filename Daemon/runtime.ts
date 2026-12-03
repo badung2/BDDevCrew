@@ -7,6 +7,7 @@ import { applyTranscriptWindow, createTranscriptLoadCache } from './transcriptWi
 import { createWorkflowStore, registerWorkflowRpc } from './workflows';
 import { createCrewPluginStore, registerCrewPluginRpc, resolveCrewPluginsForAgent, resolveCrewPluginsForLead } from './crewPlugins';
 import { composeLeadWorkflowPrompt } from './workflowSeeds';
+import { resolveActiveCommandGuard } from '../src/shared/commandGuard';
 import { createCrewMcpServer } from './crewMcpServer';
 import { createLeadNotificationRoutes, createSubagentOrchestrator } from './subagentOrchestrator';
 import type { AgentEvent, ChatMode } from '../src/shared/types';
@@ -265,9 +266,12 @@ export async function createRuntime(publish: Publish) {
               effort: typeof p.effort === 'string' ? p.effort : 'default',
               mode: (typeof p.mode === 'string' ? p.mode : 'accept-edits') as ChatMode,
             });
+            const leadGuardScope = p.mode === 'plan' ? 'read' : 'readWrite';
+            const commandGuard = resolveActiveCommandGuard(workflowStore.getCommandGuard(), leadGuardScope);
             const enriched = {
               ...p,
               ...(id === AGENT_AGY_MANIFEST.id && conversationId ? { agyConversationId: conversationId } : {}),
+              commandGuard,
               systemPromptAppend,
               ...(changed && typeof p.prompt === 'string' ? {
                 prompt: '[작업 규칙 · 위임 모드 변경 알림]\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요.\n\n'
@@ -366,6 +370,7 @@ export async function createRuntime(publish: Publish) {
 
   botScheduler = createBotScheduler({
     store: botStore, publish,
+    getCommandGuard: () => workflowStore.getCommandGuard(),
     getAdapter: (harnessId) => {
       const manifest = harnessId ? agentManifests.find(({ id }) => id === harnessId)
         : agentManifests.find(({ id, defaultEnabled }) => projectHistoryProviders.has(id) && config.isPluginEnabled(id, defaultEnabled));

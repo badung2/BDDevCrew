@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { AGENT_BUS } from '../src/shared/agentProtocol';
 import type { AgentAdapterHostService, AgentLoadedSession, AgentSendPromptRequest } from '../src/shared/agentProtocol';
+import { resolveActiveCommandGuard, type ActiveCommandGuardPolicy } from '../src/shared/commandGuard';
 import type { AgentEvent, ChatMessage, ChatMode, PermissionPrompt, QuestionPrompt, ToolCallItem } from '../src/shared/types';
 import {
   SUBAGENT_BUS,
@@ -116,8 +117,9 @@ export function createLeadNotificationRoutes() {
 export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   const crewPromptOptions = (agent: WorkflowAgent | undefined) => agent ? {
     ...deps.resolveCrewPlugins?.(agent),
-    disallowedTools: agent.disallowedTools,
   } : {};
+  const resolveCommandGuard = (readOnlyGuard: boolean): ActiveCommandGuardPolicy =>
+    resolveActiveCommandGuard(deps.store.getCommandGuard(), readOnlyGuard ? 'read' : 'readWrite');
   const liveRuns = new Map<string, LiveRun>();
   const leads = new Map<string, LeadContext>();
   const tabs = new Map<string, { adapterId: string; parent: string; conversationId?: string; watched: boolean }>();
@@ -364,7 +366,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     return { mode: leadMode, readOnlyGuard: false };
   }
 
-  function policyFingerprint(mode: ChatMode, readOnlyGuard: boolean, agentDef: WorkflowAgent | null | undefined): string {
+  function policyFingerprint(mode: ChatMode, readOnlyGuard: boolean, agentDef: WorkflowAgent | null | undefined, commandGuard: ActiveCommandGuardPolicy): string {
     return JSON.stringify([
       mode,
       readOnlyGuard,
@@ -374,7 +376,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       agentDef?.allowedMcps ?? [],
       agentDef?.allowedSkills ?? [],
       agentDef?.allowedPlugins ?? [],
-      agentDef?.disallowedTools ?? [],
+      commandGuard,
     ]);
   }
 
@@ -395,7 +397,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const effectivePerm = resolveEffectiveMode(baseLeadMode, agentDef?.permission ?? 'inherit');
     live.record.permissionMode = effectivePerm.mode;
     const readOnlyGuard = effectivePerm.readOnlyGuard;
-    live.lastPolicyFingerprint = policyFingerprint(effectivePerm.mode, readOnlyGuard, agentDef);
+    const commandGuard = resolveCommandGuard(readOnlyGuard);
+    live.lastPolicyFingerprint = policyFingerprint(effectivePerm.mode, readOnlyGuard, agentDef, commandGuard);
     live.pendingOrigin = origin;
     live.pendingUserInstruction = userInstruction;
     live.currentText = '';
@@ -426,6 +429,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       mode: live.record.permissionMode,
       isSubagent: true,
       readOnlyGuard,
+      commandGuard,
       allowedMcps: agentDef?.allowedMcps ?? [],
       allowedSkills: agentDef?.allowedSkills ?? [],
       allowedPlugins: agentDef?.allowedPlugins ?? [],
@@ -490,7 +494,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       const existingAgentDef = deps.store.getAgent(existingLive.record.agentId);
       const prevMode = existingLive.record.permissionMode;
       const refreshedPerm = resolveEffectiveMode(ctx.permissionMode, existingAgentDef?.permission ?? 'inherit');
-      const nextFp = policyFingerprint(refreshedPerm.mode, refreshedPerm.readOnlyGuard, existingAgentDef);
+      const refreshedCommandGuard = resolveCommandGuard(refreshedPerm.readOnlyGuard);
+      const nextFp = policyFingerprint(refreshedPerm.mode, refreshedPerm.readOnlyGuard, existingAgentDef, refreshedCommandGuard);
       const policyChanged = Boolean(existingLive.lastPolicyFingerprint && existingLive.lastPolicyFingerprint !== nextFp);
       if (isActiveSubagentStatus(existingLive.record.status)) {
         if (permissionRank(refreshedPerm.mode) < permissionRank(prevMode) || policyChanged) {
@@ -513,6 +518,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             mode: refreshedPerm.mode,
             isSubagent: true,
             readOnlyGuard: refreshedPerm.readOnlyGuard,
+            commandGuard: refreshedCommandGuard,
             systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
             allowedMcps: agentDef?.allowedMcps,
             allowedSkills: agentDef?.allowedSkills,
@@ -775,7 +781,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       const prevMode = live.record.permissionMode;
       const baseLeadMode = parentLead?.mode ?? fallbackLeadModeAfterRestart(prevMode);
       const directPerm = resolveEffectiveMode(baseLeadMode, agentDef?.permission ?? 'inherit');
-      const directFp = policyFingerprint(directPerm.mode, directPerm.readOnlyGuard, agentDef);
+      const directCommandGuard = resolveCommandGuard(directPerm.readOnlyGuard);
+      const directFp = policyFingerprint(directPerm.mode, directPerm.readOnlyGuard, agentDef, directCommandGuard);
       const directPolicyChanged = Boolean(live.lastPolicyFingerprint && live.lastPolicyFingerprint !== directFp);
       if (permissionRank(directPerm.mode) < permissionRank(prevMode) || directPolicyChanged) {
         await cancelRun(runId);
@@ -795,6 +802,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           mode: directPerm.mode,
           isSubagent: true,
           readOnlyGuard: directPerm.readOnlyGuard,
+          commandGuard: directCommandGuard,
           systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
           allowedMcps: agentDef?.allowedMcps,
           allowedSkills: agentDef?.allowedSkills,

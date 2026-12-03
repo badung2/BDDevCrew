@@ -1,4 +1,14 @@
-import { checkDangerousCommand, crewSkillPrompt, isReadOnlyShellCommand, shellCommandText } from '../dangerousCommandGuard';
+import { checkDangerousCommand, crewSkillPrompt, shellCommandText } from '../dangerousCommandGuard';
+import {
+  DEFAULT_COMMAND_GUARD_CONFIG,
+  classifyAgyBuiltinCommandGuardTool,
+  formatCommandGuardPromptNote,
+  getBlockedCommandGuardTools,
+  isMcpToolName,
+  mapCommandGuardBlockedToolsToAgyDisabled,
+  resolveActiveCommandGuard,
+  type ActiveCommandGuardPolicy,
+} from '../../../src/shared/commandGuard';
 import type { AgentSendPromptRequest } from '../../../src/shared/agentProtocol';
 import { delegationActivity } from '../../../src/shared/subagentActivity';
 import { addPromptAttachmentContext, hasA2uiPromptPrefix } from '../../../src/shared/a2ui';
@@ -216,6 +226,7 @@ interface TabSessionBinding {
   addDirsKey: string;
   guardKey: string;
   readOnlyGuard?: boolean;
+  commandGuard?: ActiveCommandGuardPolicy;
   disabledTools: string[];
   model: string;
   mode: ChatMode;
@@ -527,7 +538,7 @@ export class AgyPluginBridge {
     return true;
   }
 
-  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'disallowedTools' | 'crewMcps' | 'crewSkills' | 'refreshCrewMcpToken'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
+  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'commandGuard' | 'crewMcps' | 'crewSkills' | 'refreshCrewMcpToken'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
     this.killOneShot(req.tabSessionId);
 
     const trimmed = req.prompt.trim();
@@ -548,7 +559,10 @@ export class AgyPluginBridge {
       : [];
     const addDirsKey = addDirs.join('|');
     const desiredModel = resolveModelWithEffort(req.model, req.effort, cfg);
-    const desiredAcpMode = mapChatModeToAcpMode(req.readOnlyGuard || req.disallowedTools?.length ? 'strict' : effectiveMode);
+    const activeCommandGuard = req.commandGuard ?? resolveActiveCommandGuard(DEFAULT_COMMAND_GUARD_CONFIG, req.readOnlyGuard ? 'read' : 'readWrite');
+    const blockedGuardTools = getBlockedCommandGuardTools(activeCommandGuard);
+    const hasGuardBlocks = blockedGuardTools.length > 0;
+    const desiredAcpMode = mapChatModeToAcpMode(req.readOnlyGuard || hasGuardBlocks ? 'strict' : effectiveMode);
 
     let daemon: AcpDaemon;
     let daemonKey: DaemonKey = daemonMode;
@@ -570,18 +584,10 @@ export class AgyPluginBridge {
 
     const disabledTools = [...new Set([
       'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
-      ...(req.readOnlyGuard ? ['create_file', 'edit_file', 'write_file', 'apply_patch', 'delete_file', 'move_file'] : []),
-      ...(req.disallowedTools ?? []).flatMap((tool) => {
-        switch (tool.toLowerCase()) {
-          case 'bash': return [tool, 'run_command', 'terminal', 'execute'];
-          case 'edit':
-          case 'write': return [tool, 'create_file', 'edit_file', 'write_file', 'apply_patch'];
-          default: return [tool];
-        }
-      }),
+      ...mapCommandGuardBlockedToolsToAgyDisabled(activeCommandGuard),
     ])];
     let crewMcpToken = req.crewMcpToken;
-    const policyKey = () => JSON.stringify([req.readOnlyGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, crewMcpToken]);
+    const policyKey = () => JSON.stringify([req.readOnlyGuard, activeCommandGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, crewMcpToken]);
     let guardKey = policyKey();
     let binding = this.tabBindings.get(req.tabSessionId);
     if (binding?.inTurn && binding.guardKey !== guardKey) {
@@ -632,7 +638,7 @@ export class AgyPluginBridge {
               ? { name, command, args: args ?? [], env: Object.entries(env ?? {}).map(([name, value]) => ({ name, value })) }
               : { name, type: transport, url, headers: Object.entries(headers ?? {}).map(([name, value]) => ({ name, value })) }),
       ];
-      const append = [req.systemPromptAppend, mcpPrompt, crewSkillPrompt(req.crewSkills)].filter(Boolean).join('\n\n');
+      const append = [req.systemPromptAppend, mcpPrompt, crewSkillPrompt(req.crewSkills), formatCommandGuardPromptNote(activeCommandGuard)].filter(Boolean).join('\n\n');
       const agyMeta: Record<string, unknown> = {
         disabledTools,
         ...(append ? { systemPrompt: { append } } : {}),
@@ -651,7 +657,7 @@ export class AgyPluginBridge {
               _meta: { antigravity: agyMeta },
             })) as Record<string, unknown>;
           } catch (metaErr) {
-            if (isAuthRequiredError(metaErr) || req.readOnlyGuard || req.disallowedTools?.length || mcpServers.length || req.crewSkills?.length) throw metaErr;
+            if (isAuthRequiredError(metaErr) || req.readOnlyGuard || hasGuardBlocks || mcpServers.length || req.crewSkills?.length) throw metaErr;
             res = (await this.sendRequest(daemon, 'session/resume', {
               sessionId: req.agyConversationId,
               cwd,
@@ -688,7 +694,7 @@ export class AgyPluginBridge {
               _meta: { antigravity: agyMeta },
             })) as Record<string, unknown>;
           } catch (metaErr) {
-            if (isAuthRequiredError(metaErr) || req.readOnlyGuard || req.disallowedTools?.length || mcpServers.length || req.crewSkills?.length) throw metaErr;
+            if (isAuthRequiredError(metaErr) || req.readOnlyGuard || hasGuardBlocks || mcpServers.length || req.crewSkills?.length) throw metaErr;
             // Graceful fallback for older agy CLI versions that reject _meta or mcpServers shape
             res = (await this.sendRequest(daemon, 'session/new', {
               cwd,
@@ -737,6 +743,7 @@ export class AgyPluginBridge {
         addDirsKey,
         guardKey,
         readOnlyGuard: req.readOnlyGuard,
+        commandGuard: activeCommandGuard,
         disabledTools,
         model: '',
         mode: effectiveMode,
@@ -813,7 +820,7 @@ export class AgyPluginBridge {
         });
         binding.acpMode = desiredAcpMode;
       } catch {
-        if (effectiveMode === 'turbo' || req.readOnlyGuard || req.disallowedTools?.length) {
+        if (effectiveMode === 'turbo' || req.readOnlyGuard || hasGuardBlocks) {
           binding.inTurn = false;
           return { ok: false, error: 'Antigravity could not enable host-mediated approval.' };
         }
@@ -1221,19 +1228,17 @@ export class AgyPluginBridge {
     const input = rawInputObj && typeof rawInputObj === 'object' ? rawInputObj as Record<string, unknown> : {};
     const kind = String(tc.kind ?? '').toLowerCase();
     const tool = toolName.toLowerCase();
-    const shell = kind === 'execute' || ['bash', 'run_command', 'terminal', 'execute'].includes(tool) ||
-      input.command !== undefined || input.cmd !== undefined;
+    const isMcp = isMcpToolName(toolName);
+    const builtinGuardTool = classifyAgyBuiltinCommandGuardTool(toolName, kind, input);
+    const blockedByGuard = Boolean(builtinGuardTool && binding?.commandGuard && !binding.commandGuard.allowedTools[builtinGuardTool]);
+    const shell = !isMcp && builtinGuardTool === 'Bash';
     const command = shell ? shellCommandText(input.command ?? input.cmd ?? rawInputObj) : '';
     const dangerous = shell && (!command || checkDangerousCommand(command));
-    const blocked = binding?.disabledTools.some((name) => {
+    const blocked = !isMcp && Boolean(binding?.disabledTools.some((name) => {
       const normalized = name.toLowerCase();
-      return normalized === tool || normalized === kind ||
-        (normalized === 'bash' && shell) ||
-        (['edit', 'write'].includes(normalized) && ['edit', 'write', 'delete', 'move'].includes(kind));
-    });
-    const deny = !binding?.inTurn || blocked || (binding.readOnlyGuard && (dangerous || (shell
-      ? !isReadOnlyShellCommand(command)
-      : !['read', 'search'].includes(kind) && !['read_file', 'list_files', 'grep', 'glob'].includes(tool))));
+      return normalized === tool || (normalized === 'bash' && shell);
+    }));
+    const deny = !binding?.inTurn || blocked || blockedByGuard;
     const allow = binding && !deny && !dangerous && (binding.readOnlyGuard || binding.mode === 'turbo');
     if (deny || allow) {
       const option = deny

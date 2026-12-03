@@ -23,6 +23,9 @@ test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project pre
   assert.equal(snap.agents.length, 11);
   assert.equal(snap.agents.filter((a) => a.kind === 'builtin').length, 3);
   assert.equal(snap.agents.filter((a) => a.kind === 'subagent').length, 7);
+  assert.ok(snap.commandGuard);
+  assert.equal(snap.commandGuard.read.Bash, false);
+  assert.equal(snap.commandGuard.readWrite.Bash, true);
 
   const custom = s1.saveWorkflow({ name: '엄격 검수', description: '리뷰 강화', body: '모든 변경을 엄격히 검증한다.' });
   s1.setProjectPref({ projectId: 'proj-1', workflowId: custom.id, orchestrationMode: 'swarm' });
@@ -69,7 +72,7 @@ test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project pre
     exploreAvailable: true,
   });
   assert.ok(conductorPrompt.includes('# 위임 모드: Conductor (풀위임)'));
-  assert.ok(conductorPrompt.includes('앞선 리드 에이전트 규칙 및 리드 추가 지침의 직접 실행·직접 수정·직접 검증 조항보다 우선한다'));
+  assert.ok(conductorPrompt.includes('작업 규칙·리드 추가 지침에서 실행을 요구하더라도 이 모드에서는 서브에이전트에게 위임하여 수행한다'));
   assert.ok(conductorPrompt.includes('2회 검수 반려 시에도 리드가 직접 diff를 수정하지 않고'));
   const leadExtraIdx = conductorPrompt.indexOf('# 리드 추가 지침');
   assert.ok(leadExtraIdx >= 0);

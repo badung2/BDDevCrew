@@ -1,7 +1,7 @@
 # BDDevCrew 아키텍처
 
-last_read_kst: 2026-12-03T22:10:30+09:00
-last_updated_kst: 2026-12-03T14:38:00+09:00
+last_read_kst: 2026-12-03T22:56:16+09:00
+last_updated_kst: 2026-12-03T22:56:16+09:00
 
 BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프로젝트는 `org/`에 보존한다. React/Vite 화면은 Electron에서 실행한다. `electron/main.ts`는 호스트 전환, `Daemon/`은 RPC·원격 데몬·포터블 빌드를 담당한다.
 
@@ -91,6 +91,7 @@ BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프
 - 워크플로우 규칙(`default`, 숨김 `headless`, 사용자 정의), 기본·사용자 정의 에이전트, 프로젝트별 마지막 선택(`workflowId`·`orchestrationMode`), 서브에이전트 실행 메타데이터는 모두 데몬의 `<crewProfile>/workflows.sqlite`(`Daemon/workflows.ts`, `node:sqlite`)에 중앙 영속화한다. 기동 시 미완료 실행은 `failed`(`process-restart`)로 정리한다.
 - `Daemon/crewMcpServer.ts`가 `127.0.0.1:0` 루프백 HTTP MCP 서버(`crew_orchestrator`)와 세션별 256비트 Bearer 토큰, 자동 생성 stdio 브리지(`<crewProfile>/crew-mcp-bridge.cjs`)를 제공한다. 단일 8액션 `agent` 도구(`spawn`·`send`·`list`·`status`·`read`·`close`·`cancel`·`cleanup`)와 선택적 `explore` 도구를 노출한다.
 - `Daemon/subagentOrchestrator.ts`가 기존 3개 하네스 브리지(`agent-agy`, `agent-claude`, `agent-codex`)를 그대로 재사용해 크로스-하네스 위임을 수행한다. 각 하네스 내장 서브에이전트는 차단하고, 리드 프롬프트에 한국어 워크플로우·위임 모드·활성 에이전트 목록을 주입한다. Depth 1 제한(서브에이전트에는 `crew_orchestrator` MCP 미주입), 읽기 전용 역할(`reviewer`·`explore`·`advisor`·`security`) 쓰기 강제 차단(`readOnlyGuard` + `plan`/`read-only`), 순수 비동기 `<task-notification>` 자동 깨우기를 적용한다.
+- 리드의 하네스·외부 대화 ID와 정규 부모 키의 연결은 `crew_lead_conversations`에 저장한다. 외부 ID가 발급되기 전 워커 키도 유지하고, 탭 변경 시 모니터에는 현재 탭 키로 투영한다. 리드의 완료 알림은 마지막 적용 프로젝트·워크플로우·위임 모드를 전달한다. 탭 소유권 변경·해제 및 ACP 재바인딩 시 이전 크루 토큰을 폐기한다. 소유 탭이 닫히면 생존 감시 탭으로 워커 이벤트를 넘기고, 닫힌 탭에서 진행 중인 하네스 턴이 끝난 뒤 완료 알림을 보낸다. 알림은 하네스가 수락한 뒤에만 대기열에서 제거하고 응답 이벤트에 앞서 게시한다. 알림 전송 도중 탭을 이관하면 수락 시점의 탭에 알림과 응답 스트림을 함께 게시하되, 내부 턴 정산은 원래 하네스 탭에서 완료한다.
 - 서브에이전트 원본 세션 ID(`external_session_id`)는 좌측 메인 프로젝트 세션 목록(`Daemon/projectSessionCatalog.ts`)에서 제외하고, 메타데이터와 원본 로그 링크만 `subagent_runs`에 보관한다(추후 Worktree 격리용 `worktree_path`·`worktree_branch` 컬럼 예약). 메인 세션 목록 삭제 시 하위 서브에이전트 기록을 연쇄 삭제한다.
 - 데스크톱은 서브에이전트 활성화 시 우측 30%(`ratio: 0.7`)에 `subagent-activity` 창(`src/plugins/pane-subagent-activity/`)을 자동 분할해 상단 목록 + 하단 원본 대화/실시간 스트림 + 승인/질문 카드 + 직접 추가 지시(`steer`/대기열/`resume` 및 `<task-notification origin="user-direct">` 리드 통지)를 제공하며, 승인·질문은 리드 채팅 입력창 상단에도 버블링한다. 모바일 웹(`Daemon/mobile-web/MobileSubagentBar.tsx`)은 분할 창 대신 채팅 상단에 현재 활성·승인대기 서브에이전트만 간략히 표시(종료 항목 즉시 숨김, 대화 내용 미표시)하고 `승인대기중` 탭 시 승인 모달 팝업을 띄운다.
 - 전송·I/O 최적화로 `Daemon/eventBatcher.ts`(35ms 이벤트 병합), `Daemon/transcriptWindow.ts`(mtime·크기 검증 48항목 LRU 및 끝단 윈도잉), 원격 `wss:` 선택적 `perMessageDeflate`(threshold 1 KiB), `electron/preload.ts` 단일 `kernel:bus:event` 멀티플렉서를 적용한다. 로컬 Ollama 사고 번역(`electron/services/translateThinking.ts`)은 CPU 스레드 수(논리 코어의 75%, 최대 12)와 750자 문장 경계 분할·청크별 폴백을 사용한다.
@@ -102,3 +103,8 @@ BDDevCrew는 로컬·원격 에이전트 작업용 Windows 앱이다. 원본 프
 - Google A2UI 공식 저장소 커밋 36725eee042da90c526f469f94246f96e16fdc35의 Direct JSON 지침은 원본대로 유지한다. 예전 Genkit 규칙은 주석에만 남겨 모델로 전송하지 않는다.
 - 탭, 모달, 입력, 체크박스, 선택, 슬라이더와 날짜·시간은 카드 내부에서만 바뀐다. 최신 답변의 이벤트 버튼을 사용자가 실제로 눌러야 선택 값과 이벤트를 원래 대화와 하네스에 보낸다. 기존 하네스의 권한을 유지한다.
 - 카드에서 모델이 지정한 실행 함수, 외부 이미지·URL, 호스트 파일 경로, 셸·RPC 실행은 직접 허용하지 않는다. 화면의 모델 입력은 해당 카드에만 존재한다.
+
+## 커맨드 가드
+
+- 설정의 `에이전트 · 모델 → 커맨드 가드`(`src/plugins/workflow/CommandGuardSettingsPanel.tsx`)에서 권한 정책(`read` · `readWrite`)별로 8개 내장 툴(`Bash`, `Edit`, `Write`, `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`)의 허용 여부와 차단(deny) 시 추가 출력 문구를 관리하고 Daemon SQLite(`command_guard_settings`, `workflow:commandGuard.*`)에 저장한다.
+- 커맨드 가드는 내장 툴에만 적용되며 에이전트에 연결된 MCP 서버나 커넥터 도구는 차단하지 않는다. 에이전트별 `disallowedTools` 항목은 제거했다.

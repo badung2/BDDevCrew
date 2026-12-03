@@ -1,6 +1,6 @@
 import { startRemoteSessionReconciliation } from './remoteSessionReconciliation';
 import React from 'react';
-import { MessageSquare } from 'lucide-react';
+import { LoaderCircle, MessageSquare, Shield } from 'lucide-react';
 import {
   BUILTIN_PLUGIN_IDS,
   useLayoutStore,
@@ -19,9 +19,12 @@ import {
   type ClientAgentAdapterDescriptor,
 } from '../../shared/agentProtocol';
 import type { AgentEvent, ChatMode, SessionSummary } from '../../shared/types';
+import { projectSessionKey } from '../../shared/projectProtocol';
+import { sessionHasUnread, useSessionReadState, useWindowForeground } from '../../shared/sessionReadState';
 import { ChatPaneView } from './ChatPaneView';
 import { useChatSessionStore, type ChatTabState } from './chatStore';
 import { PANE_CHAT_MANIFEST, type PaneChatConfig } from './manifest';
+import { CommandGuardSettingsPanel } from '../workflow/CommandGuardSettingsPanel';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -208,30 +211,35 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
       <ChatPaneView {...props} ctx={ctx} />
     );
 
-    const ChatTabBadge: React.FC<{ tab: PaneTabRecord<ChatTabState>; active: boolean }> = ({ tab }) => {
-      const running = useChatSessionStore((s) => Boolean(s.runningSessions[tab.state?.sessionId]));
-      const adapterId = tab.state?.adapterId || 'agent-agy';
-      const dotColor =
-        adapterId === 'agent-claude' ? '#d97706' : adapterId === 'agent-codex' ? '#10b981' : 'var(--accent)';
-      if (running) {
-        return (
-          <span
-            className="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
-            style={{ background: dotColor }}
-            title="응답 생성 중"
-          />
-        );
-      }
-      if (adapterId === 'agent-claude' || adapterId === 'agent-codex') {
-        return (
-          <span
-            className="w-1.5 h-1.5 rounded-full shrink-0 opacity-75"
-            style={{ background: dotColor }}
-            title={adapterId === 'agent-claude' ? 'Claude Code' : 'Codex CLI'}
-          />
-        );
-      }
-      return null;
+    const ChatTabBadge: React.FC<{ tab: PaneTabRecord<ChatTabState>; active: boolean }> = ({ tab, active }) => {
+      const { sessionId, adapterId, externalSessionId, agyConversationId } = tab.state;
+      const running = useChatSessionStore((s) => Boolean(s.runningSessions[sessionId]));
+      const lastReply = useChatSessionStore((s) => {
+        const messages = s.messagesBySession[sessionId];
+        for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
+          if (messages[index].role === 'assistant') return messages[index];
+        }
+      });
+      const pending = running || lastReply?.streaming === true;
+      const responseAt = !pending && lastReply ? lastReply.endedAt ?? lastReply.createdAt : undefined;
+      const key = projectSessionKey(adapterId, externalSessionId ?? agyConversationId ?? sessionId);
+      const { state, markRead } = useSessionReadState(window.deskKernel?.env.workspaceHostId ?? 'local');
+      const foreground = useWindowForeground();
+      const visible = active && foreground;
+      React.useEffect(() => {
+        if (visible) markRead(key, responseAt);
+      }, [visible, key, responseAt, markRead]);
+      const unread = !visible && sessionHasUnread(responseAt, state.baseline, state.read[key]);
+      const label = pending ? '응답 생성 중' : unread ? '읽지 않은 완료 응답' : responseAt ? '읽은 완료 응답' : '대기 중';
+      return (
+        <span className="grid size-3 shrink-0 place-items-center" role="img" aria-label={label} title={label}>
+          {pending ? (
+            <LoaderCircle size={12} className="motion-safe:animate-spin" style={{ color: 'var(--accent)' }} aria-hidden />
+          ) : (
+            <span className="size-2 rounded-full" style={{ background: unread ? 'var(--danger)' : 'var(--muted)' }} />
+          )}
+        </span>
+      );
     };
 
     ctx.panes.registerType<ChatTabState>({
@@ -302,7 +310,7 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
         }
         useChatSessionStore.getState().cleanupSession(sid);
       },
-      TabBadge: ChatTabBadge,
+      TabLeadingBadge: ChatTabBadge,
       Component: BoundChatPane,
     });
 
@@ -443,6 +451,24 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
       icon: MessageSquare,
       order: 10,
       schema: PANE_CHAT_MANIFEST.configSchema,
+    });
+
+    ctx.slots.register('settings.section', {
+      id: 'command-guard-settings',
+      group: '에이전트 · 모델',
+      title: '커맨드 가드',
+      description: '권한 정책(읽기 · 읽기/쓰기)별 내장 툴 허용 여부와 차단 시 출력 문구를 관리합니다.',
+      icon: Shield,
+      order: 26,
+      Component: CommandGuardSettingsPanel,
+      searchEntries: [
+        {
+          id: 'command-guard:policy',
+          title: '커맨드 가드 · 내장 툴 권한 정책',
+          description: '읽기 / 읽기·쓰기 내장 툴 허용 여부 및 차단(deny) 안내 문구',
+          keywords: '커맨드 가드 command guard 내장 툴 권한 정책 읽기 쓰기 deny 차단 문구 bash edit write read glob grep webfetch websearch',
+        },
+      ],
     });
   },
 };

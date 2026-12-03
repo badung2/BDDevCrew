@@ -238,12 +238,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const [contextAssets, setContextAssets] = useState<RuntimeContextAsset[] | null>(null);
   const contextCategories = useMemo(() => buildContextBreakdown(metrics, messages, contextAssets ?? runtimeAssets ?? []), [metrics, messages, contextAssets, runtimeAssets]);
   useEffect(() => {
-    if ((!contextGaugeOpen && !contextDetailOpen) || !adapterAvailable) return;
+    if ((!active && !contextGaugeOpen && !contextDetailOpen) || !adapterAvailable) return;
     let cancelled = false;
-    setContextAssets(null);
     void ctx.rpc.invoke<RuntimeAssetsProjection>(agentRpc(adapterId, 'assets.scan'), { cwd: state.cwd }).then(projection => { if (!cancelled && Array.isArray(projection?.assets)) setContextAssets(projection.assets); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [contextGaugeOpen || contextDetailOpen, adapterAvailable, adapterId, state.cwd, ctx.rpc]);
+  }, [active, contextGaugeOpen || contextDetailOpen, adapterAvailable, adapterId, state.cwd, ctx.rpc]);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -269,6 +268,15 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const [pendingSwitch, setPendingSwitch] = useState<{ patch: Partial<ChatTabState>; label: string } | null>(null);
   const pendingContextAdvice = useChatSessionStore((s) => s.pendingContextAdviceBySession[sessionId] ?? null);
   const setPendingContextAdviceStore = useChatSessionStore((s) => s.setPendingContextAdvice);
+  const setSessionAssetTokens = useChatSessionStore((s) => s.setSessionAssetTokens);
+  const activeAssetTokens = useMemo(
+    () => (contextAssets ?? runtimeAssets ?? []).filter((a) => a.enabled).reduce((sum, a) => sum + Math.max(0, a.promptTokens || 0), 0),
+    [contextAssets, runtimeAssets],
+  );
+  useEffect(() => {
+    setSessionAssetTokens(sessionId, activeAssetTokens);
+  }, [sessionId, activeAssetTokens, setSessionAssetTokens]);
+
   const setPendingContextAdvice = useCallback(
     (advice: { text: string; attachments: string[]; delivery?: 'queue' | 'immediate'; fromQueue?: boolean; a2uiEnabled?: boolean; result: ContextEfficiencyResult } | null) => {
       setPendingContextAdviceStore(sessionId, advice);
@@ -1109,18 +1117,68 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     }
   };
 
+  const continuePendingContextAdvice = useCallback(() => {
+    if (!pendingContextAdvice) return;
+    const pending = pendingContextAdvice;
+    if (!pending.fromQueue && uploadRef.current) return;
+    const liveText = pending.fromQueue ? pending.text : (textareaRef.current?.value ?? input).trim();
+    const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
+    setPendingContextAdvice(null);
+    if (!liveText && liveAttachments.length === 0) return;
+    if (!pending.fromQueue) {
+      postSubmitGuardUntilRef.current = Date.now() + 80;
+      isComposingRef.current = false;
+      compositionDataRef.current = '';
+      setInput('');
+      if (textareaRef.current) textareaRef.current.value = '';
+      for (const file of liveAttachments) stagedUploads.current.delete(file);
+      setAttachedImages([]);
+    }
+    void sendPrompt(groupId, tab.id, state, liveText, liveAttachments, pending.delivery, pending.a2uiEnabled);
+  }, [pendingContextAdvice, input, attachedImages, setPendingContextAdvice, sendPrompt, groupId, tab.id, state]);
+
+  useEffect(() => {
+    if (!active || !pendingContextAdvice) return;
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingContextAdvice(null);
+        return;
+      }
+      if (e.key !== 'Enter' || e.shiftKey || e.altKey) return;
+      const wantCmd = cfg.sendKey === 'cmd-enter';
+      const matchesSendKey = wantCmd ? (e.metaKey || e.ctrlKey) : (!e.ctrlKey && !e.metaKey);
+      if (!matchesSendKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'BUTTON' || tag === 'SELECT' || tag === 'A' || target?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      continuePendingContextAdvice();
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [active, pendingContextAdvice, cfg.sendKey, continuePendingContextAdvice, setPendingContextAdvice]);
+
   const handleSubmit = async (e?: React.FormEvent, delivery?: 'queue' | 'immediate') => {
     e?.preventDefault();
     const ta = textareaRef.current;
     const raw = ta?.value ?? input;
     const text = raw.trim();
+    if (pendingContextAdvice?.fromQueue) {
+      continuePendingContextAdvice();
+      return;
+    }
     if (uploadRef.current || (!text && attachedImages.length === 0)) return;
 
-    if (!isRunning && !text.startsWith('/')) {
+    if (!pendingContextAdvice && !isRunning && !text.startsWith('/')) {
       const supportsCompact = builtinSlashCommandsForAdapter(adapterId).some((c) => c.command === '/compact');
       const result = evaluateContextEfficiency({
         adapterId,
         currentContext: metrics?.currentContext ?? 0,
+        assetTokens: activeAssetTokens,
         lastCallAt: metrics?.lastCallAt,
         promptText: text,
         messageCount: messages.length,
@@ -2013,7 +2071,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
           )}
 
           {active && pendingContextAdvice && (
-            <ContextEfficiencyBanner
+            <ContextEfficiencyBanner sendKey={cfg.sendKey}
               result={pendingContextAdvice.result}
               onClose={() => setPendingContextAdvice(null)}
               onCompact={() => {
@@ -2021,24 +2079,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                 setPendingContextAdvice(null);
                 void sendPrompt(groupId, tab.id, state, '/compact');
               }}
-              onContinue={() => {
-                const pending = pendingContextAdvice;
-                if (!pending.fromQueue && uploadRef.current) return;
-                const liveText = pending.fromQueue ? pending.text : (textareaRef.current?.value ?? input).trim();
-                const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
-                setPendingContextAdvice(null);
-                if (!liveText && liveAttachments.length === 0) return;
-                if (!pending.fromQueue) {
-                  postSubmitGuardUntilRef.current = Date.now() + 80;
-                  isComposingRef.current = false;
-                  compositionDataRef.current = '';
-                  setInput('');
-                  if (textareaRef.current) textareaRef.current.value = '';
-                  for (const file of liveAttachments) stagedUploads.current.delete(file);
-                  setAttachedImages([]);
-                }
-                void sendPrompt(groupId, tab.id, state, liveText, liveAttachments, pending.delivery, pending.a2uiEnabled);
-              }}
+              onContinue={continuePendingContextAdvice}
               onNewSession={() => {
                 const pending = pendingContextAdvice;
                 if (!pending.fromQueue && uploadRef.current) return;
@@ -2455,7 +2496,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                     }
                   }
                 }
-                if (isEnterKey && (!composing || isHangulComposing)) {
+                if (isEnterKey && (!composing || (isHangulComposing && !pendingContextAdvice))) {
                   const wantCmd = cfg.sendKey === 'cmd-enter';
                   const isAltImmediate = isRunning && e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey;
                   const isNormalSend =

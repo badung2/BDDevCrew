@@ -1391,7 +1391,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       const now = Date.now();
       const queued = get().queuedPromptsBySession[sid] || [];
       const nextQueuedItem = queued[0];
-      const remainingQueue = queued.slice(1);
+      const target = nextQueuedItem && !ev.error ? cbs?.findTabBySessionId(sid) : undefined;
 
       set((prev) => {
         const list = (prev.messagesBySession[sid] || []).map((m) =>
@@ -1423,7 +1423,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         return {
           messagesBySession: { ...prev.messagesBySession, [sid]: list },
           runningSessions: { ...prev.runningSessions, [sid]: false },
-          queuedPromptsBySession: { ...prev.queuedPromptsBySession, [sid]: remainingQueue },
+          queuedPromptsBySession: { ...prev.queuedPromptsBySession, [sid]: target ? queued.slice(1) : queued },
           authPrompts: nextAuth,
           permissionPrompts: nextPerms,
           questionPrompts: nextQs,
@@ -1431,14 +1431,11 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         };
       });
 
-      if (nextQueuedItem && !ev.error && cbs) {
-        const target = cbs.findTabBySessionId(sid);
-        if (target) {
-          setTimeout(() => {
-            void get().sendPrompt(target.groupId, target.tabId, target.state, nextQueuedItem.prompt,
-              nextQueuedItem.images, undefined, nextQueuedItem.a2uiEnabled === true);
-          }, 80);
-        }
+      if (nextQueuedItem && target) {
+        setTimeout(() => {
+          void get().sendPrompt(target.groupId, target.tabId, target.state, nextQueuedItem.prompt,
+            nextQueuedItem.images, undefined, nextQueuedItem.a2uiEnabled === true);
+        }, 80);
       }
     }
   },

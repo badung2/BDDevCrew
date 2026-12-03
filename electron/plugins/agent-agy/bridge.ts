@@ -24,12 +24,16 @@ import { AgyQuotaService, buildAgySpawnEnv, resolveAgyBinary } from './quota';
 import { prepareAgySubagentConfig, type SubagentAssets } from '../subagentIsolation';
 import {
   analyzeSingleSession,
+  readTailMetrics,
   registerOwnSession,
   resolveTranscriptPath,
   watchSingleSession,
 } from './transcript';
 
 const CLI_ONLY_SLASH_RE = /^\/(usage|help|changelog)\b/i;
+const VERIFICATION_REQUIRED_RE = /^Verification Required(?:[.!]?(?:$|\s)|:)/i;
+const VERIFICATION_REQUIRED_ERROR = 'Antigravity에서 계정 검증을 완료한 뒤 다시 보내세요.';
+const ACP_FAILED_STOPS = new Set(['refusal', 'max_tokens', 'max_turn_requests', 'cancelled']);
 const AUTH_REQUIRED_RE = /authentication required|not logged in|please sign in|unauthenticated/i;
 
 const DEFAULT_ACP_AUTH_METHODS: Array<{ id: string; label: string; description?: string }> = [
@@ -219,6 +223,7 @@ interface TabSessionBinding {
   inTurn: boolean;
   turnToken: number;
   activePromptPromise: Promise<void> | null;
+  verificationCandidate?: string;
   cancelledByUser: boolean;
   hasActiveWatcher: boolean;
   emittedToolIds: Set<string>;
@@ -767,6 +772,7 @@ export class AgyPluginBridge {
     binding.mode = effectiveMode;
     binding.inTurn = true;
     binding.cancelledByUser = false;
+    binding.verificationCandidate = '';
     binding.emittedToolIds.clear();
 
     // Live model switch with ZERO worker restart
@@ -803,6 +809,7 @@ export class AgyPluginBridge {
 
     // Fire `session/prompt` asynchronously — return `{ ok: true }` right away so UI streams live!
     const activeBinding = binding;
+    const requestedAt = Math.floor(Date.now() / 1000) * 1000;
     const promptPromise = this.sendRequest(daemon, 'session/prompt', {
       sessionId: activeBinding.sessionId,
       prompt: contentBlocks,
@@ -825,13 +832,19 @@ export class AgyPluginBridge {
           this.emit({ type: 'metrics', tabSessionId: activeBinding.tabSessionId, metrics });
         }
 
-        const isCancelled = activeBinding.cancelledByUser || stopReason === 'cancelled';
-        this.emit({
-          type: 'done',
-          tabSessionId: activeBinding.tabSessionId,
-          exitCode: 0,
-          error: isCancelled ? undefined : undefined,
-        });
+        const isCancelled = activeBinding.cancelledByUser;
+        const verificationText = VERIFICATION_REQUIRED_RE.test(activeBinding.verificationCandidate?.trimStart() ?? '');
+        const transcriptPath = !isCancelled && verificationText ? resolveTranscriptPath(activeBinding.sessionId) : null;
+        const transcript = transcriptPath ? readTailMetrics(transcriptPath) : undefined;
+        const requestAt = transcript?.latestUserRequestAt ?? 0;
+        const verificationRequired = verificationText && (stopReason === 'refusal' ||
+          (requestAt >= requestedAt && (transcript?.latestAssistantResponseAt ?? 0) < requestAt));
+        const error = isCancelled ? undefined : verificationRequired ? VERIFICATION_REQUIRED_ERROR
+          : ACP_FAILED_STOPS.has(stopReason) ? 'Antigravity가 응답을 완료하지 못했습니다.' : undefined;
+        const safeStop = stopReason === 'end_turn' || ACP_FAILED_STOPS.has(stopReason)
+          ? stopReason : stopReason ? 'other' : 'missing';
+        console.info('[agent-agy] ACP prompt result', { stopReason: safeStop, outcome: isCancelled ? 'cancelled' : verificationRequired ? 'verification_required' : error ? 'failed' : 'completed' });
+        this.emit({ type: 'done', tabSessionId: activeBinding.tabSessionId, exitCode: error ? 1 : 0, error });
       })
       .catch((err) => {
         if (activeBinding.turnToken !== myTurnToken || !activeBinding.inTurn) return;
@@ -839,9 +852,11 @@ export class AgyPluginBridge {
         this.cancelPendingPermissionsForTab(activeBinding.tabSessionId);
 
         const msg = err instanceof Error ? err.message : String(err);
-        const isCancelled =
-          activeBinding.cancelledByUser || /cancel/i.test(msg);
-        const needsAuth = !isCancelled && isAuthRequiredError(msg);
+        const isCancelled = activeBinding.cancelledByUser;
+        const verificationRequired = !isCancelled && VERIFICATION_REQUIRED_RE.test(msg.trim());
+        const needsAuth = !isCancelled && !verificationRequired && isAuthRequiredError(msg);
+        const code = err && typeof err === 'object' && 'code' in err && Number.isSafeInteger(err.code) ? err.code : undefined;
+        console.info('[agent-agy] ACP prompt error', { code, outcome: isCancelled ? 'cancelled' : verificationRequired ? 'verification_required' : needsAuth ? 'auth_required' : 'failed' });
 
         const metrics = analyzeSingleSession(
           activeBinding.sessionId,
@@ -855,7 +870,7 @@ export class AgyPluginBridge {
           type: 'done',
           tabSessionId: activeBinding.tabSessionId,
           exitCode: isCancelled ? 0 : 1,
-          error: isCancelled || needsAuth ? undefined : msg,
+          error: isCancelled ? undefined : verificationRequired ? VERIFICATION_REQUIRED_ERROR : needsAuth ? 'Antigravity에 로그인한 뒤 다시 보내세요.' : msg || 'Antigravity가 응답을 완료하지 못했습니다.',
         });
         if (needsAuth) {
           this.emitAuthRequired(activeBinding.tabSessionId);
@@ -1126,7 +1141,7 @@ export class AgyPluginBridge {
         const errObj = msg.error as Record<string, unknown>;
         const errMsg =
           typeof errObj.message === 'string' ? errObj.message : JSON.stringify(errObj);
-        pending.reject(new Error(errMsg));
+        pending.reject(Object.assign(new Error(errMsg), { code: Number.isSafeInteger(errObj.code) ? errObj.code : undefined }));
       } else {
         pending.resolve(msg.result);
       }
@@ -1314,10 +1329,15 @@ export class AgyPluginBridge {
           : null;
       const text = typeof content?.text === 'string' ? content.text : '';
       if (text) {
+        if (binding.verificationCandidate !== undefined) {
+          const candidate = binding.verificationCandidate + text;
+          binding.verificationCandidate = candidate.trimStart().slice(0, 64);
+        }
         this.emit({ type: 'text_delta', tabSessionId, delta: text });
         return;
       }
       if (content?.type === 'image') {
+        binding.verificationCandidate = undefined;
         const uri = typeof content.uri === 'string' ? content.uri.trim() : '';
         const data = typeof content.data === 'string' ? content.data.trim() : '';
         const mimeType = typeof content.mimeType === 'string' ? content.mimeType.trim() : '';

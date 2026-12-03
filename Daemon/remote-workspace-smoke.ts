@@ -75,6 +75,19 @@ async function main() {
     assert.deepEqual(merged.map((message) => message.text), ['same', 'missed', 'unsaved']);
     assert.deepEqual(merged[0].images, fromLocal.images);
     assert.deepEqual(mergeRemoteHistory([optimistic], []), [optimistic]);
+    const savedTurn = { ...onHostLater, providerTurnId: 'codex-turn-1', text: '<title>Heading</title>\n\nAnswer' };
+    const streamedTurn = { ...savedTurn, id: 'local-answer', createdAt: savedTurn.createdAt + 1, text: 'Answer' };
+    assert.deepEqual(mergeRemoteHistory([fromLocal, streamedTurn], [fromHost, savedTurn]).map((message) => message.id),
+      [fromHost.id, savedTurn.id]);
+    const nextTurn = { ...streamedTurn, providerTurnId: 'codex-turn-2', text: savedTurn.text };
+    assert.deepEqual(mergeRemoteHistory([fromLocal, nextTurn], [fromHost, savedTurn]).map((message) => message.id),
+      [fromHost.id, savedTurn.id, nextTurn.id]);
+    const liveStream = { id: 'local-live', role: 'assistant' as const, createdAt: 102_000, text: 'streaming once', streaming: true };
+    const remoteInProgress = { id: 'turn-live', providerTurnId: 'codex-live', role: 'assistant' as const, createdAt: 101_900, text: 'streaming once', streaming: true };
+    const mergedLive = mergeRemoteHistory([fromLocal, liveStream], [fromHost, remoteInProgress]);
+    assert.equal(mergedLive.length, 2);
+    assert.equal(mergedLive[1].streaming, true);
+    assert.equal(mergedLive[1].text, 'streaming once');
 
     const test = http.createServer((req, res) => {
       if (req.url === '/redirect') { res.writeHead(302, { Location: '/ok' }); res.end(); return; }

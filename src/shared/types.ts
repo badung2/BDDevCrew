@@ -105,6 +105,7 @@ export type ChatBlock =
   | { id: string; type: 'plan'; text: string };
 
 export interface ChatMessage {
+  providerTurnId?: string;
   id: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
@@ -292,7 +293,7 @@ export type AgyEvent =
     }
   | { type: 'auth_cleared'; adapterId?: string; tabSessionId?: string }
   | { type: 'metrics'; adapterId?: string; tabSessionId: string; metrics: SessionMetrics }
-  | { type: 'done'; adapterId?: string; tabSessionId: string; exitCode: number; error?: string };
+  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; exitCode: number; error?: string };
 
 export type AgentEvent = AgyEvent;
 

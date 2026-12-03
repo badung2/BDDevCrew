@@ -482,6 +482,64 @@ async function run() {
     const cleanOut = await callMcp('agent_manage', { action: 'cleanup' });
     assert.equal(cleanOut.ok, true);
 
+    // Verify lead mode ceiling (plan/strict), active-turn downgrade restart, and daemon-restart safe fallback
+    const modeLead = { tabSessionId: 'lead-mode-test', adapterId: 'agent-claude', cwd: tmpRoot, model: 'claude-sonnet-4-6', effort: 'medium', mode: 'auto' };
+    orch.registerLeadTurn(modeLead);
+    const t1Out = JSON.parse(await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'auto' }, { type: 'spawn', agent: 'worker', tag: 'mode-sync', prompt: 'Turn 1' }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dispatched.at(-1).req.mode, 'auto');
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: t1Out.task_id, adapterId: dispatched.at(-1).id, exitCode: 0 });
+    orch.registerLeadTurn({ ...modeLead, mode: 'turbo' });
+    await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'turbo' }, { type: 'send', tag: 'mode-sync', message: 'Turn 2 after turbo' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dispatched.at(-1).req.mode, 'turbo');
+    // Active turn crew MCP revocation (same turbo mode) must also cancel and restart with updated MCP list
+    const cancelMcpBefore = cancelled.length;
+    store.saveAgent({ id: 'worker', allowedCrewMcps: [] });
+    const mcpRevokeOut = JSON.parse(await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'turbo' }, { type: 'send', tag: 'mode-sync', message: 'After MCP revoked' }));
+    assert.equal(mcpRevokeOut.status, 'restarted');
+    assert.equal(cancelled.length, cancelMcpBefore + 1);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(dispatched.at(-1).req.crewMcps, []);
+    store.saveAgent({ id: 'worker', allowedCrewMcps: [allowedMcp.id] });
+    // Active turn permission downgrade (turbo -> plan) cancels active turn and restarts under plan + readOnlyGuard
+    const cancelBefore = cancelled.length;
+    orch.registerLeadTurn({ ...modeLead, mode: 'plan' });
+    const downOut = JSON.parse(await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'plan' }, { type: 'send', tag: 'mode-sync', message: 'Downgrade active turn' }));
+    assert.equal(downOut.status, 'restarted');
+    assert.equal(cancelled.length, cancelBefore + 1);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dispatched.at(-1).req.mode, 'plan');
+    assert.equal(dispatched.at(-1).req.readOnlyGuard, true);
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: t1Out.task_id, adapterId: dispatched.at(-1).id, exitCode: 0 });
+    // Lead plan & strict act as ceilings even for read-write agents
+    store.saveAgent({ id: 'maintainer', harnessId: 'agent-codex', model: 'gpt-5.4', effort: 'low', permission: 'read-write', enabled: true });
+    const rwPlanOut = JSON.parse(await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'plan' }, { type: 'spawn', agent: 'maintainer', tag: 'rw-plan', prompt: 'Plan ceiling' }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dispatched.at(-1).req.mode, 'plan');
+    assert.equal(dispatched.at(-1).req.readOnlyGuard, true);
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: rwPlanOut.task_id, adapterId: dispatched.at(-1).id, exitCode: 0 });
+    orch.registerLeadTurn({ ...modeLead, mode: 'strict' });
+    const rwStrictOut = JSON.parse(await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'strict' }, { type: 'spawn', agent: 'maintainer', tag: 'rw-strict', prompt: 'Strict ceiling' }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dispatched.at(-1).req.mode, 'strict');
+    assert.equal(dispatched.at(-1).req.readOnlyGuard, false);
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: rwStrictOut.task_id, adapterId: dispatched.at(-1).id, exitCode: 0 });
+    // Simulated daemon restart (no in-memory lead context): user-direct resume clamps saved turbo/accept-edits to strict
+    store.upsertSubagentRun({
+      id: 'run-restarted-1', parentSessionId: 'lead-unknown-after-restart', parentAdapterId: 'agent-claude',
+      agentId: 'worker', agentName: 'Worker', tag: 'restarted-tag', harnessId: 'agent-codex', model: 'gpt-5.4', effort: 'low',
+      permissionMode: 'turbo', cwd: tmpRoot, briefSummary: 'old turbo run', status: 'done', stage: 'done',
+      startedAt: Date.now() - 1000, updatedAt: Date.now() - 500, endedAt: Date.now() - 500,
+    });
+    const directRestart = await orch.sendUserDirect('run-restarted-1', 'Continue safely after restart', false);
+    assert.equal(directRestart.ok, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dispatched.at(-1).req.mode, 'strict');
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: 'run-restarted-1', adapterId: dispatched.at(-1).id, exitCode: 0 });
+    orch.deleteRunsForParent('lead-unknown-after-restart');
+    orch.deleteRunsForParent('lead-mode-test');
+
     // Cascade delete when main Lead session is removed
     orch.deleteRunsForParent('lead-smoke');
     assert.equal(store.listSubagentRuns('lead-smoke').length, 0);

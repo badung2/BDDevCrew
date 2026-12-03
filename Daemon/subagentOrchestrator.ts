@@ -31,6 +31,7 @@ interface LiveRun {
   pendingQueue: Array<{ message: string; origin: 'lead' | 'user-direct' }>;
   pendingApproval: PermissionPrompt | null;
   pendingQuestion: QuestionPrompt | null;
+  lastPolicyFingerprint?: string;
   liveMessages: ChatMessage[];
 }
 
@@ -164,9 +165,38 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     return n;
   }
 
+  function permissionRank(mode: ChatMode): number {
+    switch (mode) {
+      case 'plan': return 0;
+      case 'strict': return 1;
+      case 'accept-edits': return 2;
+      case 'auto': return 3;
+      case 'turbo': return 4;
+      default: return 1;
+    }
+  }
+
+  function fallbackLeadModeAfterRestart(savedMode: ChatMode): ChatMode {
+    return savedMode === 'plan' ? 'plan' : 'strict';
+  }
+
   function resolveEffectiveMode(leadMode: ChatMode, agentPermission: string): { mode: ChatMode; readOnlyGuard: boolean } {
-    if (agentPermission === 'read') return { mode: 'plan', readOnlyGuard: true };
+    if (agentPermission === 'read' || leadMode === 'plan') return { mode: 'plan', readOnlyGuard: true };
     return { mode: leadMode, readOnlyGuard: false };
+  }
+
+  function policyFingerprint(mode: ChatMode, readOnlyGuard: boolean, agentDef: WorkflowAgent | null | undefined): string {
+    return JSON.stringify([
+      mode,
+      readOnlyGuard,
+      agentDef?.permission ?? 'inherit',
+      agentDef?.allowedCrewMcps ?? [],
+      agentDef?.allowedCrewSkills ?? [],
+      agentDef?.allowedMcps ?? [],
+      agentDef?.allowedSkills ?? [],
+      agentDef?.allowedPlugins ?? [],
+      agentDef?.disallowedTools ?? [],
+    ]);
   }
 
   async function dispatchSubagentTurn(live: LiveRun, prompt: string, origin: 'lead' | 'user-direct', userInstruction?: string): Promise<void> {
@@ -181,7 +211,12 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
     const agentDef = deps.store.getAgent(live.record.agentId);
     const systemPromptAppend = agentDef ? composeSubagentPrompt(agentDef) : undefined;
-    const readOnlyGuard = agentDef?.permission === 'read';
+    const parentLead = leads.get(live.record.parentSessionId);
+    const baseLeadMode = parentLead?.mode ?? fallbackLeadModeAfterRestart(live.record.permissionMode);
+    const effectivePerm = resolveEffectiveMode(baseLeadMode, agentDef?.permission ?? 'inherit');
+    live.record.permissionMode = effectivePerm.mode;
+    const readOnlyGuard = effectivePerm.readOnlyGuard;
+    live.lastPolicyFingerprint = policyFingerprint(effectivePerm.mode, readOnlyGuard, agentDef);
     live.pendingOrigin = origin;
     live.pendingUserInstruction = userInstruction;
     live.currentText = '';
@@ -273,11 +308,22 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
 
     if (existingLive) {
+      const existingAgentDef = deps.store.getAgent(existingLive.record.agentId);
+      const prevMode = existingLive.record.permissionMode;
+      const refreshedPerm = resolveEffectiveMode(ctx.permissionMode, existingAgentDef?.permission ?? 'inherit');
+      const nextFp = policyFingerprint(refreshedPerm.mode, refreshedPerm.readOnlyGuard, existingAgentDef);
+      const policyChanged = Boolean(existingLive.lastPolicyFingerprint && existingLive.lastPolicyFingerprint !== nextFp);
       if (isActiveSubagentStatus(existingLive.record.status)) {
+        if (permissionRank(refreshedPerm.mode) < permissionRank(prevMode) || policyChanged) {
+          await cancelRun(existingLive.record.id);
+          existingLive.record.permissionMode = refreshedPerm.mode;
+          void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
+          return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'restarted' });
+        }
         const adapter = deps.getAdapter(existingLive.record.harnessId);
-        if (adapter?.capabilities.steering) {
-          const agentDef = deps.store.getAgent(existingLive.record.agentId);
-          void adapter.sendPrompt({
+        if (adapter?.capabilities.steering && refreshedPerm.mode === prevMode) {
+          const agentDef = existingAgentDef;
+          const steerRes = await Promise.resolve(adapter.sendPrompt({
             tabSessionId: existingLive.record.id,
             externalSessionId: existingLive.record.externalSessionId || null,
             agyConversationId: existingLive.record.externalSessionId || null,
@@ -285,20 +331,29 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             cwd: existingLive.record.cwd,
             model: existingLive.record.model,
             effort: existingLive.record.effort || 'default',
-            mode: existingLive.record.permissionMode,
+            mode: refreshedPerm.mode,
             isSubagent: true,
-            readOnlyGuard: agentDef?.permission === 'read',
+            readOnlyGuard: refreshedPerm.readOnlyGuard,
             systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
             allowedMcps: agentDef?.allowedMcps,
             allowedSkills: agentDef?.allowedSkills,
             allowedPlugins: agentDef?.allowedPlugins,
             ...crewPromptOptions(agentDef),
-          });
-          return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered' });
+          }));
+          if (!steerRes || steerRes.ok) {
+            existingLive.record.permissionMode = refreshedPerm.mode;
+            return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered' });
+          }
+          if (!isActiveSubagentStatus(existingLive.record.status)) {
+            existingLive.record.permissionMode = refreshedPerm.mode;
+            void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
+            return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'resumed' });
+          }
         }
         existingLive.pendingQueue.push({ message: fullPrompt, origin: 'lead' });
         return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'queued', queueDepth: existingLive.pendingQueue.length });
       }
+      existingLive.record.permissionMode = refreshedPerm.mode;
       void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
       return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'resumed' });
     }
@@ -536,11 +591,20 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const adapter = deps.getAdapter(live.record.harnessId);
     if (!adapter) return { ok: false, mode: 'none', error: '해당 하네스가 비활성화되어 있습니다.' };
     if (isActiveSubagentStatus(live.record.status)) {
-      if (adapter.capabilities.steering && !interrupt) {
-        const agentDef = deps.store.getAgent(live.record.agentId);
-        live.pendingOrigin = 'user-direct';
-        live.pendingUserInstruction = text;
-        live.liveMessages.push({ id: `u-${Date.now()}`, role: 'user', text, createdAt: Date.now() });
+      const agentDef = deps.store.getAgent(live.record.agentId);
+      const parentLead = leads.get(live.record.parentSessionId);
+      const prevMode = live.record.permissionMode;
+      const baseLeadMode = parentLead?.mode ?? fallbackLeadModeAfterRestart(prevMode);
+      const directPerm = resolveEffectiveMode(baseLeadMode, agentDef?.permission ?? 'inherit');
+      const directFp = policyFingerprint(directPerm.mode, directPerm.readOnlyGuard, agentDef);
+      const directPolicyChanged = Boolean(live.lastPolicyFingerprint && live.lastPolicyFingerprint !== directFp);
+      if (permissionRank(directPerm.mode) < permissionRank(prevMode) || directPolicyChanged) {
+        await cancelRun(runId);
+        live.record.permissionMode = directPerm.mode;
+        void dispatchSubagentTurn(live, text, 'user-direct', text);
+        return { ok: true, mode: 'interrupted_resumed' };
+      }
+      if (adapter.capabilities.steering && !interrupt && directPerm.mode === prevMode) {
         const steerRes = await Promise.resolve(adapter.sendPrompt({
           tabSessionId: runId,
           externalSessionId: live.record.externalSessionId || null,
@@ -549,16 +613,27 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           cwd: live.record.cwd,
           model: live.record.model,
           effort: live.record.effort || 'default',
-          mode: live.record.permissionMode,
+          mode: directPerm.mode,
           isSubagent: true,
-          readOnlyGuard: agentDef?.permission === 'read',
+          readOnlyGuard: directPerm.readOnlyGuard,
           systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
           allowedMcps: agentDef?.allowedMcps,
           allowedSkills: agentDef?.allowedSkills,
           allowedPlugins: agentDef?.allowedPlugins,
           ...crewPromptOptions(agentDef),
         }));
-        if (steerRes && !steerRes.ok) return { ok: false, mode: 'none', error: steerRes.error || '추가 명령 전달에 실패했습니다.' };
+        if (steerRes && !steerRes.ok) {
+          if (!isActiveSubagentStatus(live.record.status)) {
+            live.record.permissionMode = directPerm.mode;
+            void dispatchSubagentTurn(live, text, 'user-direct', text);
+            return { ok: true, mode: 'resumed' };
+          }
+          live.pendingQueue.push({ message: text, origin: 'user-direct' });
+          return { ok: true, mode: 'queued' };
+        }
+        live.pendingOrigin = 'user-direct';
+        live.pendingUserInstruction = text;
+        live.liveMessages.push({ id: `u-${Date.now()}`, role: 'user', text, createdAt: Date.now() });
         return { ok: true, mode: 'steered' };
       }
       if (interrupt) {

@@ -390,7 +390,8 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         const liveSteps = (liveTurn?.steps && liveTurn.steps.length > 0 ? liveTurn.steps : undefined) ?? carriedSteps;
         const liveFocus = liveTurn?.focus ?? carriedFocus;
         const last = nextList[nextList.length - 1];
-        if (last && last.role === 'assistant') {
+        const canResumeAssistant = Boolean(last && last.role === 'assistant' && (last.streaming || last.endedAt == null));
+        if (last && canResumeAssistant) {
           const blocks = liveSteps ? upsertSingleStepsBlock(last.blocks, liveSteps) : last.blocks;
           nextList[nextList.length - 1] = {
             ...last,
@@ -1206,7 +1207,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
         let last = list[list.length - 1];
-        if (!last || last.role !== 'assistant') {
+        if (!last || last.role !== 'assistant' || (!last.streaming && last.endedAt != null)) {
           last = {
             id: uid('a'),
             role: 'assistant',
@@ -1246,7 +1247,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
         let last = list[list.length - 1];
-        if (!last || last.role !== 'assistant') {
+        if (!last || last.role !== 'assistant' || (!last.streaming && last.endedAt != null)) {
           last = {
             id: uid('a'),
             role: 'assistant',
@@ -1307,7 +1308,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
         let last = list[list.length - 1];
-        if (!last || last.role !== 'assistant') {
+        if (!last || last.role !== 'assistant' || (!last.streaming && last.endedAt != null)) {
           last = {
             id: uid('a'),
             role: 'assistant',
@@ -1399,6 +1400,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             ? {
                 ...m,
                 streaming: false,
+                ...(ev.providerTurnId && m.role === 'assistant' ? { providerTurnId: ev.providerTurnId } : {}),
                 focus: undefined,
                 endedAt: now,
                 tools: m.tools?.map((t) =>

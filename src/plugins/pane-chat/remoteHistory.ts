@@ -73,19 +73,42 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   if (!local.length) return history;
   if (!history.length) return local;
   const localById = new Map(local.map((message) => [message.id, message]));
+  const localByTurn = new Map(local.flatMap((message) =>
+    message.role === 'assistant' && message.providerTurnId ? [[message.providerTurnId, message] as const] : []));
   const represented = new Set<ChatMessage>();
   // Transcript and live UI can use different message IDs; pair equal turns from the newest end.
   const recent = local.filter((message) => !message.streaming).slice(-256).reverse()
     .map((message) => ({ message, text: comparableText(message) }));
   const combined = [...history].reverse().map((saved) => {
     const savedText = comparableText(saved);
-    const existing = localById.get(saved.id) ?? recent.find(({ message, text }) =>
+    const sameTurn = saved.role === 'assistant' && saved.providerTurnId ? localByTurn.get(saved.providerTurnId) : undefined;
+    const liveStreamingMatch = saved.role === 'assistant' && saved.streaming
+      ? [...local].reverse().find((message) => !represented.has(message) && message.role === 'assistant' && message.streaming)
+      : undefined;
+    const existing = sameTurn ?? localById.get(saved.id) ?? liveStreamingMatch ?? recent.find(({ message, text }) =>
       !represented.has(message) && message.role === saved.role && text === savedText &&
+      (!message.providerTurnId || !saved.providerTurnId || message.providerTurnId === saved.providerTurnId) &&
       Math.abs(message.createdAt - saved.createdAt) <= 120000)?.message;
     if (!existing) return saved;
     represented.add(existing);
+    if (saved.streaming && existing.streaming) {
+      const preferLocal = (existing.text?.length ?? 0) > (saved.text?.length ?? 0)
+        || (existing.blocks?.length ?? 0) > (saved.blocks?.length ?? 0);
+      const primary = preferLocal ? existing : saved;
+      const secondary = preferLocal ? saved : existing;
+      return {
+        ...secondary, ...primary,
+        id: existing.id,
+        providerTurnId: saved.providerTurnId ?? existing.providerTurnId,
+        streaming: true,
+        ...(primary.blocks?.length ? {} : { blocks: secondary.blocks }),
+        ...(primary.tools?.length ? {} : { tools: secondary.tools }),
+        ...(primary.subagents?.length ? {} : { subagents: secondary.subagents }),
+        ...(primary.images?.length ? {} : { images: secondary.images }),
+      };
+    }
     return {
-      ...existing, ...saved, streaming: false,
+      ...existing, ...saved, streaming: Boolean(saved.streaming),
       ...(saved.blocks?.length ? {} : { blocks: existing.blocks }),
       ...(saved.tools?.length ? {} : { tools: existing.tools }),
       ...(saved.subagents?.length ? {} : { subagents: existing.subagents }),

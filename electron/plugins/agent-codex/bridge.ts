@@ -31,6 +31,7 @@ import {
 } from '../../../src/shared/agentProtocol';
 import { FALLBACK_CODEX_MODELS, type CodexPluginConfig } from '../../../src/plugins/agent-codex/types';
 import { TextDeltaCoalescer } from '../agent-core/textDeltaCoalescer';
+import { AgentMessageStreamGuard } from './agentMessageStreamGuard';
 import type { CodexQuotaService } from './quota';
 import {
   buildCodexSpawnEnv,
@@ -149,14 +150,17 @@ interface ActiveThreadState {
   activeTurnId: string | null;
   pendingTurnStart: boolean;
   interrupting: boolean;
+  turnCompletedWaiters: Array<() => void>;
   overloadRetries: number;
   emittedFinalTexts: Set<string>;
+  messageGuard: AgentMessageStreamGuard;
   activeToolIds: Set<string>;
   fileChangeCache: Map<string, RawFileChange[]>; // itemId -> changes (needed by requestApproval!)
   sessionAllowance: Set<string>;
   readOnlyGuard?: boolean;
   bashBlocked: boolean;
   editBlocked: boolean;
+  crewMcpNames: Set<string>;
   retryPolicies?: Pick<CodexPolicyMapping, 'approvalPolicy' | 'approvalsReviewer' | 'sandboxPolicy'>;
   latestErrorText: string | null;
   tokenBaseline: TokenBaseline | null;
@@ -363,6 +367,8 @@ export class CodexPluginBridge {
           if (state.activeTurnId || state.pendingTurnStart) {
             state.activeTurnId = null;
             state.pendingTurnStart = false;
+            state.interrupting = false;
+            this.flushTurnCompletedWaiters(state);
             this.emit({
               type: 'done',
               adapterId: ADAPTER_ID,
@@ -591,6 +597,7 @@ export class CodexPluginBridge {
           path?: string | null;
           turns?: Array<{
             id?: string;
+            status?: string;
             startedAt?: number;
             completedAt?: number | null;
             items?: Array<Record<string, unknown>>;
@@ -606,6 +613,7 @@ export class CodexPluginBridge {
         const tools: ToolCallItem[] = [];
         let assistantText = '';
         let thinkingText = '';
+        let lastTextInSegment: string | null = null;
 
         for (const item of turn.items || []) {
           const iType = String(item.type || '');
@@ -625,6 +633,8 @@ export class CodexPluginBridge {
               });
             }
           } else if (iType === 'agentMessage' && typeof item.text === 'string' && item.text) {
+            if (lastTextInSegment === item.text) continue;
+            lastTextInSegment = item.text;
             assistantText = assistantText ? `${assistantText}\n\n${item.text}` : item.text;
             blocks.push({ id: String(item.id || `tx-${blocks.length}`), type: 'text', text: item.text });
           } else if (iType === 'reasoning') {
@@ -635,7 +645,8 @@ export class CodexPluginBridge {
               thinkingText += txt;
               blocks.push({ id: String(item.id || `th-${blocks.length}`), type: 'thinking', text: txt, startedAt: ts, endedAt: ts });
             }
-          } else if (iType === 'commandExecution' || iType === 'fileChange' || iType === 'mcpToolCall' || iType === 'webSearch') {
+          } else if (iType === 'commandExecution' || iType === 'fileChange' || iType === 'mcpToolCall' || iType === 'dynamicToolCall' || iType === 'webSearch') {
+            lastTextInSegment = null;
             const tc = this.buildToolCallItem(item, 'done');
             tools.push(tc);
             blocks.push({ id: `tb-${tc.id}`, type: 'tool', tool: tc });
@@ -643,15 +654,17 @@ export class CodexPluginBridge {
         }
 
         if (blocks.length > 0) {
+          const isInProgress = turn.status === 'inProgress';
           messages.push({
             id: String(turn.id || `a-${messages.length}`),
+            providerTurnId: turn.id,
             role: 'assistant',
             text: assistantText,
             thinking: thinkingText || undefined,
             tools: tools.length > 0 ? tools : undefined,
             blocks,
             createdAt: ts,
-            endedAt: completedAt,
+            ...(isInProgress ? { streaming: true } : { endedAt: completedAt }),
           });
         }
       }
@@ -698,20 +711,49 @@ export class CodexPluginBridge {
     return true;
   }
 
+  private flushTurnCompletedWaiters(state: ActiveThreadState): void {
+    if (!state.turnCompletedWaiters.length) return;
+    const waiters = state.turnCompletedWaiters.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
   async cancelTurn(tabSessionId: string): Promise<void> {
     const state = this.tabToThread.get(tabSessionId);
-    if (!state || !state.activeTurnId) return;
+    if (!state || (!state.activeTurnId && !state.pendingTurnStart)) return;
     state.interrupting = true;
-    const turnKey = `${tabSessionId}::${state.activeTurnId}`;
+    const activeId = state.activeTurnId;
+    const turnKey = `${tabSessionId}::${activeId || 'turn'}`;
     this.textCoalescer.flushTurn(turnKey);
     this.thinkingCoalescer.flushTurn(turnKey);
+    const waitForDone = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        const idx = state.turnCompletedWaiters.indexOf(done);
+        if (idx >= 0) state.turnCompletedWaiters.splice(idx, 1);
+        resolve();
+      }, 3000);
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      state.turnCompletedWaiters.push(done);
+    });
     try {
       const client = this.getClient();
-      if (client.isAlive) {
-        await client.request('turn/interrupt', { threadId: state.threadId, turnId: state.activeTurnId }, 10_000);
+      if (client.isAlive && activeId) {
+        await client.request('turn/interrupt', { threadId: state.threadId, turnId: activeId }, 10_000);
       }
     } catch {
       // ignore interrupt errors
+    }
+    if (state.activeTurnId || state.pendingTurnStart) {
+      await waitForDone;
+    }
+    if (state.activeTurnId || state.pendingTurnStart) {
+      state.activeTurnId = null;
+      state.pendingTurnStart = false;
+      state.interrupting = false;
+      state.messageGuard.reset();
+      this.flushTurnCompletedWaiters(state);
     }
   }
 
@@ -735,7 +777,7 @@ export class CodexPluginBridge {
       policies.sandboxPolicy = { type: 'readOnly' };
       policies.approvalsReviewer = 'user';
     }
-    const autoApproveCrewMcps = effectiveMode === 'turbo' && !req.isSubagent && !req.readOnlyGuard && !editBlocked;
+    const autoApproveCrewMcps = effectiveMode === 'turbo' && !req.readOnlyGuard && !editBlocked;
     const activeCrewMcps = (req.crewMcps ?? []).filter(({ name }) => name.trim().toLowerCase() !== 'crew_orchestrator');
     const mcpPrompt = activeCrewMcps.length ? [
       '# 사용 가능한 크루 MCP',
@@ -773,8 +815,9 @@ export class CodexPluginBridge {
         req.systemPromptAppend, req.readOnlyGuard, disallowedTools, req.crewMcps, req.crewSkills, autoApproveCrewMcps,
         req.crewMcpBridgePath, req.crewMcpUrl, req.crewMcpToken, cwd]);
       const isolationChanged = state && state.isolationKey !== subagentKey;
-      if (isolationChanged && state && (state.activeTurnId || state.pendingTurnStart)) {
-        return { ok: false, error: 'Cannot change subagent isolation while a Codex turn is active.' };
+      const modeChanged = Boolean(state && state.mode !== effectiveMode);
+      if ((isolationChanged || modeChanged) && state && (state.activeTurnId || state.pendingTurnStart)) {
+        return { ok: false, error: 'Cannot change permission mode or subagent isolation while a Codex turn is active.' };
       }
 
       // Steer active turn if user sent message while already running
@@ -885,12 +928,15 @@ export class CodexPluginBridge {
           readOnlyGuard: req.readOnlyGuard,
           bashBlocked,
           editBlocked,
+          crewMcpNames: new Set(activeCrewMcps.map((m) => m.name)),
           model: resolvedModel,
           activeTurnId: null,
           pendingTurnStart: false,
           interrupting: false,
+          turnCompletedWaiters: [],
           overloadRetries: 0,
           emittedFinalTexts: new Set(),
+          messageGuard: new AgentMessageStreamGuard(),
           activeToolIds: new Set(),
           fileChangeCache: new Map(),
           sessionAllowance: new Set(),
@@ -938,6 +984,7 @@ export class CodexPluginBridge {
       state.interrupting = false;
       state.overloadRetries = 0;
       state.emittedFinalTexts.clear();
+      state.messageGuard.reset();
       state.activeToolIds.clear();
       state.latestErrorText = null;
 
@@ -1131,8 +1178,11 @@ export class CodexPluginBridge {
 
     if (method === 'turn/started') {
       const turn = params.turn as Record<string, unknown> | undefined;
-      if (typeof turn?.id === 'string' && turn.id) {
-        state.activeTurnId = turn.id;
+      const nextTurnId = typeof turn?.id === 'string' && turn.id ? turn.id : null;
+      if (nextTurnId && state.activeTurnId !== nextTurnId) {
+        this.textCoalescer.flushTurn(`${state.tabSessionId}::turn`);
+        this.thinkingCoalescer.flushTurn(`${state.tabSessionId}::turn`);
+        state.activeTurnId = nextTurnId;
       }
       state.pendingTurnStart = false;
       return;
@@ -1141,7 +1191,8 @@ export class CodexPluginBridge {
     if (method === 'item/agentMessage/delta') {
       const delta = typeof params.delta === 'string' ? params.delta : '';
       const itemId = String(params.itemId || 'msg');
-      if (delta) this.textCoalescer.append(turnKey, itemId, delta);
+      const safeDelta = state.messageGuard.onDelta(itemId, delta);
+      if (safeDelta) this.textCoalescer.append(turnKey, itemId, safeDelta);
       return;
     }
 
@@ -1216,6 +1267,8 @@ export class CodexPluginBridge {
         iType === 'dynamicToolCall' ||
         iType === 'webSearch'
       ) {
+        const heldText = state.messageGuard.onToolBoundary();
+        if (heldText) this.textCoalescer.append(turnKey, '__boundary__', heldText);
         this.textCoalescer.flushTurn(turnKey);
         this.thinkingCoalescer.flushTurn(turnKey);
         state.activeToolIds.add(itemId);
@@ -1245,7 +1298,9 @@ export class CodexPluginBridge {
       if (iType === 'collabAgentToolCall') this.emitCollabAgents(state.tabSessionId, item);
 
       if (iType === 'agentMessage') {
-        this.textCoalescer.complete(turnKey, itemId);
+        const finalText = typeof item.text === 'string' ? item.text : undefined;
+        const trailing = state.messageGuard.onCompleted(itemId, finalText);
+        this.textCoalescer.complete(turnKey, itemId, trailing);
         return;
       }
 
@@ -1321,6 +1376,8 @@ export class CodexPluginBridge {
       const errObj = params.error as Record<string, unknown> | undefined;
       const errMsg = typeof errObj?.message === 'string' ? errObj.message : 'Codex 오류';
       if (params.willRetry === true) {
+        this.textCoalescer.flushTurn(turnKey);
+        state.messageGuard.onRetryError();
         this.emit({
           type: 'focus_update',
           adapterId: ADAPTER_ID,
@@ -1361,6 +1418,8 @@ export class CodexPluginBridge {
         return;
       }
 
+      const heldOnComplete = state.messageGuard.flushPending();
+      if (heldOnComplete) this.textCoalescer.append(turnKey, '__turn_end__', heldOnComplete);
       this.textCoalescer.flushTurn(turnKey);
       this.thinkingCoalescer.flushTurn(turnKey);
 
@@ -1378,8 +1437,10 @@ export class CodexPluginBridge {
         }
       }
       state.activeToolIds.clear();
+      state.messageGuard.reset();
       state.activeTurnId = null;
       state.pendingTurnStart = false;
+      this.flushTurnCompletedWaiters(state);
 
       const isFailed = status === 'failed';
       const errText = isFailed
@@ -1393,6 +1454,7 @@ export class CodexPluginBridge {
         type: 'done',
         adapterId: ADAPTER_ID,
         tabSessionId: state.tabSessionId,
+        providerTurnId: typeof turn?.id === 'string' ? turn.id : undefined,
         exitCode: isFailed ? 1 : 0,
         error: state.interrupting ? undefined : errText,
       });
@@ -1609,9 +1671,86 @@ export class CodexPluginBridge {
   ): Promise<unknown> {
     const state = this.getStateByThread(params.threadId || params.conversationId);
 
-    // 1. MCP Elicitation: return `"cancel"` when unsupported (NEVER `"decline"` — prevents permanent site block!)
+    // 1. MCP Elicitation: route empty-schema MCP tool approval prompts to BDDevCrew permission cards;
+    // scope auto/session approval strictly to identified (server, tool) pairs and block plan/read-only/edit-blocked modes.
     if (method === 'mcpServer/elicitation/request') {
-      return { action: 'cancel' };
+      const elicMode = String(params.mode || '');
+      const serverName = String(params.serverName || 'mcp');
+      const message = typeof params.message === 'string' ? params.message.trim() : '';
+      const rawSchema = params.requestedSchema as { properties?: Record<string, unknown> } | undefined;
+      const propKeys =
+        rawSchema && typeof rawSchema === 'object' && rawSchema.properties && typeof rawSchema.properties === 'object'
+          ? Object.keys(rawSchema.properties)
+          : [];
+      if (
+        !state ||
+        elicMode === 'url' ||
+        propKeys.length > 0 ||
+        state.readOnlyGuard ||
+        state.editBlocked ||
+        state.mode === 'plan'
+      ) {
+        return { action: 'cancel', content: null, _meta: null };
+      }
+      const meta = params._meta && typeof params._meta === 'object' ? (params._meta as Record<string, unknown>) : undefined;
+      const approvalKind = typeof meta?.codex_approval_kind === 'string' ? meta.codex_approval_kind : '';
+      const toolDetail =
+        typeof meta?.tool_name === 'string'
+          ? meta.tool_name.trim()
+          : typeof meta?.toolName === 'string'
+            ? meta.toolName.trim()
+            : '';
+      const identifiedTool = Boolean(toolDetail && (approvalKind === 'mcp_tool_call' || !approvalKind));
+      const allowKey = identifiedTool ? `mcp:${serverName}:${toolDetail}` : null;
+      if (
+        allowKey &&
+        ((state.mode === 'turbo' && state.crewMcpNames.has(serverName) && approvalKind === 'mcp_tool_call') ||
+          state.sessionAllowance.has(allowKey))
+      ) {
+        return { action: 'accept', content: {}, _meta: null };
+      }
+      const requestId = `codex-mcp-${String(reqId)}`;
+      const toolName = toolDetail ? `MCP: ${serverName}/${toolDetail}` : `MCP: ${serverName}`;
+      const summary = message || (toolDetail ? `${serverName}/${toolDetail} 실행 승인` : `${serverName} MCP 도구 실행 승인`);
+      const prompt: PermissionPrompt = {
+        requestId,
+        toolName,
+        title: `${toolName} 승인 요청`,
+        argsSummary: safeTruncateUtf16(summary, 180),
+        rawInput: meta ? safeTruncateUtf16(JSON.stringify(meta, null, 2), 1200) : undefined,
+        options: [
+          { optionId: 'accept', name: '허용', kind: 'allow_once' },
+          ...(allowKey ? [{ optionId: 'acceptForSession', name: '이 세션에서 이 도구 항상 허용', kind: 'allow_always' as const }] : []),
+          { optionId: 'decline', name: '거절', kind: 'reject_once' },
+          { optionId: 'cancel', name: '거절 후 중단', kind: 'reject_always' },
+        ],
+      };
+      this.emit({
+        type: 'permission_request',
+        adapterId: ADAPTER_ID,
+        tabSessionId: state.tabSessionId,
+        request: prompt,
+      });
+      const chosen = await this.awaitWithAbort<string>(
+        (resolve) => this.pendingPermissions.set(requestId, { resolve }),
+        () => {
+          this.pendingPermissions.delete(requestId);
+          this.emit({ type: 'permission_cleared', adapterId: ADAPTER_ID, tabSessionId: state.tabSessionId, requestId });
+        },
+        signal
+      );
+      this.emit({ type: 'permission_cleared', adapterId: ADAPTER_ID, tabSessionId: state.tabSessionId, requestId });
+      if (chosen === 'acceptForSession' && allowKey) {
+        state.sessionAllowance.add(allowKey);
+        return { action: 'accept', content: {}, _meta: null };
+      }
+      if (chosen === 'accept') {
+        return { action: 'accept', content: {}, _meta: null };
+      }
+      if (chosen === 'decline') {
+        return { action: 'decline', content: null, _meta: null };
+      }
+      return { action: 'cancel', content: null, _meta: null };
     }
 
     // 2. Interactive User Input Questions (`item/tool/requestUserInput`)

@@ -14,15 +14,42 @@ buildSync({ stdin: { contents: [
 ].join('\n'), resolveDir: root }, platform: 'node', format: 'cjs', bundle: true, outfile: bundle });
 const m = require(bundle);
 
+test('worktree guidance covers lead integration and worker isolation', () => {
+  const lead = m.LEAD_RULES_KO;
+  assert.match(lead, /isolation: "worktree".*auto.*읽기 전용.*작업 트리를 공유/);
+  assert.match(lead, /완료 알림에 미병합 워크트리.*cwd.*worktreePath.*브랜치.*integrator.*검수한다/);
+  assert.match(lead, /승인\(병합 가능\).*리드가.*agent_manage\(action: "merge"\).*병합·정리/);
+  for (const mode of ['swarm', 'conductor']) {
+    assert.match(m.ORCHESTRATION_TEXTS_KO[mode], /병렬 쓰기 워커.*워크트리 격리가 자동 적용/, mode);
+  }
+  const worker = m.DEFAULT_AGENTS.find((agent) => agent.id === 'worker');
+  assert.match(m.composeSubagentPrompt(worker), /워크트리 격리.*cwd.*밖의 메인 저장소를 수정하지 말고.*메인 브랜치로 직접 merge·push하지 않는다/);
+});
+
+test('integrator uses reviewer defaults and escalates unsafe merges', () => {
+  const reviewer = m.DEFAULT_AGENTS.find((agent) => agent.id === 'reviewer');
+  const integrator = m.DEFAULT_AGENTS.find((agent) => agent.id === 'integrator');
+  assert.equal(integrator.name, 'Integrator');
+  assert.equal(integrator.permission, 'read-write');
+  for (const field of ['harnessId', 'model', 'effort']) {
+    assert.equal(integrator[field], reviewer[field], field);
+  }
+  const prompt = m.composeSubagentPrompt(integrator);
+  assert.match(prompt, /cwd.*worktreePath.*브랜치.*diff·충돌 위험·테스트/);
+  assert.match(prompt, /승인\(병합 가능\).*검증 요약을 리드에게 보고/);
+  assert.match(prompt, /병합 충돌 위험.*동시성·상태 불변식·아키텍처 경계.*치명적 결함·요구사항 누락.*리드에게 에스컬레이션하고 즉시 턴을 마친다/);
+  assert.match(prompt, /메인 작업 트리를 변경하지 않는다.*agent_manage.*git merge.*커밋·푸시하지 않는다/);
+});
+
 test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project prefs across reopen', () => {
   const dbFile = path.join(temp, 'workflows.sqlite');
   const s1 = m.createWorkflowStore(dbFile);
   const snap = s1.getStateSnapshot();
   assert.equal(snap.workflows.length, 1);
   assert.equal(snap.workflows[0].id, 'default');
-  assert.equal(snap.agents.length, 11);
+  assert.equal(snap.agents.length, 12);
   assert.equal(snap.agents.filter((a) => a.kind === 'builtin').length, 3);
-  assert.equal(snap.agents.filter((a) => a.kind === 'subagent').length, 7);
+  assert.equal(snap.agents.filter((a) => a.kind === 'subagent').length, 8);
   assert.ok(snap.commandGuard);
   assert.equal(snap.commandGuard.read.Bash, false);
   assert.equal(snap.commandGuard.readWrite.Bash, true);
@@ -31,6 +58,8 @@ test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project pre
   s1.setProjectPref({ projectId: 'proj-1', workflowId: custom.id, orchestrationMode: 'swarm' });
   s1.saveAgent({ id: 'worker', harnessId: 'agent-codex', model: 'gpt-5.4', effort: 'high', enabled: true });
   s1.saveAgent({ id: 'reviewer', harnessId: 'agent-claude', model: 'claude-sonnet-4-6', enabled: true });
+  const reviewer = s1.getAgent('reviewer');
+  s1.saveAgent({ id: 'integrator', harnessId: reviewer.harnessId, model: reviewer.model, effort: reviewer.effort, enabled: true });
   s1.close();
 
   // Reopen fresh store from same daemon sqlite file
@@ -53,6 +82,7 @@ test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project pre
   assert.ok(leadPrompt.includes('Swarm (병렬)'));
   assert.ok(leadPrompt.includes('`worker`'));
   assert.ok(leadPrompt.includes('`reviewer`'));
+  assert.ok(leadPrompt.includes('`integrator` (Integrator): 워크트리 병합 전 검수 전담 에이전트'));
   assert.ok(!leadPrompt.includes('`heavy-worker`'));
 
   // Conductor (풀위임) persistence across reopen, guide ordering (right after swarm), and prompt override rules

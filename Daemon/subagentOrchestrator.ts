@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { AGENT_BUS } from '../src/shared/agentProtocol';
 import type { AgentAdapterHostService, AgentLoadedSession, AgentSendPromptRequest } from '../src/shared/agentProtocol';
 import { resolveActiveCommandGuard, type ActiveCommandGuardPolicy } from '../src/shared/commandGuard';
@@ -16,14 +20,21 @@ import type { Handler, Publish } from './runtime';
 import { applyTranscriptWindow } from './transcriptWindow';
 import { composeSubagentPrompt } from './workflowSeeds';
 import { REUSED_TASK_HEADER, defaultReuseModeForAgent, pickReusableSubagentRun } from './subagentReusePolicy';
-import type { WorkflowStore } from './workflows';
+import type { StoredSubagentRun, WorkflowStore } from './workflows';
+import { createWorktree, inspectWorktree, mergeWorktree, removeWorktree, resolveGitRepoRoot, type WorktreeInfo } from './worktreeManager';
+
+const execGit = promisify(execFile);
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const xmlAttribute = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 const MAX_CONCURRENT = Math.max(1, Math.min(12, Number(process.env.BDDEVCREW_MAX_SUBAGENTS || 4) || 4));
 const STALL_TIMEOUT_MS = Math.max(60_000, Number(process.env.BDDEVCREW_SUBAGENT_STALL_MS || 5 * 60_000) || 5 * 60_000);
 const WATCHDOG_INTERVAL_MS = 30_000;
+const RUN_NOT_SETTLED = '실행 또는 취소가 아직 완료되지 않았습니다';
 
 interface LiveRun {
-  record: SubagentRunRecord;
+  record: StoredSubagentRun;
+  useSharedCwd?: boolean;
   lastProgressAt: number;
   currentText: string;
   currentThinking: string;
@@ -121,6 +132,13 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   const resolveCommandGuard = (readOnlyGuard: boolean): ActiveCommandGuardPolicy =>
     resolveActiveCommandGuard(deps.store.getCommandGuard(), readOnlyGuard ? 'read' : 'readWrite');
   const liveRuns = new Map<string, LiveRun>();
+  const worktrees = new Map<string, WorktreeInfo>();
+  // Reserve a run across async Git calls so a resume, cleanup or merge cannot race them.
+  const worktreeBusy = new Set<string>();
+  const cancellingRuns = new Map<string, Promise<void>>();
+  const unconfirmedCancelRunIds = new Set<string>();
+  const isCancellationPending = (id: string) => cancellingRuns.has(id) || unconfirmedCancelRunIds.has(id);
+  const worktreeDiffs = new Map<string, Promise<unknown>>();
   const leads = new Map<string, LeadContext>();
   const tabs = new Map<string, { adapterId: string; parent: string; conversationId?: string; watched: boolean }>();
   const owners = new Map<string, string>();
@@ -346,6 +364,143 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     return n;
   }
 
+  function worktreeFields(run: StoredSubagentRun) {
+    return { worktreePath: run.worktreePath ?? null, worktreeBranch: run.worktreeBranch ?? null, worktreeMerged: run.worktreeMerged === true };
+  }
+
+  function spawnIsolation(live: LiveRun, shared = live.useSharedCwd) {
+    const run = live.record;
+    return !shared && run.worktreePath && run.worktreeBranch
+      ? { isolation: 'worktree', worktreePath: run.worktreePath, worktreeBranch: run.worktreeBranch }
+      : { isolation: 'shared' };
+  }
+
+  function executionCwd(live: LiveRun, readOnly: boolean): string {
+    const run = live.record;
+    if (readOnly || live.useSharedCwd || !run.worktreePath) return run.cwd;
+    const info = worktrees.get(run.id);
+    if (info) {
+      const relative = path.relative(info.repoRoot, path.resolve(run.cwd));
+      const directory = path.resolve(info.worktreePath, relative);
+      const within = path.relative(info.worktreePath, directory);
+      if (!path.isAbsolute(within) && within !== '..' && !within.startsWith('..' + path.sep) &&
+          fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() && !path.relative(directory, fs.realpathSync(directory))) return directory;
+    }
+    return run.worktreePath;
+  }
+
+  async function resolveWorktree(run: StoredSubagentRun): Promise<WorktreeInfo> {
+    if (!run.worktreePath || !run.worktreeBranch) throw new Error('할당된 워크트리가 없습니다.');
+    const cached = worktrees.get(run.id);
+    if (!fs.lstatSync(run.worktreePath, { throwIfNoEntry: false })?.isDirectory()) throw new Error('워크트리 디렉터리를 찾을 수 없습니다.');
+    if (cached?.worktreePath === run.worktreePath && cached.branch === run.worktreeBranch) return cached;
+    if (!/^crew\/[a-zA-Z0-9_-]+-[a-f0-9]{10}$/.test(run.worktreeBranch)) throw new Error('유효한 관리 워크트리 브랜치가 아닙니다.');
+    const repoRoot = await resolveGitRepoRoot(run.cwd);
+    if (!repoRoot) throw new Error('원본 Git 저장소를 찾을 수 없습니다.');
+    const git = async (cwd: string, args: string[]) => (await execGit('git', args, { cwd, windowsHide: true })).stdout.trim();
+    const ref = 'refs/heads/' + run.worktreeBranch;
+    // Ensure the recorded path is this repository's registered worktree, not another checkout.
+    const listing = await git(repoRoot, ['worktree', 'list', '--porcelain', '-z']);
+    const registered = listing.split('\0\0').some(entry => {
+      const [first, ...fields] = entry.split('\0');
+      return first.startsWith('worktree ') && path.resolve(first.slice(9)) === path.resolve(run.worktreePath!) && fields.includes('branch ' + ref);
+    });
+    if (!registered || await resolveGitRepoRoot(run.worktreePath) !== fs.realpathSync(run.worktreePath)) {
+      throw new Error('등록된 워크트리 경로를 확인할 수 없습니다.');
+    }
+    const baseCommit = await git(repoRoot, ['merge-base', 'HEAD', ref]);
+    const info = { repoRoot, worktreePath: run.worktreePath, branch: run.worktreeBranch, baseCommit, nodeModulesLinked: false };
+    worktrees.set(run.id, info);
+    return info;
+  }
+
+  function requiresSharedCwd(agentId: string, isolation: unknown, readOnly: boolean): boolean {
+    return readOnly || isolation === 'shared' ||
+      (isolation !== 'worktree' && (agentId === 'releaser' || agentId === 'integrator'));
+  }
+
+  function wantsWorktree(ctx: CrewMcpSessionContext, run: StoredSubagentRun, isolation: unknown): boolean {
+    if (isolation === 'worktree') return true;
+    const mode = leads.get(ctx.parentSessionId)?.orchestrationMode;
+    return mode === 'swarm' || mode === 'conductor' || [...liveRuns.values()].some(({ record: other }) =>
+      other.id !== run.id && other.permissionMode !== 'plan' && isActiveSubagentStatus(other.status));
+  }
+
+  async function prepareSpawnWorktree(ctx: CrewMcpSessionContext, live: LiveRun, isolation: unknown, readOnly: boolean): Promise<string | undefined> {
+    const run = live.record;
+    live.useSharedCwd = requiresSharedCwd(run.agentId, isolation, readOnly);
+    if (live.useSharedCwd) return;
+    if (run.worktreePath) {
+      if (run.worktreeMerged) throw new Error('병합된 워크트리를 cleanup한 후 다시 실행하세요.');
+      await resolveWorktree(run);
+      return;
+    }
+    if (!wantsWorktree(ctx, run, isolation)) return;
+    const repoRoot = await resolveGitRepoRoot(run.cwd);
+    if (!repoRoot) return 'Git 저장소를 찾을 수 없어 공유 작업 폴더를 사용합니다.';
+    const info = await createWorktree(repoRoot, run.tag);
+    worktrees.set(run.id, info);
+    run.worktreePath = info.worktreePath;
+    run.worktreeBranch = info.branch;
+    run.worktreeMerged = false;
+  }
+
+  async function removeRunWorktree(run: StoredSubagentRun, info: Pick<WorktreeInfo, 'repoRoot' | 'worktreePath' | 'branch'>) {
+    const result = await removeWorktree(info);
+    if (result.ok) {
+      run.worktreePath = null;
+      run.worktreeBranch = null;
+      worktrees.delete(run.id);
+      const live = liveRuns.get(run.id);
+      if (live?.record === run) persistAndPublish(live, true);
+      else if (deps.store.getSubagentRun(run.id)) deps.store.upsertSubagentRun(run);
+    }
+    return result;
+  }
+
+  function notifyWorktreeCompletion(live: LiveRun, envelope: string, continueTurn?: () => void): void {
+    const run = live.record;
+    const pendingDiff = worktreeDiffs.get(run.id);
+    if (pendingDiff) {
+      const finish = () => {
+        if (liveRuns.get(run.id) === live) notifyWorktreeCompletion(live, envelope, continueTurn);
+      };
+      void pendingDiff.then(finish, finish);
+      return;
+    }
+    if (!run.worktreePath || !run.worktreeBranch || live.useSharedCwd || run.permissionMode === 'plan' || worktreeBusy.has(run.id) || isCancellationPending(run.id)) {
+      queueLeadNotification(run.parentSessionId, envelope);
+      continueTurn?.();
+      return;
+    }
+    const branch = xmlAttribute(run.worktreeBranch);
+    const location = xmlAttribute(run.worktreePath);
+    worktreeBusy.add(run.id);
+    void (async () => {
+      let detail: string;
+      try {
+        const info = await resolveWorktree(run);
+        const diff = await inspectWorktree(info);
+        if (!diff.ok) throw new Error(diff.error || '워크트리 검사 실패');
+        if (!diff.changedFiles.length && !continueTurn) {
+          const removed = await removeRunWorktree(run, info);
+          if (!removed.ok) throw new Error(removed.error || '워크트리 정리 실패');
+          detail = '<worktree branch="' + branch + '" changed_files="0" cleaned="true" />';
+        } else {
+          detail = '<worktree branch="' + branch + '" path="' + location + '" changed_files="' + diff.changedFiles.length + '" merged="false" />';
+          if (diff.changedFiles.length) detail += "\n<note>`integrator`에게 워크트리 검수를 위임한 뒤 승인되면 `agent_manage(action:'merge')`로 병합·정리하거나, 직접 `agent_manage(action:'diff'/'merge')`를 사용하세요.</note>";
+        }
+      } catch (error) {
+        detail = '<worktree branch="' + branch + '" path="' + location + '" cleaned="false" error="' + xmlAttribute(errorText(error)) + '" />';
+      } finally {
+        worktreeBusy.delete(run.id);
+      }
+      if (liveRuns.get(run.id) !== live) return;
+      queueLeadNotification(run.parentSessionId, envelope.replace(/<\/task-notification>$/, () => detail + '\n</task-notification>'));
+      continueTurn?.();
+    })();
+  }
+
   function permissionRank(mode: ChatMode): number {
     switch (mode) {
       case 'plan': return 0;
@@ -383,17 +538,14 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   async function dispatchSubagentTurn(live: LiveRun, prompt: string, origin: 'lead' | 'user-direct', userInstruction?: string): Promise<void> {
     const adapter = deps.getAdapter(live.record.harnessId);
     if (!adapter) {
-      live.record.status = 'failed';
-      live.record.stage = 'adapter-unavailable';
-      live.record.failureReason = '하네스가 비활성화되었거나 연결되지 않았습니다.';
-      live.record.endedAt = Date.now();
-      persistAndPublish(live, true);
+      failDispatch(live, 'adapter-unavailable', '하네스가 비활성화되었거나 연결되지 않았습니다.');
       return;
     }
     const agentDef = deps.store.getAgent(live.record.agentId);
     const systemPromptAppend = agentDef ? composeSubagentPrompt(agentDef) : undefined;
     const parentLead = leads.get(live.record.parentSessionId);
-    const baseLeadMode = parentLead?.mode ?? fallbackLeadModeAfterRestart(live.record.permissionMode);
+    const leadMode = parentLead?.mode ?? fallbackLeadModeAfterRestart(live.record.permissionMode);
+    const baseLeadMode = live.record.permissionMode === 'plan' && origin === 'lead' ? 'plan' : leadMode;
     const effectivePerm = resolveEffectiveMode(baseLeadMode, agentDef?.permission ?? 'inherit');
     live.record.permissionMode = effectivePerm.mode;
     const readOnlyGuard = effectivePerm.readOnlyGuard;
@@ -423,7 +575,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       externalSessionId: live.record.externalSessionId || null,
       agyConversationId: live.record.externalSessionId || null,
       prompt,
-      cwd: live.record.cwd,
+      cwd: executionCwd(live, readOnlyGuard),
       model: live.record.model,
       effort: live.record.effort || 'default',
       mode: live.record.permissionMode,
@@ -436,14 +588,24 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       ...crewPromptOptions(agentDef),
       systemPromptAppend,
     };
-    const res = await Promise.resolve(adapter.sendPrompt(req));
-    if (res && !res.ok) {
-      live.record.status = 'failed';
-      live.record.stage = 'error';
-      live.record.failureReason = res.error || '서브에이전트 실행 시작 실패';
-      live.record.endedAt = Date.now();
-      persistAndPublish(live, true);
-      const envelope = [
+    const turnStartedAt = live.record.turnStartedAt;
+    let error: string | undefined;
+    try {
+      const res = await Promise.resolve(adapter.sendPrompt(req));
+      if (res && !res.ok) error = res.error || '서브에이전트 실행 시작 실패';
+    } catch (cause) { error = errorText(cause); }
+    if (error && live.record.turnStartedAt === turnStartedAt && isActiveSubagentStatus(live.record.status)) {
+      failDispatch(live, 'error', error);
+    }
+  }
+
+  function failDispatch(live: LiveRun, stage: string, error: string) {
+    live.record.status = 'failed';
+    live.record.stage = stage;
+    live.record.failureReason = error;
+    live.record.endedAt = Date.now();
+    persistAndPublish(live, true);
+    notifyWorktreeCompletion(live, [
         '<task-notification>',
         `<task-id>${live.record.id}</task-id>`,
         `<tag>${live.record.tag}</tag>`,
@@ -451,9 +613,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         '<status>failed</status>',
         `<summary>${live.record.failureReason}</summary>`,
         '</task-notification>',
-      ].join('\n');
-      queueLeadNotification(live.record.parentSessionId, envelope);
-    }
+    ].join('\n'));
   }
 
   async function spawnOrSend(ctx: CrewMcpSessionContext, args: Record<string, unknown>, isSend: boolean): Promise<string> {
@@ -466,7 +626,10 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const requestedId = typeof args.sessionId === 'string' ? args.sessionId.trim() : (typeof args.task_id === 'string' ? args.task_id.trim() : '');
 
     let existingLive: LiveRun | undefined;
-    if (requestedId) existingLive = liveRuns.get(requestedId);
+    if (requestedId) {
+      const candidate = liveRuns.get(requestedId);
+      if (candidate?.record.parentSessionId === ctx.parentSessionId) existingLive = candidate;
+    }
     if (!existingLive && requestedTag) {
       for (const lr of liveRuns.values()) {
         if (lr.record.parentSessionId === ctx.parentSessionId && lr.record.tag === requestedTag) { existingLive = lr; break; }
@@ -491,18 +654,30 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
 
     if (existingLive) {
+      if (isCancellationPending(existingLive.record.id)) return JSON.stringify({ ok: false, error: RUN_NOT_SETTLED });
+      if (worktreeBusy.has(existingLive.record.id)) return JSON.stringify({ ok: false, error: '워크트리 작업이 진행 중입니다. 완료 후 다시 시도하세요.' });
       const existingAgentDef = deps.store.getAgent(existingLive.record.agentId);
       const prevMode = existingLive.record.permissionMode;
       const refreshedPerm = resolveEffectiveMode(ctx.permissionMode, existingAgentDef?.permission ?? 'inherit');
       const refreshedCommandGuard = resolveCommandGuard(refreshedPerm.readOnlyGuard);
       const nextFp = policyFingerprint(refreshedPerm.mode, refreshedPerm.readOnlyGuard, existingAgentDef, refreshedCommandGuard);
       const policyChanged = Boolean(existingLive.lastPolicyFingerprint && existingLive.lastPolicyFingerprint !== nextFp);
+      const isolation = isSend
+        ? existingLive.useSharedCwd ? 'shared' : existingLive.record.worktreePath ? 'worktree' : 'shared'
+        : args.isolation;
+      const shared = requiresSharedCwd(existingLive.record.agentId, isolation, refreshedPerm.readOnlyGuard);
+      const isolationResult = () => spawnIsolation(existingLive!, shared);
+      let warning: string | undefined;
       if (isActiveSubagentStatus(existingLive.record.status)) {
+        if ((!refreshedPerm.readOnlyGuard && existingLive.record.worktreePath && Boolean(shared) !== Boolean(existingLive.useSharedCwd)) ||
+            (!isSend && isolation === 'worktree' && !refreshedPerm.readOnlyGuard && !existingLive.record.worktreePath)) {
+          return JSON.stringify({ ok: false, error: '실행 중에는 작업 폴더 격리를 변경할 수 없습니다.' });
+        }
         if (permissionRank(refreshedPerm.mode) < permissionRank(prevMode) || policyChanged) {
-          await cancelRun(existingLive.record.id);
+          if (!(await cancelRun(existingLive.record.id)).ok) return JSON.stringify({ ok: false, error: RUN_NOT_SETTLED });
           existingLive.record.permissionMode = refreshedPerm.mode;
           void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
-          return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'restarted' });
+          return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'restarted', ...isolationResult() });
         }
         const adapter = deps.getAdapter(existingLive.record.harnessId);
         if (adapter?.capabilities.steering && refreshedPerm.mode === prevMode) {
@@ -512,7 +687,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             externalSessionId: existingLive.record.externalSessionId || null,
             agyConversationId: existingLive.record.externalSessionId || null,
             prompt: fullPrompt,
-            cwd: existingLive.record.cwd,
+            cwd: executionCwd(existingLive, refreshedPerm.readOnlyGuard),
             model: existingLive.record.model,
             effort: existingLive.record.effort || 'default',
             mode: refreshedPerm.mode,
@@ -527,20 +702,29 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           }));
           if (!steerRes || steerRes.ok) {
             existingLive.record.permissionMode = refreshedPerm.mode;
-            return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered' });
+            return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered', ...isolationResult() });
           }
           if (!isActiveSubagentStatus(existingLive.record.status)) {
             existingLive.record.permissionMode = refreshedPerm.mode;
             void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
-            return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'resumed' });
+            return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'resumed', ...isolationResult() });
           }
         }
         existingLive.pendingQueue.push({ message: fullPrompt, origin: 'lead' });
-        return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'queued', queueDepth: existingLive.pendingQueue.length });
+        return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'queued', queueDepth: existingLive.pendingQueue.length, ...isolationResult() });
+      }
+      const id = existingLive.record.id;
+      worktreeBusy.add(id);
+      try {
+        if (!isSend || existingLive.record.worktreePath) warning = await prepareSpawnWorktree(ctx, existingLive, isolation, refreshedPerm.readOnlyGuard);
+      } catch (error) {
+        return JSON.stringify({ ok: false, error: errorText(error) });
+      } finally {
+        worktreeBusy.delete(id);
       }
       existingLive.record.permissionMode = refreshedPerm.mode;
       void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
-      return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'resumed' });
+      return JSON.stringify({ ok: true, task_id: id, tag: existingLive.record.tag, status: 'resumed', ...spawnIsolation(existingLive), warning });
     }
 
     if (isSend) {
@@ -560,13 +744,13 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const now = Date.now();
     const effectiveCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : ctx.cwd;
     const effectiveEffort = agentDef.effort || 'default';
-    const { mode } = resolveEffectiveMode(ctx.permissionMode, agentDef.permission);
+    const { mode, readOnlyGuard } = resolveEffectiveMode(ctx.permissionMode, agentDef.permission);
 
     // Self-adaptive session reuse: only when caller did not request a distinct explicit tag
     // (preserves explicit tag -> send() contract while auto-reusing untagged/explore runs).
     const reuseDecision = !requestedTag
       ? pickReusableSubagentRun(
-          listRuns(ctx.parentSessionId),
+          listRuns(ctx.parentSessionId).filter(run => !worktreeBusy.has(run.id) && !isCancellationPending(run.id) && (!run.worktreePath || (!run.worktreeMerged && fs.existsSync(run.worktreePath)))),
           {
             parentSessionId: ctx.parentSessionId,
             agentId: agentDef.id,
@@ -597,6 +781,16 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         };
         liveRuns.set(targetRec.id, reusableLive);
       }
+      let warning: string | undefined;
+      const id = reusableLive.record.id;
+      worktreeBusy.add(id);
+      try {
+        warning = await prepareSpawnWorktree(ctx, reusableLive, args.isolation, readOnlyGuard);
+      } catch (error) {
+        return JSON.stringify({ ok: false, error: errorText(error) });
+      } finally {
+        worktreeBusy.delete(id);
+      }
       reusableLive.record.briefSummary = rawPrompt.slice(0, 260);
       reusableLive.record.reuseCount = (reusableLive.record.reuseCount || 0) + 1;
       void dispatchSubagentTurn(reusableLive, REUSED_TASK_HEADER + fullPrompt, 'lead');
@@ -611,6 +805,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         status: 'resumed',
         reused: true,
         reuseCount: reusableLive.record.reuseCount,
+        ...spawnIsolation(reusableLive),
+        warning,
       });
     }
 
@@ -659,6 +855,16 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       liveMessages: [],
     };
     liveRuns.set(runId, live);
+    let warning: string | undefined;
+    worktreeBusy.add(runId);
+    try {
+      warning = await prepareSpawnWorktree(ctx, live, args.isolation, readOnlyGuard);
+    } catch (error) {
+      liveRuns.delete(runId);
+      return JSON.stringify({ ok: false, error: errorText(error) });
+    } finally {
+      worktreeBusy.delete(runId);
+    }
     persistAndPublish(live, true);
     void dispatchSubagentTurn(live, fullPrompt, 'lead');
     return JSON.stringify({
@@ -670,7 +876,89 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       model: agentDef.model,
       effort: agentDef.effort || 'default',
       status: 'starting',
+      ...spawnIsolation(live),
+      warning,
     });
+  }
+
+  async function manageWorktree(target: StoredSubagentRun, action: 'diff' | 'merge', cleanup: boolean) {
+    const run = liveRuns.get(target.id)?.record ?? target;
+    const fail = (error: string) => ({ ...worktreeFields(run), ok: false, conflicts: [], error });
+    if (action === 'merge' && (isActiveSubagentStatus(run.status) || isCancellationPending(run.id))) return fail(RUN_NOT_SETTLED);
+    if (worktreeBusy.has(run.id)) return fail('워크트리 작업이 진행 중입니다. 완료 후 다시 시도하세요.');
+    if (action === 'merge' && run.worktreeMerged && (!cleanup || !run.worktreePath)) {
+      return { ...worktreeFields(run), ok: true, alreadyMerged: true, cleaned: !run.worktreePath };
+    }
+    if (action === 'diff') {
+      worktreeBusy.add(run.id);
+      const pending = (async () => ({ ...worktreeFields(run), ...await inspectWorktree(await resolveWorktree(run)) }))();
+      worktreeDiffs.set(run.id, pending);
+      try { return await pending; }
+      catch (error) { return { ...fail(errorText(error)), changedFiles: [], stat: '', diff: '', truncated: false }; }
+      finally { worktreeDiffs.delete(run.id); worktreeBusy.delete(run.id); }
+    }
+    worktreeBusy.add(run.id);
+    try {
+      const info = await resolveWorktree(run);
+      const alreadyMerged = run.worktreeMerged === true;
+      const result = alreadyMerged ? { ok: true, mergedFiles: [], conflicts: [] } : await mergeWorktree(info);
+      if (!result.ok) return { ...worktreeFields(run), ...result };
+      run.worktreeMerged = true;
+      const live = liveRuns.get(run.id);
+      if (live) persistAndPublish(live, true);
+      else if (deps.store.getSubagentRun(run.id)) deps.store.upsertSubagentRun(run);
+      const removed = cleanup ? await removeRunWorktree(run, info) : undefined;
+      return { ...worktreeFields(run), ...result, alreadyMerged, cleaned: removed?.ok ?? false, cleanupError: removed?.error };
+    } catch (error) {
+      return fail(errorText(error));
+    } finally {
+      worktreeBusy.delete(run.id);
+    }
+  }
+
+  async function cleanupRuns(targets: StoredSubagentRun[], force: boolean) {
+    let cleaned = 0;
+    const warnings: Array<{ task_id: string; worktreePath?: string | null; warning: string }> = [];
+    for (const target of targets) {
+      const run = liveRuns.get(target.id)?.record ?? deps.store.getSubagentRun(target.id);
+      if (!run) continue;
+      const warn = (warning: string) => warnings.push({ task_id: run.id, worktreePath: run.worktreePath, warning });
+      if (isActiveSubagentStatus(run.status) || isCancellationPending(run.id)) {
+        warn(RUN_NOT_SETTLED);
+        continue;
+      }
+      if (worktreeBusy.has(run.id)) {
+        warn('워크트리 작업이 진행 중입니다. 완료 후 다시 시도하세요.');
+        continue;
+      }
+      if (run.worktreePath && run.worktreeBranch) {
+        worktreeBusy.add(run.id);
+        try {
+          if (!run.worktreeMerged && !force) {
+            const diff = await inspectWorktree(await resolveWorktree(run));
+            if (!diff.ok) throw new Error(diff.error || '워크트리 검사 실패');
+            if (diff.changedFiles.length) {
+              warn('미병합 변경이 있어 워크트리를 보존했습니다. diff/merge를 사용하거나 폐기하려면 force: true로 다시 요청하세요.');
+              continue;
+            }
+          }
+          const repoRoot = worktrees.get(run.id)?.repoRoot ?? await resolveGitRepoRoot(run.cwd);
+          if (!repoRoot) throw new Error('원본 Git 저장소를 찾을 수 없습니다.');
+          const removed = await removeRunWorktree(run, { repoRoot, worktreePath: run.worktreePath, branch: run.worktreeBranch });
+          if (!removed.ok) throw new Error(removed.error || '워크트리 정리 실패');
+          cleaned++;
+        } catch (error) {
+          warn(errorText(error));
+          continue;
+        } finally {
+          worktreeBusy.delete(run.id);
+        }
+        liveRuns.delete(run.id);
+      } else if (liveRuns.delete(run.id)) {
+        cleaned++;
+      }
+    }
+    return { ok: true, cleaned, warnings };
   }
 
   const mcpHandler: CrewMcpToolHandler = {
@@ -680,7 +968,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       if (action === 'send') return spawnOrSend(ctx, args, true);
       if (action === 'list') {
         const rows = listRuns(ctx.parentSessionId).map((r) => ({
-          task_id: r.id, tag: r.tag, agent: r.agentId, harness: r.harnessId, model: r.model, effort: r.effort, status: r.status, stage: r.stage, elapsedSec: Math.round(((r.endedAt || Date.now()) - r.startedAt) / 1000),
+          task_id: r.id, tag: r.tag, agent: r.agentId, harness: r.harnessId, model: r.model, effort: r.effort, status: r.status, stage: r.stage, ...worktreeFields(r), elapsedSec: Math.round(((r.endedAt || Date.now()) - r.startedAt) / 1000),
         }));
         return JSON.stringify({ workers: rows });
       }
@@ -688,8 +976,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       const targetTag = String(args.tag || '').trim();
       const target = listRuns(ctx.parentSessionId).find((r) => (targetId && r.id === targetId) || (targetTag && r.tag === targetTag));
       if (action === 'status') {
-        if (!target) return JSON.stringify({ workers: listRuns(ctx.parentSessionId).map((r) => ({ task_id: r.id, tag: r.tag, status: r.status, stage: r.stage })) });
-        return JSON.stringify({ task_id: target.id, tag: target.tag, agent: target.agentId, status: target.status, stage: target.stage, failureReason: target.failureReason, elapsedSec: Math.round(((target.endedAt || Date.now()) - target.startedAt) / 1000) });
+        if (!target) return JSON.stringify({ workers: listRuns(ctx.parentSessionId).map((r) => ({ task_id: r.id, tag: r.tag, status: r.status, stage: r.stage, ...worktreeFields(r) })) });
+        return JSON.stringify({ task_id: target.id, tag: target.tag, agent: target.agentId, status: target.status, stage: target.stage, failureReason: target.failureReason, ...worktreeFields(target), elapsedSec: Math.round(((target.endedAt || Date.now()) - target.startedAt) / 1000) });
       }
       if (action === 'read') {
         if (!target) return '대상을 찾지 못했습니다.';
@@ -698,8 +986,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       }
       if (action === 'cancel' || action === 'close') {
         if (!target) return '대상을 찾지 못했습니다.';
-        if (action === 'cancel') await cancelRun(target.id);
-        else {
+        if (action === 'cancel') {
+          const result = await cancelRun(target.id);
+          if (!result.ok) return JSON.stringify({ ok: false, error: result.error ?? RUN_NOT_SETTLED });
+        }
+        if (action === 'close') {
           const live = liveRuns.get(target.id);
           if (live && !isActiveSubagentStatus(live.record.status)) {
             live.record.status = 'done';
@@ -708,15 +999,15 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         }
         return JSON.stringify({ ok: true, task_id: target.id, tag: target.tag, action });
       }
+      if (action === 'diff' || action === 'merge') {
+        if (!target) return JSON.stringify({ ok: false, error: '대상을 찾지 못했습니다.' });
+        if (action === 'merge' && ctx.permissionMode === 'plan') return JSON.stringify({ ok: false, error: '계획 모드에서는 병합할 수 없습니다.' });
+        return JSON.stringify(await manageWorktree(target, action, args.cleanup !== false));
+      }
       if (action === 'cleanup') {
-        let cleaned = 0;
-        for (const [id, live] of liveRuns) {
-          if (live.record.parentSessionId === ctx.parentSessionId && !isActiveSubagentStatus(live.record.status)) {
-            liveRuns.delete(id);
-            cleaned++;
-          }
-        }
-        return JSON.stringify({ ok: true, cleaned });
+        if ((targetId || targetTag) && !target) return JSON.stringify({ ok: false, error: '대상을 찾지 못했습니다.' });
+        if (args.force === true && ctx.permissionMode === 'plan') return JSON.stringify({ ok: false, error: '계획 모드에서는 강제 정리할 수 없습니다.' });
+        return JSON.stringify(await cleanupRuns(target ? [target] : listRuns(ctx.parentSessionId), args.force === true));
       }
       return `지원하지 않는 액션: ${action}`;
     },
@@ -727,7 +1018,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     },
   };
 
-  function listRuns(parentSessionId?: string): SubagentRunRecord[] {
+  function listRuns(parentSessionId?: string): StoredSubagentRun[] {
     const persisted = deps.store.listSubagentRuns(parentSessionId);
     return persisted.map((r) => {
       const live = liveRuns.get(r.id);
@@ -735,16 +1026,35 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     });
   }
 
-  async function cancelRun(runId: string): Promise<{ ok: boolean }> {
+  function cancelAdapterTurn(live: LiveRun): Promise<void> {
+    const { id, harnessId } = live.record;
+    const pending = cancellingRuns.get(id);
+    if (pending) return pending;
+    // Arm both guards before invoking the adapter: it can emit done before settling.
+    // On rejection only the in-flight guard clears; done confirms the actual stop.
+    unconfirmedCancelRunIds.add(id);
+    const cancellation = Promise.resolve()
+      .then(async () => {
+        const adapter = deps.getAdapter(harnessId);
+        if (!adapter) throw new Error('취소할 하네스가 연결되어 있지 않습니다.');
+        await adapter.cancelTurn(id);
+        unconfirmedCancelRunIds.delete(id);
+      })
+      .finally(() => { cancellingRuns.delete(id); });
+    cancellingRuns.set(id, cancellation);
+    return cancellation;
+  }
+
+  async function cancelRun(runId: string): Promise<{ ok: boolean; error?: string }> {
     const live = liveRuns.get(runId);
     if (!live) return { ok: false };
+    if (worktreeBusy.has(runId)) return { ok: false };
     live.pendingQueue.length = 0;
     live.pendingApproval = null;
     live.pendingQuestion = null;
-    const adapter = deps.getAdapter(live.record.harnessId);
-    if (adapter) {
-      try { await Promise.resolve(adapter.cancelTurn(runId)); } catch { /* ignore */ }
-    }
+    try { await cancelAdapterTurn(live); }
+    catch (error) { return { ok: false, error: errorText(error) }; }
+    if (liveRuns.get(runId) !== live) return { ok: false };
     live.record.status = 'cancelled';
     live.record.stage = 'cancelled';
     live.record.endedAt = Date.now();
@@ -773,6 +1083,15 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       };
       liveRuns.set(runId, live);
     }
+    if (isCancellationPending(runId)) return { ok: false, mode: 'none', error: RUN_NOT_SETTLED };
+    if (worktreeBusy.has(runId)) return { ok: false, mode: 'none', error: '워크트리 작업이 진행 중입니다.' };
+    if (live.record.worktreePath && !isActiveSubagentStatus(live.record.status)) {
+      if (live.record.worktreeMerged) return { ok: false, mode: 'none', error: '병합된 워크트리를 cleanup한 후 다시 실행하세요.' };
+      worktreeBusy.add(runId);
+      try { await resolveWorktree(live.record); }
+      catch (error) { return { ok: false, mode: 'none', error: errorText(error) }; }
+      finally { worktreeBusy.delete(runId); }
+    }
     const adapter = deps.getAdapter(live.record.harnessId);
     if (!adapter) return { ok: false, mode: 'none', error: '해당 하네스가 비활성화되어 있습니다.' };
     if (isActiveSubagentStatus(live.record.status)) {
@@ -785,7 +1104,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       const directFp = policyFingerprint(directPerm.mode, directPerm.readOnlyGuard, agentDef, directCommandGuard);
       const directPolicyChanged = Boolean(live.lastPolicyFingerprint && live.lastPolicyFingerprint !== directFp);
       if (permissionRank(directPerm.mode) < permissionRank(prevMode) || directPolicyChanged) {
-        await cancelRun(runId);
+        if (!(await cancelRun(runId)).ok) return { ok: false, mode: 'none', error: RUN_NOT_SETTLED };
         live.record.permissionMode = directPerm.mode;
         void dispatchSubagentTurn(live, text, 'user-direct', text);
         return { ok: true, mode: 'interrupted_resumed' };
@@ -796,7 +1115,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           externalSessionId: live.record.externalSessionId || null,
           agyConversationId: live.record.externalSessionId || null,
           prompt: text,
-          cwd: live.record.cwd,
+          cwd: executionCwd(live, directPerm.readOnlyGuard),
           model: live.record.model,
           effort: live.record.effort || 'default',
           mode: directPerm.mode,
@@ -824,7 +1143,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         return { ok: true, mode: 'steered' };
       }
       if (interrupt) {
-        await cancelRun(runId);
+        if (!(await cancelRun(runId)).ok) return { ok: false, mode: 'none', error: RUN_NOT_SETTLED };
         void dispatchSubagentTurn(live, text, 'user-direct', text);
         return { ok: true, mode: 'interrupted_resumed' };
       }
@@ -894,8 +1213,12 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   function handleAdapterEvent(ev: AgentEvent): boolean {
     const sid = 'tabSessionId' in ev ? ev.tabSessionId : undefined;
     if (!sid) return false;
+    const live = liveRuns.get(sid);
+    if (live && ev.adapterId && ev.adapterId !== live.record.harnessId) return false;
+    // The adapter protocol uses done (with optional error) for terminal events.
+    const confirmedCancel = ev.type === 'done' && unconfirmedCancelRunIds.delete(sid);
     // Track Lead lifecycle passively without consuming Lead events
-    if (!liveRuns.has(sid)) {
+    if (!live) {
       if (ev.type === 'session_init' && typeof ev.agyConversationId === 'string') {
         updateLeadConversation(sid, ev.agyConversationId);
       } else if (ev.type === 'done') {
@@ -903,7 +1226,6 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       }
       return false;
     }
-    const live = liveRuns.get(sid)!;
     live.lastProgressAt = Date.now();
 
     if (ev.type === 'session_init' && typeof ev.agyConversationId === 'string') {
@@ -1000,6 +1322,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       return true;
     }
     if (ev.type === 'done') {
+      if ((worktreeBusy.has(sid) || isCancellationPending(sid) || confirmedCancel) && !isActiveSubagentStatus(live.record.status)) return true;
       streamBatcher.flush();
       live.pendingApproval = null;
       live.pendingQuestion = null;
@@ -1010,7 +1333,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         const resolved = adapter?.resolveSessionPath?.(live.record.externalSessionId);
         if (resolved) live.record.transcriptPath = resolved;
       }
-      const wasCancelled = live.record.status === 'cancelled';
+      const wasCancelled = live.record.status === 'cancelled' || confirmedCancel || isCancellationPending(sid);
       live.record.status = wasCancelled ? 'cancelled' : ev.error ? 'failed' : 'done';
       if (live.record.status === 'done') {
         live.record.turnCount = (live.record.turnCount || 0) + 1;
@@ -1047,13 +1370,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             `<result>${summary.slice(0, 3000)}</result>`,
             '</task-notification>',
           ].join('\n');
-      queueLeadNotification(live.record.parentSessionId, envelope);
-
-      // Drain queued follow-up for non-steering harnesses (Claude/Agy)
-      if (live.pendingQueue.length > 0 && !wasCancelled) {
-        const next = live.pendingQueue.shift()!;
+      // Keep the checkout between queued turns; inspect again and clean after the final turn.
+      const next = wasCancelled ? undefined : live.pendingQueue.shift();
+      notifyWorktreeCompletion(live, envelope, next && (() => {
         void dispatchSubagentTurn(live, next.message, next.origin, next.origin === 'user-direct' ? next.message : undefined);
-      }
+      }));
       return true;
     }
     return true;
@@ -1063,13 +1384,12 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   const watchdog = setInterval(() => {
     const now = Date.now();
     for (const [id, live] of liveRuns) {
-      if (live.record.status === 'running' && now - live.lastProgressAt > STALL_TIMEOUT_MS) {
+      if (live.record.status === 'running' && !isCancellationPending(id) && now - live.lastProgressAt > STALL_TIMEOUT_MS) {
         live.record.failureReason = 'stalled';
         live.record.status = 'failed';
         live.record.stage = 'stalled';
         live.record.endedAt = now;
-        const adapter = deps.getAdapter(live.record.harnessId);
-        try { void adapter?.cancelTurn(id); } catch { /* ignore */ }
+        void cancelAdapterTurn(live).catch(() => { /* Keep the guard until the adapter reports done. */ });
         persistAndPublish(live, true);
         queueLeadNotification(live.record.parentSessionId, [
           '<task-notification>',
@@ -1077,7 +1397,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           `<tag>${live.record.tag}</tag>`,
           `<agent>${live.record.agentId}</agent>`,
           '<status>failed</status>',
-          '<summary>stalled: 장시간 진행 응답이 없어 워치독이 서브에이전트 턴을 중단했습니다.</summary>',
+          '<summary>stalled: 장시간 진행 응답이 없어 워치독이 서브에이전트 턴 취소를 요청했습니다.</summary>',
           '</task-notification>',
         ].join('\n'));
       }
@@ -1102,6 +1422,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       if (live.record.parentSessionId === parentSessionId) {
         if (isActiveSubagentStatus(live.record.status)) void cancelRun(id);
         liveRuns.delete(id);
+        worktrees.delete(id);
       }
     }
     if (owners.delete(parentSessionId)) deps.revokeLeadToken(parentSessionId);
@@ -1118,6 +1439,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     deltaBatcher.dispose();
     streamBatcher.dispose();
     liveRuns.clear();
+    worktrees.clear();
+    unconfirmedCancelRunIds.clear();
     leads.clear();
     tabs.clear();
     owners.clear();

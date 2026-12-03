@@ -25,6 +25,8 @@ import { DEFAULT_AGENTS, DEFAULT_WORKFLOWS } from './workflowSeeds';
 import { defaultReuseModeForAgent } from './subagentReusePolicy';
 import type { Handler, Publish } from './runtime';
 
+export type StoredSubagentRun = SubagentRunRecord & { worktreeMerged?: boolean };
+
 const DEFAULT_DB_FILE = path.join(crewProfile, 'workflows.sqlite');
 const VALID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const VALID_MODES = new Set<OrchestrationMode>(['balanced', 'focused', 'swarm', 'conductor', 'none']);
@@ -96,7 +98,7 @@ function mapAgent(row: Record<string, unknown>): WorkflowAgent {
   };
 }
 
-function mapSubagentRun(row: Record<string, unknown>): SubagentRunRecord {
+function mapSubagentRun(row: Record<string, unknown>): StoredSubagentRun {
   let todo = null;
   if (typeof row.todo_json === 'string' && row.todo_json) {
     try { todo = JSON.parse(row.todo_json); } catch { todo = null; }
@@ -135,6 +137,7 @@ function mapSubagentRun(row: Record<string, unknown>): SubagentRunRecord {
     turnCount: Number(row.turn_count) || 0,
     worktreePath: typeof row.worktree_path === 'string' ? row.worktree_path : null,
     worktreeBranch: typeof row.worktree_branch === 'string' ? row.worktree_branch : null,
+    worktreeMerged: Number(row.worktree_merged) === 1,
     startedAt: Number(row.started_at) || 0,
     turnStartedAt: typeof row.turn_started_at === 'number' ? row.turn_started_at : null,
     endedAt: typeof row.ended_at === 'number' ? row.ended_at : null,
@@ -236,6 +239,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         turn_count INTEGER NOT NULL DEFAULT 0,
         worktree_path TEXT,
         worktree_branch TEXT,
+        worktree_merged INTEGER NOT NULL DEFAULT 0,
         started_at INTEGER NOT NULL,
         turn_started_at INTEGER,
         ended_at INTEGER,
@@ -272,6 +276,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       ['last_call_at', 'INTEGER'],
       ['reuse_count', 'INTEGER NOT NULL DEFAULT 0'],
       ['turn_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['worktree_merged', 'INTEGER NOT NULL DEFAULT 0'],
     ] as const) {
       if (!runColumns.has(column)) {
         opened.exec(`ALTER TABLE subagent_runs ADD COLUMN ${column} ${ddl}`);
@@ -287,8 +292,12 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     const insertAg = opened.prepare(
       'INSERT OR IGNORE INTO workflow_agents(id, kind, name, description, instructions, permission, session_reuse_mode, harness_id, model, effort, enabled, is_builtin, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
+    // Copy the existing reviewer's routing only when seeding a missing integrator.
+    const reviewerRow = opened.prepare("SELECT * FROM workflow_agents WHERE id = 'reviewer'").get() as Record<string, unknown> | undefined;
+    const reviewer = reviewerRow ? mapAgent(reviewerRow) : null;
     for (const ag of DEFAULT_AGENTS) {
-      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.sessionReuseMode || defaultReuseModeForAgent(ag.id), ag.harnessId, ag.model, ag.effort, ag.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
+      const route = ag.id === 'integrator' && reviewer?.harnessId && reviewer.model ? reviewer : ag;
+      insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.sessionReuseMode || defaultReuseModeForAgent(ag.id), route.harnessId, route.model, route.effort, route.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
     }
     db = opened;
     return opened;
@@ -526,7 +535,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
   }
 
   // --- Subagent Run Persistence ---
-  function upsertSubagentRun(run: SubagentRunRecord): void {
+  function upsertSubagentRun(run: StoredSubagentRun): void {
     openDb().prepare(`
       INSERT INTO subagent_runs(
         id, parent_session_id, parent_adapter_id, parent_subagent_id, project_id, cwd, tag,
@@ -534,8 +543,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         failure_reason, external_session_id, transcript_path, brief_summary, result_summary,
         todo_json, token_total, last_context_used, context_window, last_used_pct,
         last_cache_read, last_cache_write, last_cache_hit_pct, last_call_at, reuse_count, turn_count,
-        worktree_path, worktree_branch, started_at, turn_started_at, ended_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        worktree_path, worktree_branch, worktree_merged, started_at, turn_started_at, ended_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         tag = excluded.tag,
         status = excluded.status,
@@ -556,8 +565,9 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         last_call_at = COALESCE(excluded.last_call_at, subagent_runs.last_call_at),
         reuse_count = excluded.reuse_count,
         turn_count = excluded.turn_count,
-        worktree_path = COALESCE(excluded.worktree_path, subagent_runs.worktree_path),
-        worktree_branch = COALESCE(excluded.worktree_branch, subagent_runs.worktree_branch),
+        worktree_path = excluded.worktree_path,
+        worktree_branch = excluded.worktree_branch,
+        worktree_merged = excluded.worktree_merged,
         turn_started_at = COALESCE(excluded.turn_started_at, subagent_runs.turn_started_at),
         ended_at = excluded.ended_at,
         updated_at = excluded.updated_at
@@ -570,7 +580,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       run.lastContextUsed || 0, run.contextWindow || 0, run.lastUsedPct || 0,
       run.lastCacheRead || 0, run.lastCacheWrite || 0, run.lastCacheHitPct || 0,
       run.lastCallAt ?? null, run.reuseCount || 0, run.turnCount || 0,
-      run.worktreePath ?? null, run.worktreeBranch ?? null, run.startedAt ?? Date.now(), run.turnStartedAt ?? null,
+      run.worktreePath ?? null, run.worktreeBranch ?? null, run.worktreeMerged ? 1 : 0, run.startedAt ?? Date.now(), run.turnStartedAt ?? null,
       run.endedAt ?? null, run.updatedAt ?? Date.now()
     );
   }
@@ -596,7 +606,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       .run(to, from, adapterId);
   }
 
-  function listSubagentRuns(parentSessionId?: string): SubagentRunRecord[] {
+  function listSubagentRuns(parentSessionId?: string): StoredSubagentRun[] {
     const sql = openDb();
     const rows = (parentSessionId
       ? sql.prepare('SELECT * FROM subagent_runs WHERE parent_session_id = ? ORDER BY started_at ASC').all(parentSessionId)
@@ -604,12 +614,12 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     return rows.map(mapSubagentRun);
   }
 
-  function getSubagentRun(id: string): SubagentRunRecord | null {
+  function getSubagentRun(id: string): StoredSubagentRun | null {
     const row = openDb().prepare('SELECT * FROM subagent_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? mapSubagentRun(row) : null;
   }
 
-  function findSubagentByTag(parentSessionId: string, tag: string): SubagentRunRecord | null {
+  function findSubagentByTag(parentSessionId: string, tag: string): StoredSubagentRun | null {
     const row = openDb().prepare('SELECT * FROM subagent_runs WHERE parent_session_id = ? AND tag = ? ORDER BY updated_at DESC LIMIT 1').get(parentSessionId, tag) as Record<string, unknown> | undefined;
     return row ? mapSubagentRun(row) : null;
   }

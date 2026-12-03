@@ -31,6 +31,7 @@ const AGENT_SPAWN_TOOL_DEF = {
       tag: { type: 'string', description: '안정적 작업 스코프 식별자 (생략 시 자동 생성, 같은 작업 재요청 시 동일 tag 재사용)' },
       cwd: { type: 'string', description: '작업 폴더 경로 (기본: 리드 세션 작업 폴더)' },
       context: { type: 'string', description: '추가 문맥' },
+      isolation: { type: 'string', enum: ['auto', 'shared', 'worktree'], default: 'auto', description: 'auto(기본): swarm/conductor 또는 병렬 쓰기 워커를 워크트리로 격리. 읽기 전용 및 auto의 releaser·integrator는 shared.' },
     },
     required: ['agent', 'prompt'],
   },
@@ -54,24 +55,25 @@ const AGENT_SEND_TOOL_DEF = {
   },
 };
 
-const AGENT_MANAGE_ACTIONS = new Set(['list', 'status', 'read', 'close', 'cancel', 'cleanup']);
+const AGENT_MANAGE_ACTIONS = new Set(['list', 'status', 'read', 'close', 'cancel', 'diff', 'merge', 'cleanup']);
 
 const AGENT_MANAGE_TOOL_DEF = {
   name: 'agent_manage',
   description:
-    '실행 중이거나 완료된 서브에이전트를 조회·제어합니다. (action: list | status | read | close | cancel | cleanup)',
+    '실행 중이거나 완료된 서브에이전트를 조회·제어합니다. (action: list | status | read | close | cancel | diff | merge | cleanup)',
   inputSchema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: ['list', 'status', 'read', 'close', 'cancel', 'cleanup'],
+        enum: ['list', 'status', 'read', 'close', 'cancel', 'diff', 'merge', 'cleanup'],
         description: '실행할 관리 액션',
       },
       tag: { type: 'string', description: '대상 작업 스코프 tag' },
       task_id: { type: 'string', description: '대상 run/task ID' },
       sessionId: { type: 'string', description: '대상 서브에이전트 세션/실행 ID' },
-      force: { type: 'boolean', description: 'cleanup 시 완료 항목 즉시 정리 여부' },
+      force: { type: 'boolean', description: 'cleanup 시 미병합 변경도 삭제할지 여부 (기본 false)' },
+      cleanup: { type: 'boolean', default: true, description: 'merge 성공 후 워크트리 자동 정리 여부' },
     },
     required: ['action'],
   },
@@ -252,7 +254,7 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
             } else if (name === 'agent_manage') {
               const action = typeof args.action === 'string' ? args.action.trim() : '';
               if (!AGENT_MANAGE_ACTIONS.has(action)) {
-                throw new Error(`agent_manage는 list|status|read|close|cancel|cleanup 액션만 지원합니다: ${action || '(비어 있음)'}`);
+                throw new Error(`agent_manage는 list|status|read|close|cancel|diff|merge|cleanup 액션만 지원합니다: ${action || '(비어 있음)'}`);
               }
               text = await handler.handleAgentTool(ctx, { ...args, type: action });
             } else if (name === 'agent') {

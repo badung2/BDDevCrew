@@ -1,4 +1,5 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useContext, useEffect, useId, useRef, useState } from 'react';
+import { ChatPaneActiveContext } from '../AttachmentThumbnail';
 import {
   isA2uiBinding, materializeA2uiAction, resolveA2uiValue,
   type A2uiAction, type A2uiNode, type A2uiSegment,
@@ -97,14 +98,18 @@ function Tabs({ node, controls }: { node: Extract<A2uiNode, { component: 'Tabs' 
 }
 
 function Modal({ node, controls }: { node: Extract<A2uiNode, { component: 'Modal' }>; controls: Controls }) {
+  const paneActive = useContext(ChatPaneActiveContext);
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const textNode = node.trigger.component === 'Button' ? node.trigger.child : node.trigger;
   const title = textNode.component === 'Text' ? valueOf(textNode.text, controls.data, '') : '';
+  useEffect(() => {
+    if (!paneActive && dialog.current?.open) dialog.current.close();
+  }, [paneActive]);
   return <div>
     <button type="button" ref={trigger} className={buttonClass} style={buttonStyle} aria-haspopup="dialog"
-      onClick={() => { if (!dialog.current?.open) dialog.current?.showModal(); }}>{title || '자세히 보기'}</button>
-    <dialog ref={dialog} aria-label={title || '자세히 보기'} onClose={() => trigger.current?.focus()}
+      onClick={() => { if (paneActive && !dialog.current?.open) dialog.current?.showModal(); }}>{title || '자세히 보기'}</button>
+    <dialog ref={dialog} aria-label={title || '자세히 보기'} onClose={() => { if (paneActive) trigger.current?.focus(); }}
       className="m-auto max-h-[80vh] max-w-[min(36rem,90vw)] overflow-auto rounded-lg border p-4 backdrop:bg-black/45"
       style={{ ...fieldStyle, background: 'var(--card)' }}>
       <div className="mb-2 flex justify-end"><button type="button" className={buttonClass} style={buttonStyle}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -27,7 +27,7 @@ import { findA2uiActionLabel, parseA2uiActionPrompt, type A2uiAction } from '../
 import type { ChatBlock, ChatMessage, ChatStepItem, ToolCallItem } from '../../shared/types';
 import { fmtAgo } from '../../utils/formatKo';
 import { isRenderableLocalImagePath, renderSanitizedMarkdown } from './sanitizeMarkdown';
-import { MessageAttachmentGrid } from './AttachmentThumbnail';
+import { ChatPaneActiveContext, MessageAttachmentGrid } from './AttachmentThumbnail';
 import { stripInternalUserPrefixes } from './remoteHistory';
 import { isArtifactPreviewablePath, openLocalArtifactInPane, parseLineRange } from '../pane-artifact/openArtifact';
 
@@ -513,7 +513,13 @@ export const InlineImageLightbox: React.FC<{
   localPath?: string;
   onClose: () => void;
 }> = ({ src, alt, localPath, onClose }) => {
+  const paneActive = useContext(ChatPaneActiveContext);
   useEffect(() => {
+    if (!paneActive) onClose();
+  }, [paneActive, onClose]);
+
+  useEffect(() => {
+    if (!paneActive) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -522,7 +528,9 @@ export const InlineImageLightbox: React.FC<{
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [paneActive, onClose]);
+
+  if (!paneActive) return null;
 
   const fileName = localPath ? localPath.split('/').pop() || localPath : alt || '이미지 미리보기';
 

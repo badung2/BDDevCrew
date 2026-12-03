@@ -56,7 +56,9 @@ import { AssistantTurnView, StepsChecklistView, UserMessageBubble } from './Assi
 import { SubagentPanel } from './SubagentPanel';
 import { PinnedA2uiDock } from './a2ui/Answer';
 import { parseA2uiFences, type A2uiSegment } from '../../shared/a2ui';
-import { ComposerAttachmentStrip } from './AttachmentThumbnail';
+import { ChatPaneActiveContext, ComposerAttachmentStrip } from './AttachmentThumbnail';
+import { ContextEfficiencyBanner } from './ContextEfficiencyBanner';
+import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
 import { ModelPickerPopover } from './ModelPickerPopover';
 import { WorkflowRulePicker } from './WorkflowRulePicker';
 import { SUBAGENT_ACTIVITY_PANE, useSubagentStore } from '../pane-subagent-activity/subagentStore';
@@ -140,7 +142,9 @@ export interface ChatPaneViewProps extends PaneComponentProps<ChatTabState> {
   ctx: DeskClientContext<PaneChatConfig>;
 }
 
-export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, updateState, ctx }) => {
+export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active, updateState, ctx }) => {
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const state = tab.state;
   const hostId = getDeskKernelBridge()?.env.workspaceHostId;
   const sessionId = state.sessionId;
@@ -263,6 +267,14 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
   const [pendingSwitch, setPendingSwitch] = useState<{ patch: Partial<ChatTabState>; label: string } | null>(null);
+  const pendingContextAdvice = useChatSessionStore((s) => s.pendingContextAdviceBySession[sessionId] ?? null);
+  const setPendingContextAdviceStore = useChatSessionStore((s) => s.setPendingContextAdvice);
+  const setPendingContextAdvice = useCallback(
+    (advice: { text: string; attachments: string[]; delivery?: 'queue' | 'immediate'; fromQueue?: boolean; a2uiEnabled?: boolean; result: ContextEfficiencyResult } | null) => {
+      setPendingContextAdviceStore(sessionId, advice);
+    },
+    [sessionId, setPendingContextAdviceStore]
+  );
   const [unpinnedStepsMsgId, setUnpinnedStepsMsgId] = useState<string | null>(null);
   const [a2uiPin, setA2uiPin] = useState<{ sessionId: string; messageId: string; pinned: boolean }>();
 
@@ -321,7 +333,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     if (state.initialPrompt) {
       setInput(state.initialPrompt);
       updateState({ initialPrompt: undefined });
-      textareaRef.current?.focus();
+      if (active) textareaRef.current?.focus();
     }
   }, [state.initialPrompt, updateState]);
 
@@ -630,13 +642,17 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
   }, [input]);
 
   useEffect(() => {
+    if (!active && plusMenuOpen) {
+      setPlusMenuOpen(false);
+      return;
+    }
     if (!plusMenuOpen) return;
     const onClick = () => {
       setPlusMenuOpen(false);
     };
     window.addEventListener('click', onClick);
     return () => window.removeEventListener('click', onClick);
-  }, [plusMenuOpen]);
+  }, [active, plusMenuOpen]);
 
   // Hydrate & fs.watch with proper cleanup (`unwatchSession`) + race guard (mandatory fix b)
   useEffect(() => {
@@ -669,7 +685,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     };
     syncTranscript();
     const onVisible = () => {
-      if (!document.hidden) syncTranscript();
+      if (!document.hidden && activeRef.current) syncTranscript();
     };
     document.addEventListener('visibilitychange', onVisible);
 
@@ -1100,6 +1116,23 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     const text = raw.trim();
     if (uploadRef.current || (!text && attachedImages.length === 0)) return;
 
+    if (!isRunning && !text.startsWith('/')) {
+      const supportsCompact = builtinSlashCommandsForAdapter(adapterId).some((c) => c.command === '/compact');
+      const result = evaluateContextEfficiency({
+        adapterId,
+        currentContext: metrics?.currentContext ?? 0,
+        lastCallAt: metrics?.lastCallAt,
+        promptText: text,
+        messageCount: messages.length,
+        supportsCompact,
+      });
+      if (result.shouldWarn) {
+        setPendingContextAdvice({ text, attachments: [...attachedImages], delivery, result });
+        return;
+      }
+    }
+    setPendingContextAdvice(null);
+
     // Force macOS Korean IME to terminate any in-flight composition cleanly so no ghost syllable leaks back
     postSubmitGuardUntilRef.current = Date.now() + 80;
     if (isComposingRef.current && ta) {
@@ -1438,9 +1471,28 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
     ctx.ui.showContextMenu(e.clientX, e.clientY, items);
   };
 
+  useEffect(() => {
+    if (!active) {
+      setContextDetailOpen(false);
+      setContextGaugeOpen(false);
+      setModelMenuOpen(false);
+      setRemotePicker(null);
+      return;
+    }
+    if (stickToBottomRef.current) {
+      smoothScrollToBottom(true);
+    }
+  }, [active, smoothScrollToBottom]);
+
   return (
+    <ChatPaneActiveContext.Provider value={active}>
     <div
-      className="relative flex-1 min-h-0 flex flex-col @container"
+      className={
+        active
+          ? 'relative z-[1] flex-1 min-h-0 flex flex-col @container'
+          : 'pointer-events-none invisible absolute inset-0 flex flex-col @container'
+      }
+      aria-hidden={!active}
       style={{ background: 'var(--bg)' }}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -1455,7 +1507,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
           void uploadRemote(files.map((blob) => ({ blob, name: blob.name })));
         }} />
       )}
-      {hostId && remotePicker && (
+      {active && hostId && remotePicker && (
         <RemoteDirectoryPicker hostId={hostId} invoke={(m, p) => ctx.rpc.invoke(m, p)}
           initialPath={state.cwd || undefined} kind={remotePicker === 'file' ? 'file' : 'directory'}
           title={remotePicker === 'cwd' ? '서버 작업 폴더' : remotePicker === 'dir' ? '서버에 있는 추가 폴더' : '서버에 있는 첨부 파일'}
@@ -1958,6 +2010,59 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                 </span>
               </button>
             </div>
+          )}
+
+          {active && pendingContextAdvice && (
+            <ContextEfficiencyBanner
+              result={pendingContextAdvice.result}
+              onClose={() => setPendingContextAdvice(null)}
+              onCompact={() => {
+                if (!pendingContextAdvice.result.supportsCompact) return;
+                setPendingContextAdvice(null);
+                void sendPrompt(groupId, tab.id, state, '/compact');
+              }}
+              onContinue={() => {
+                const pending = pendingContextAdvice;
+                if (!pending.fromQueue && uploadRef.current) return;
+                const liveText = pending.fromQueue ? pending.text : (textareaRef.current?.value ?? input).trim();
+                const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
+                setPendingContextAdvice(null);
+                if (!liveText && liveAttachments.length === 0) return;
+                if (!pending.fromQueue) {
+                  postSubmitGuardUntilRef.current = Date.now() + 80;
+                  isComposingRef.current = false;
+                  compositionDataRef.current = '';
+                  setInput('');
+                  if (textareaRef.current) textareaRef.current.value = '';
+                  for (const file of liveAttachments) stagedUploads.current.delete(file);
+                  setAttachedImages([]);
+                }
+                void sendPrompt(groupId, tab.id, state, liveText, liveAttachments, pending.delivery, pending.a2uiEnabled);
+              }}
+              onNewSession={() => {
+                const pending = pendingContextAdvice;
+                if (!pending.fromQueue && uploadRef.current) return;
+                const liveText = pending.fromQueue ? pending.text : (textareaRef.current?.value ?? input).trim();
+                const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
+                setPendingContextAdvice(null);
+                if (!liveText && liveAttachments.length === 0) return;
+                const init = { cwd: state.cwd, addDirs: state.addDirs, projectLabel: state.projectLabel, projectOwnerKey: state.projectOwnerKey, adapterId, model: state.model, effort: state.effort, mode: state.mode };
+                const newTabId = addTabToGroup(groupId, 'chat', init);
+                if (!newTabId) return;
+                const newTab = useLayoutStore.getState().groups[groupId]?.tabs.find((t) => t.id === newTabId);
+                if (!newTab) return;
+                if (!pending.fromQueue) {
+                  postSubmitGuardUntilRef.current = Date.now() + 80;
+                  isComposingRef.current = false;
+                  compositionDataRef.current = '';
+                  setInput('');
+                  if (textareaRef.current) textareaRef.current.value = '';
+                  for (const file of liveAttachments) stagedUploads.current.delete(file);
+                  setAttachedImages([]);
+                }
+                void sendPrompt(groupId, newTabId, newTab.state as ChatTabState, liveText, liveAttachments, undefined, pending.a2uiEnabled);
+              }}
+            />
           )}
 
           {/* 동적 플러그인 슬롯: chat:above-composer (hud-token-bar 등) */}
@@ -2510,7 +2615,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
 
                   <ModelPickerPopover
                     key={adapterId}
-                    open={modelMenuOpen}
+                    open={active && modelMenuOpen}
                     anchorRef={modelBtnRef}
                     onClose={() => setModelMenuOpen(false)}
                     availableModelsCount={availableModels.length}
@@ -2601,8 +2706,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
                     onClick={(e) => { e.stopPropagation(); setPlusMenuOpen(false); setModelMenuOpen(false); setContextGaugeOpen((v) => !v); }}>
                     <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--muted)" strokeOpacity="0.35" strokeWidth="2" />{metrics && metrics.currentContext > 0 && <circle cx="10" cy="10" r="8" fill="none" stroke={contextColor(contextPct(metrics))} strokeWidth="2" strokeLinecap="round" strokeDasharray={`${Math.min(100, contextPct(metrics)) * 50.265 / 100} 50.265`} transform="rotate(-90 10 10)" />}</svg>
                   </button>
-                  {contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} categories={contextCategories} compactDisabled={isRunning || !adapterAvailable || messages.length === 0} onClose={() => setContextGaugeOpen(false)} onDetail={() => { setContextGaugeOpen(false); setContextDetailOpen(true); }} onCompact={() => { if (isRunning || !adapterAvailable || messages.length === 0) return; setContextGaugeOpen(false); void sendPrompt(groupId, tab.id, state, '/compact'); }} />}
-                  {contextDetailOpen && <ContextDetailModal metrics={metrics} categories={contextCategories} onClose={() => setContextDetailOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
+                  {active && contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} categories={contextCategories} compactDisabled={isRunning || !adapterAvailable || messages.length === 0} onClose={() => setContextGaugeOpen(false)} onDetail={() => { setContextGaugeOpen(false); setContextDetailOpen(true); }} onCompact={() => { if (isRunning || !adapterAvailable || messages.length === 0) return; setContextGaugeOpen(false); void sendPrompt(groupId, tab.id, state, '/compact'); }} />}
+                  {active && contextDetailOpen && <ContextDetailModal metrics={metrics} categories={contextCategories} onClose={() => setContextDetailOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
                 </div>
                 {isRunning && !input.trim() && attachedImages.length === 0 ? (
                   <button
@@ -2642,5 +2747,6 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, update
         </div>
       </div>
     </div>
+    </ChatPaneActiveContext.Provider>
   );
 };

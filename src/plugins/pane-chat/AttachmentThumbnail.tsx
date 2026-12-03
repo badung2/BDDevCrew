@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
+
+export const ChatPaneActiveContext = createContext(true);
 import { createPortal } from 'react-dom';
 import { FolderPlus, Image as ImageIcon, Paperclip, X } from 'lucide-react';
 import { getDeskKernelBridge } from '../../kernel/client';
@@ -76,12 +78,18 @@ export function useImageThumbnail(filePath: string | null, maxSize = 200): strin
 }
 
 const ImageLightboxModal: React.FC<{ filePath: string; onClose: () => void }> = ({ filePath, onClose }) => {
+  const paneActive = useContext(ChatPaneActiveContext);
   const fullSrc = useImageThumbnail(filePath, 1400);
   const thumbSrc = useImageThumbnail(filePath, 200);
   const displaySrc = fullSrc || thumbSrc;
   const fileName = filePath.split(/[\\/]/).pop() || filePath;
 
   useEffect(() => {
+    if (!paneActive) onClose();
+  }, [paneActive, onClose]);
+
+  useEffect(() => {
+    if (!paneActive) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -90,7 +98,9 @@ const ImageLightboxModal: React.FC<{ filePath: string; onClose: () => void }> = 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [paneActive, onClose]);
+
+  if (!paneActive) return null;
 
   return createPortal(
     <div

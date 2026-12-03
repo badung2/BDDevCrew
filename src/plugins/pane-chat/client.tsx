@@ -241,7 +241,7 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
       icon: MessageSquare,
       accentColor: '#3b82f6',
       shortcut: '⌘N',
-      keepAlive: 'never',
+      keepAlive: 'group',
       showInLauncher: true,
       showInOmnibox: true,
       order: 10,

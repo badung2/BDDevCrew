@@ -1,5 +1,7 @@
 import { mergeRemoteHistory, sanitizeChatHistory } from './remoteHistory';
 import { formatA2uiActionPrompt, prepareA2uiPrompt, type A2uiAction } from '../../shared/a2ui';
+import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
+import { builtinSlashCommandsForAdapter } from './modelCatalog';
 import { CREW_NEUTRAL_TITLE, extractStandaloneCrewTitle, prependCrewTitleDirective, readLeadingCrewTitle } from '../../shared/crewTitle';
 import { useWorkflowStore } from '../workflow/workflowStore';
 import { create } from 'zustand';
@@ -103,6 +105,7 @@ export interface ChatSessionStoreState {
   metricsBySession: Record<string, SessionMetrics>;
   runningSessions: Record<string, boolean>;
   queuedPromptsBySession: Record<string, QueuedPromptItem[]>;
+  pendingContextAdviceBySession: Record<string, { text: string; attachments: string[]; delivery?: 'queue' | 'immediate'; fromQueue?: boolean; a2uiEnabled?: boolean; result: ContextEfficiencyResult }>;
   authPrompts: Record<string, AuthPrompt>;
   permissionPrompts: Record<string, PermissionPrompt>;
   questionPrompts: Record<string, QuestionPrompt>;
@@ -151,6 +154,7 @@ export interface ChatSessionStoreState {
   updateQueuedPrompt: (tabSessionId: string, queueId: string, nextPrompt: string) => void;
   sendQueuedNow: (groupId: string, tabId: string, state: ChatTabState, queueId: string) => Promise<void>;
   clearQueuedPrompts: (tabSessionId: string) => void;
+  setPendingContextAdvice: (tabSessionId: string, advice: { text: string; attachments: string[]; delivery?: 'queue' | 'immediate'; fromQueue?: boolean; a2uiEnabled?: boolean; result: ContextEfficiencyResult } | null) => void;
   cancelTurn: (tabSessionId: string, adapterIdOverride?: string) => Promise<void>;
   submitAuthCode: (tabSessionId: string, code: string) => Promise<void>;
   startCliLogin: (tabSessionId: string, methodId?: string) => Promise<{ ok: boolean; error?: string }>;
@@ -198,6 +202,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
   metricsBySession: {},
   runningSessions: {},
   queuedPromptsBySession: {},
+  pendingContextAdviceBySession: {},
   authPrompts: {},
   permissionPrompts: {},
   questionPrompts: {},
@@ -660,6 +665,15 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     if (!item) return;
     get().removeQueuedPrompt(sid, queueId);
     await get().sendPrompt(groupId, tabId, state, item.prompt, item.images, 'immediate', item.a2uiEnabled === true);
+  },
+
+  setPendingContextAdvice: (tabSessionId, advice) => {
+    set((prev) => {
+      const next = { ...prev.pendingContextAdviceBySession };
+      if (advice) next[tabSessionId] = advice;
+      else delete next[tabSessionId];
+      return { pendingContextAdviceBySession: next };
+    });
   },
 
   clearQueuedPrompts: (tabSessionId) => {
@@ -1434,10 +1448,35 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       });
 
       if (nextQueuedItem && target) {
-        setTimeout(() => {
-          void get().sendPrompt(target.groupId, target.tabId, target.state, nextQueuedItem.prompt,
-            nextQueuedItem.images, undefined, nextQueuedItem.a2uiEnabled === true);
-        }, 80);
+        const latestState = get();
+        const latestMetrics = latestState.metricsBySession[sid];
+        const latestMessages = latestState.messagesBySession[sid] ?? [];
+        const adapterId = target.state.adapterId || 'agent-agy';
+        const supportsCompact = builtinSlashCommandsForAdapter(adapterId).some((c) => c.command === '/compact');
+        const adviceResult = !nextQueuedItem.prompt.trim().startsWith('/')
+          ? evaluateContextEfficiency({
+              adapterId,
+              currentContext: latestMetrics?.currentContext ?? 0,
+              lastCallAt: latestMetrics?.lastCallAt,
+              promptText: nextQueuedItem.prompt,
+              messageCount: latestMessages.length,
+              supportsCompact,
+            })
+          : null;
+        if (adviceResult?.shouldWarn) {
+          get().setPendingContextAdvice(sid, {
+            text: nextQueuedItem.prompt,
+            attachments: [...(nextQueuedItem.images ?? [])],
+            fromQueue: true,
+            a2uiEnabled: nextQueuedItem.a2uiEnabled === true,
+            result: adviceResult,
+          });
+        } else {
+          setTimeout(() => {
+            void get().sendPrompt(target.groupId, target.tabId, target.state, nextQueuedItem.prompt,
+              nextQueuedItem.images, undefined, nextQueuedItem.a2uiEnabled === true);
+          }, 80);
+        }
       }
     }
   },
@@ -1449,6 +1488,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       const metricsBySession = { ...prev.metricsBySession };
       const runningSessions = { ...prev.runningSessions };
       const queuedPromptsBySession = { ...prev.queuedPromptsBySession };
+      const pendingContextAdviceBySession = { ...prev.pendingContextAdviceBySession };
       const authPrompts = { ...prev.authPrompts };
       const permissionPrompts = { ...prev.permissionPrompts };
       const questionPrompts = { ...prev.questionPrompts };
@@ -1459,6 +1499,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       delete metricsBySession[tabSessionId];
       delete runningSessions[tabSessionId];
       delete queuedPromptsBySession[tabSessionId];
+      delete pendingContextAdviceBySession[tabSessionId];
       delete authPrompts[tabSessionId];
       delete permissionPrompts[tabSessionId];
       delete questionPrompts[tabSessionId];
@@ -1470,6 +1511,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         metricsBySession,
         runningSessions,
         queuedPromptsBySession,
+        pendingContextAdviceBySession,
         authPrompts,
         permissionPrompts,
         questionPrompts,

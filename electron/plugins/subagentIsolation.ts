@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isMandatorySubagentAsset } from '../../src/shared/workflowProtocol';
 
 export const SUBAGENT_INSTRUCTIONS = 'You are a BDDevCrew subagent. Complete the assigned task within its scope and report the result to the lead agent.';
 
@@ -12,10 +11,10 @@ export interface SubagentAssets {
   allowedPlugins?: string[];
 }
 
-export function allowsSubagentAsset(kind: 'mcp' | 'skill' | 'plugin', name: string, allowed?: string[]): boolean {
+export function allowsSubagentAsset(_kind: 'mcp' | 'skill' | 'plugin', name: string, allowed?: string[]): boolean {
   const normalized = name.trim().toLowerCase();
   return normalized !== 'crew_orchestrator' &&
-    (isMandatorySubagentAsset(kind, name) || !!allowed?.some((entry) => entry.trim().toLowerCase() === normalized));
+    !!allowed?.some((entry) => entry.trim().toLowerCase() === normalized);
 }
 
 export function isolationKey(value: unknown): string {

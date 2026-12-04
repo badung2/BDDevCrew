@@ -107,6 +107,7 @@ function ensureBridgeScript(profileDir: string): string {
     "    const buf = Buffer.from(body, 'utf8');",
     "    const req = http.request({ hostname: parsed.hostname, port: parsed.port, path: parsed.pathname, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': buf.length, 'Authorization': 'Bearer ' + token } }, (res) => {",
     "      const chunks = []; res.on('data', (c) => chunks.push(c));",
+    "      res.on('error', reject);",
     "      res.on('end', () => resolve({ status: res.statusCode || 500, body: Buffer.concat(chunks).toString('utf8') }));",
     "    });",
     "    req.on('error', reject); req.write(buf); req.end();",
@@ -120,9 +121,31 @@ function ensureBridgeScript(profileDir: string): string {
     "  else { process.stdout.write(text.replace(/\\r?\\n/g, ' ') + '\\n'); }",
     "}",
     "async function handle(raw) {",
-    "  const t = raw.trim(); if (!t) return;",
-    "  try { const res = await post(t); if (res.body && res.body.trim()) writeMsg(res.body.trim()); } catch (e) {",
-    "    try { const j = JSON.parse(t); if (j.id !== undefined) writeMsg(JSON.stringify({ jsonrpc: '2.0', id: j.id, error: { code: -32603, message: String(e) } })); } catch {}",
+    "  let request;",
+    "  try { request = JSON.parse(raw); } catch {",
+    "    writeMsg(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));",
+    "    return;",
+    "  }",
+    "  const id = request?.id;",
+    "  const wantsReply = id === null || typeof id === 'string' || typeof id === 'number';",
+    "  const fail = (code, message) => writeMsg(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }));",
+    "  try {",
+    "    const { status, body } = await post(raw);",
+    "    if (!wantsReply) return;",
+    "    if (status === 401) return fail(-32001, 'Unauthorized');",
+    "    if (status < 200 || status >= 300) return fail(-32603, 'MCP HTTP error: ' + status);",
+    "    let reply;",
+    "    try { reply = JSON.parse(body); } catch { return fail(-32603, 'Invalid MCP JSON-RPC response'); }",
+    "    const hasResult = Object.hasOwn(reply ?? {}, 'result');",
+    "    const hasError = Object.hasOwn(reply ?? {}, 'error');",
+    "    const error = reply?.error;",
+    "    if (reply?.jsonrpc !== '2.0' || reply.id !== id || hasResult === hasError ||",
+    "        (hasError && (!error || typeof error !== 'object' || !Number.isInteger(error.code) || typeof error.message !== 'string'))) {",
+    "      return fail(-32603, 'Invalid MCP JSON-RPC response');",
+    "    }",
+    "    writeMsg(JSON.stringify(reply));",
+    "  } catch {",
+    "    if (wantsReply) fail(-32603, 'MCP transport error');",
     "  }",
     "}",
     "function drain() {",
@@ -183,13 +206,6 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
     }
   }
 
-  function rotateSessionToken(parentSessionId: string, expectedToken: string): string {
-    const ctx = sessions.get(expectedToken);
-    if (!ctx || parentToToken.get(parentSessionId) !== expectedToken) throw new Error('이미 종료되거나 재연결된 크루 세션입니다.');
-    revokeSession(parentSessionId);
-    return issueSessionToken(ctx).token;
-  }
-
   async function start(): Promise<{ port: number; bridgePath: string }> {
     if (server && port > 0) return { port, bridgePath };
     server = http.createServer((req, res) => {
@@ -200,7 +216,7 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
       const auth = String(req.headers.authorization || '');
       const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
       if (!sessions.has(token)) {
-        res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Unauthorized' }));
+        res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }));
         return;
       }
       const chunks: Buffer[] = [];
@@ -208,7 +224,7 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
       req.on('end', async () => {
         const ctx = sessions.get(token);
         if (!ctx) {
-          res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Unauthorized' }));
+          res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }));
           return;
         }
         let rpc: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
@@ -293,7 +309,7 @@ export function createCrewMcpServer(handler: CrewMcpToolHandler, profileDir = cr
     port = 0;
   }
 
-  return { start, close, issueSessionToken, revokeSession, rotateSessionToken, getPort: () => port, getBridgePath: () => bridgePath };
+  return { start, close, issueSessionToken, revokeSession, getPort: () => port, getBridgePath: () => bridgePath };
 }
 
 export type CrewMcpServer = ReturnType<typeof createCrewMcpServer>;

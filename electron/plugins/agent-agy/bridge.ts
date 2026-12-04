@@ -538,7 +538,7 @@ export class AgyPluginBridge {
     return true;
   }
 
-  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'commandGuard' | 'crewMcps' | 'crewSkills' | 'refreshCrewMcpToken'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
+  async sendPrompt(req: AgySendPromptRequest & SubagentAssets & Pick<AgentSendPromptRequest, 'commandGuard' | 'crewMcps' | 'crewSkills'>): Promise<{ ok: boolean; error?: string; authRequired?: boolean }> {
     this.killOneShot(req.tabSessionId);
 
     const trimmed = req.prompt.trim();
@@ -586,9 +586,8 @@ export class AgyPluginBridge {
       'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm',
       ...mapCommandGuardBlockedToolsToAgyDisabled(activeCommandGuard),
     ])];
-    let crewMcpToken = req.crewMcpToken;
-    const policyKey = () => JSON.stringify([req.readOnlyGuard, activeCommandGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, crewMcpToken]);
-    let guardKey = policyKey();
+    const crewMcpToken = req.crewMcpToken;
+    const guardKey = JSON.stringify([req.readOnlyGuard, activeCommandGuard, disabledTools, req.systemPromptAppend, req.crewMcps, req.crewSkills, req.crewMcpBridgePath, req.crewMcpUrl, crewMcpToken]);
     let binding = this.tabBindings.get(req.tabSessionId);
     if (binding?.inTurn && binding.guardKey !== guardKey) {
       return { ok: false, error: 'Cannot change tool policy while an Antigravity turn is active.' };
@@ -606,10 +605,6 @@ export class AgyPluginBridge {
       const previousTab = req.agyConversationId ? this.sessionToTab.get(req.agyConversationId) : undefined;
       const previousBinding = previousTab ? this.tabBindings.get(previousTab) : undefined;
       if (previousBinding?.inTurn) return { ok: false, error: '이 Antigravity 대화에서 응답이 진행 중입니다.' };
-      if (!req.isSubagent && req.agyConversationId && crewMcpToken && req.refreshCrewMcpToken) {
-        crewMcpToken = req.refreshCrewMcpToken();
-        guardKey = policyKey();
-      }
       let sessionId: string | null = null;
       let resumedModels: AgyModelOption[] | null = null;
       const orchestratorMcp = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && crewMcpToken

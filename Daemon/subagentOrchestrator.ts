@@ -72,7 +72,6 @@ export interface OrchestratorDeps {
   publish: Publish;
   getAdapter: (adapterId: string) => AgentAdapterHostService | undefined;
   sendToLead: (lead: LeadTurn & { prompt: string }) => Promise<void | ((targetTab?: string) => void)>;
-  revokeLeadToken: (parentSessionId: string) => void;
 }
 
 // Keep the original tab for adapter lifecycle and inventory accounting. Only the
@@ -207,7 +206,6 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     if (previous && previous.parent !== parent) detachLeadTab(tab, previous.adapterId);
     tabs.set(tab, { adapterId, parent, conversationId: external, watched: !forTurn || Boolean(reusable && previous.watched) });
     if (owner !== tab && (forTurn || !owner || !leads.get(parent)?.inTurn)) {
-      if (owner) deps.revokeLeadToken(parent);
       owners.set(parent, tab);
       const lead = leads.get(parent);
       if (!forTurn && lead) {
@@ -230,7 +228,6 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     if (owners.get(binding.parent) !== tab) return;
     const parent = binding.parent;
     owners.delete(parent);
-    deps.revokeLeadToken(parent);
     const lead = leads.get(parent);
     if (lead?.inTurn && !departingTurns.has(parent)) departingTurns.set(parent, tab);
 
@@ -1425,7 +1422,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         worktrees.delete(id);
       }
     }
-    if (owners.delete(parentSessionId)) deps.revokeLeadToken(parentSessionId);
+    owners.delete(parentSessionId);
     for (const [tab, binding] of tabs) {
       if (binding.parent === parentSessionId) tabs.delete(tab);
     }

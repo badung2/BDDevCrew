@@ -1,5 +1,8 @@
 // node --experimental-transform-types --test Daemon/conductor.test.mjs
 import assert from 'node:assert/strict';
+import { spawn as spawnProcess } from 'node:child_process';
+import http from 'node:http';
+import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,14 +45,13 @@ function fixture(t, sendToLead = async () => {}, publish = () => {}) {
   const dbPath = path.join(dir, 'workflows.sqlite');
   const store = createWorkflowStore(dbPath);
   store.saveAgent({ id: 'worker', enabled: true, harnessId: adapterId, model: 'fixture' });
-  const revoked = [];
   const make = (store) => createSubagentOrchestrator({
-    store, publish, sendToLead, revokeLeadToken: (id) => revoked.push(id),
+    store, publish, sendToLead,
     getAdapter: () => ({ sendPrompt: async () => ({ ok: true }) }),
   });
   const orch = make(store);
   t.after(() => { orch.dispose(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  return { store, orch, revoked, make, dbPath };
+  return { store, orch, make, dbPath };
 }
 
 function ctx(parentSessionId) {
@@ -85,19 +87,26 @@ test('completion notification reuses last accepted project, workflow and Conduct
   assert.match(received.prompt, /<task-notification>/);
 });
 
-test('reopened tabs share durable worker identity, revoke old ownership, and project monitor rows', async (t) => {
-  const { orch, store, revoked, make, dbPath } = fixture(t);
+test('reopened tabs share durable worker identity, transfer ownership, and project monitor rows', async (t) => {
+  const { orch, store, make, dbPath } = fixture(t);
   const first = orch.bindLeadTab('original-tab', adapterId, undefined, true);
   lead(orch, 'original-tab', first)(true);
   const worker = await spawn(orch, first, 'before-session-init');
   orch.handleAdapterEvent({ type: 'session_init', tabSessionId: 'original-tab', agyConversationId: conversationId });
   assert.throws(() => orch.bindLeadTab('new-tab', adapterId, conversationId, true), /다른 탭/);
   done(orch, 'original-tab');
+  const mcp = createCrewMcpServer(orch.mcpHandler, path.dirname(dbPath));
+  await mcp.start();
+  t.after(() => mcp.close());
+  const original = mcp.issueSessionToken(ctx(first));
+  const list = () => fetch(original.url, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + original.token },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
   const reopened = orch.bindLeadTab('new-tab', adapterId, conversationId, true);
   assert.equal(reopened, first);
-  assert.deepEqual(revoked, [first]);
   orch.detachLeadTab('original-tab', adapterId);
-  assert.deepEqual(revoked, [first], 'stale unwatch must not revoke current owner');
+  assert.equal((await list()).status, 200);
   const handlers = new Map();
   orch.registerRpc((method, handler) => handlers.set(method, handler));
   const rows = handlers.get(SUBAGENT_RPC.LIST)({ parentSessionId: 'new-tab' });
@@ -105,7 +114,10 @@ test('reopened tabs share durable worker identity, revoke old ownership, and pro
   const { workers } = JSON.parse(await orch.mcpHandler.handleAgentTool(ctx(reopened), { type: 'list' }));
   assert.deepEqual(workers.map((r) => r.task_id), [worker]);
   orch.detachLeadTab('new-tab', adapterId);
-  assert.deepEqual(revoked, [first, first]);
+  assert.equal((await list()).status, 200);
+  assert.equal(mcp.issueSessionToken({ ...ctx(first), exploreAvailable: true }).token, original.token);
+  const reply = await (await list()).json();
+  assert.ok(reply.result.tools.some(({ name }) => name === 'explore'));
   assert.notEqual(orch.bindLeadTab('original-tab', adapterId, 'different-conversation', true), first);
   assert.notEqual(orch.bindLeadTab('another-harness', 'agent-claude', conversationId, true), first);
   const restartedStore = createWorkflowStore(dbPath);
@@ -139,14 +151,13 @@ test('closed tabs do not wake on completion; rewatch sends queued completion to 
 test('detaching a busy owner immediately projects to an existing watcher and delivers once the old turn ends', async (t) => {
   const events = [];
   const { promise, resolve } = Promise.withResolvers();
-  const { orch, revoked } = fixture(t, async (note) => { resolve(note); }, (topic, payload) => events.push({ topic, payload }));
+  const { orch } = fixture(t, async (note) => { resolve(note); }, (topic, payload) => events.push({ topic, payload }));
   const parent = orch.bindLeadTab('busy-A', adapterId, conversationId, true);
   lead(orch, 'busy-A', parent)(true);
   const worker = await spawn(orch, parent, 'handoff-worker');
   orch.bindLeadTab('watching-B', adapterId, conversationId);
   assert.equal(orch.bindLeadTab('watching-B', adapterId, conversationId), parent);
   orch.detachLeadTab('busy-A', adapterId);
-  assert.deepEqual(revoked, [parent]);
   assert.equal(events.flatMap(({ payload }) => payload.runs || []).at(-1).parentSessionId, 'watching-B');
   assert.throws(() => orch.bindLeadTab('watching-B', adapterId, conversationId, true), /다른 탭/);
   done(orch, worker);
@@ -272,25 +283,69 @@ test('notification handoff routes buffered and later reply events to the envelop
   assert.deepEqual(published.at(-1), ['text_delta', 'notify-A'], 'the terminal event clears the projection');
 });
 
-test('rotated and revoked MCP tokens cannot authenticate or be revived by a stale binding', async (t) => {
-  const handler = { handleAgentTool: async () => '{}', handleExploreTool: async () => '' };
-  const mcp = createCrewMcpServer(handler);
+test('revoking a deleted parent invalidates its token and returns a JSON-RPC HTTP error', async (t) => {
+  const { orch, dbPath } = fixture(t);
+  const mcp = createCrewMcpServer(orch.mcpHandler, path.dirname(dbPath));
   await mcp.start();
   t.after(() => mcp.close());
-  const original = mcp.issueSessionToken(ctx('parent'));
-  const authenticate = async (token) => (await fetch(original.url, {
+  const parent = orch.bindLeadTab('deleting-tab', adapterId, conversationId, true);
+  const { url, token } = mcp.issueSessionToken(ctx(parent));
+  const authenticate = () => fetch(url, {
     method: 'POST', headers: { Authorization: 'Bearer ' + token },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-  })).status;
-  assert.equal(await authenticate(original.token), 200);
-  const rotated = mcp.rotateSessionToken('parent', original.token);
-  assert.notEqual(rotated, original.token);
-  assert.equal(await authenticate(original.token), 401);
-  assert.equal(await authenticate(rotated), 200);
-  assert.throws(() => mcp.rotateSessionToken('parent', original.token));
-  mcp.revokeSession('parent');
-  assert.equal(await authenticate(rotated), 401);
-  assert.throws(() => mcp.rotateSessionToken('parent', rotated));
+  });
+  assert.equal((await authenticate()).status, 200);
+  // Same deletion sequence as runtime's onSessionRemoved hook.
+  orch.deleteRunsForParent(parent);
+  mcp.revokeSession(parent);
+  const denied = await authenticate();
+  assert.equal(denied.status, 401);
+  assert.deepEqual(await denied.json(), {
+    jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' },
+  });
+});
+
+test('stdio bridge normalizes HTTP and malformed RPC errors without dropping the connection', { timeout: 5000 }, async (t) => {
+  const { orch, dbPath } = fixture(t);
+  const mcp = createCrewMcpServer(orch.mcpHandler, path.dirname(dbPath));
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { method, id } = JSON.parse(Buffer.concat(chunks).toString());
+    if (method === 'denied') return res.writeHead(401).end('{"error":"Unauthorized"}');
+    if (method === 'broken') return res.writeHead(500).end('server failed');
+    if (method === 'malformed') return res.end(JSON.stringify({ jsonrpc: '2.0', id, error: 'oops' }));
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { ok: true } }));
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const child = spawnProcess(process.execPath, [mcp.getBridgePath()], {
+    env: { ...process.env, CREW_MCP_URL: 'http://127.0.0.1:' + server.address().port + '/mcp', CREW_MCP_TOKEN: 'fixture' },
+  });
+  const lines = createInterface({ input: child.stdout });
+  t.after(() => { lines.close(); child.kill(); });
+  const replies = lines[Symbol.asyncIterator]();
+  const send = (method, id) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, id }) + '\n');
+  for (const [method, id, code] of [['denied', 0, -32001], ['broken', 'b', -32603], ['malformed', null, -32603]]) {
+    send(method, id);
+    const reply = JSON.parse((await replies.next()).value);
+    assert.equal(reply.jsonrpc, '2.0');
+    assert.equal(reply.id, id);
+    assert.equal(reply.error.code, code);
+    assert.equal(typeof reply.error.message, 'string');
+  }
+  await t.test('malformed request returns a JSON-RPC parse error', async () => {
+    child.stdin.write('{"jsonrpc":\n');
+    assert.deepEqual(JSON.parse((await replies.next()).value), {
+      jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' },
+    });
+  });
+  // Wait until the HTTP notification reaches the bridge before sending the final request.
+  const notification = new Promise((resolve) => server.once('request', (req, res) => res.once('finish', resolve)));
+  send('denied');
+  await notification;
+  send('tools/list', 42);
+  assert.deepEqual(JSON.parse((await replies.next()).value), { jsonrpc: '2.0', id: 42, result: { ok: true } });
 });
 
 test('Conductor composes mode-consistent delegation and Korean user-facing text rules', (t) => {
@@ -308,7 +363,6 @@ test('Conductor composes mode-consistent delegation and Korean user-facing text 
 
 test('Antigravity resumes with one current MCP binding and keeps it for resident turns', async () => {
   const requests = [];
-  let rotations = 0;
   const bridge = Object.create(AgyPluginBridge.prototype);
   Object.assign(bridge, {
     daemons: new Map(), tabBindings: new Map(), sessionToTab: new Map(), cachedCommands: [],
@@ -325,11 +379,9 @@ test('Antigravity resumes with one current MCP binding and keeps it for resident
     cwd: process.cwd(), prompt: 'fixture', crewMcpUrl: 'http://localhost/mcp',
     crewMcpBridgePath: 'fixture.cjs', crewMcpToken: 'initial-token',
     crewMcps: [{ name: 'crew_orchestrator_old', transport: 'stdio', command: 'ignored' }],
-    refreshCrewMcpToken: () => { rotations++; return 'rotated-token'; },
   };
   assert.equal((await bridge.sendPrompt({ ...base, tabSessionId: 'initial' })).ok, true);
   await bridge.tabBindings.get('initial').activePromptPromise;
-  assert.equal(rotations, 0);
   const resumed = { ...base, tabSessionId: 'reopened', agyConversationId: conversationId };
   assert.equal((await bridge.sendPrompt(resumed)).ok, true);
   await bridge.tabBindings.get('reopened').activePromptPromise;
@@ -338,8 +390,8 @@ test('Antigravity resumes with one current MCP binding and keeps it for resident
   const resumes = requests.filter((r) => r.method === 'session/resume');
   assert.equal(resumes.length, 1);
   assert.deepEqual(resumes[0].params.mcpServers.map((mcp) => mcp.name), ['crew_orchestrator']);
-  assert.equal(resumes[0].params.mcpServers[0].env.find((e) => e.name === 'CREW_MCP_TOKEN').value, 'rotated-token');
-  assert.equal((await bridge.sendPrompt({ ...resumed, crewMcpToken: 'rotated-token' })).ok, true);
+  assert.equal(resumes[0].params.mcpServers[0].env.find((e) => e.name === 'CREW_MCP_TOKEN').value, 'initial-token');
+  assert.equal((await bridge.sendPrompt(resumed)).ok, true);
   await bridge.tabBindings.get('reopened').activePromptPromise;
-  assert.equal(rotations, 1, 'resident prompt does not resume or rotate');
+  assert.equal(requests.filter((r) => r.method === 'session/resume').length, 1);
 });

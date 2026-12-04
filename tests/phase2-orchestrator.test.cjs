@@ -46,7 +46,6 @@ test('crew_orchestrator MCP auth + cross-harness spawn + read-only guard + appro
     publish: (topic, payload) => published.push({ topic, payload }),
     getAdapter: (id) => adapters[id],
     sendToLead: async (lead) => { leadWakeups.push(lead); },
-    revokeLeadToken: () => {},
   });
   const mcp = m.createCrewMcpServer(orch.mcpHandler, temp);
   await mcp.start();
@@ -185,7 +184,7 @@ async function worktreeFixture(t, orchestrationMode, cancelTurn = async () => {}
   let delivered = 0;
   const adapter = { capabilities: { steering: false }, sendPrompt: async req => { sent.push(req); return { ok: true }; }, cancelTurn };
   const makeOrchestrator = () => m.createSubagentOrchestrator({
-    store, publish: () => {}, getAdapter: () => adapter, revokeLeadToken: () => {},
+    store, publish: () => {}, getAdapter: () => adapter,
     sendToLead: async lead => { notifications.push(lead.prompt); },
   });
   let tickWatchdog;

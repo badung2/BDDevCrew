@@ -112,7 +112,6 @@ export async function createRuntime(publish: Publish) {
     publish,
     getAdapter: (adapterId) => projectHistoryProviders.get(adapterId),
     resolveCrewPlugins: (agent) => resolveCrewPluginsForAgent(agent, crewPluginStore),
-    revokeLeadToken: (parent) => crewMcp.revokeSession(parent),
     sendToLead: async (lead) => {
       const sendHandler = methods.get(`${lead.adapterId}:prompt.send`);
       if (!sendHandler) throw new Error('리드 하네스에 연결할 수 없습니다.');
@@ -277,9 +276,7 @@ export async function createRuntime(publish: Publish) {
                 prompt: '[작업 규칙 · 위임 모드 변경 알림]\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요.\n\n'
                   + systemPromptAppend + '\n\n---\n\n' + p.prompt,
               } : {}),
-              ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath,
-                refreshCrewMcpToken: () => crewMcp.rotateSessionToken(parent, mcpCred.token),
-              } : {}),
+              ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath } : {}),
             };
             return Promise.resolve(turns.invoke(send, id, enriched, caller)).then((result) => {
               const accepted = (result as { ok?: boolean } | undefined)?.ok === true;

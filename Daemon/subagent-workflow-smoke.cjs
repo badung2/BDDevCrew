@@ -335,7 +335,6 @@ async function run() {
       publish: (topic, payload) => events.push({ topic, payload }),
       getAdapter: (id) => adapters[id],
       sendToLead: async (lead) => { wakeups.push(lead); },
-      revokeLeadToken: () => {},
     });
     orch.registerRpc((name, fn) => rpcMap.set(name, fn));
     const mcp = m.createCrewMcpServer(orch.mcpHandler, profileDir);

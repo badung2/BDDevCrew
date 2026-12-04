@@ -134,9 +134,9 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, spacerRef, visibl
               onPointerLeave={hidePreview}
               onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) showPreview(event.currentTarget); }}
               onBlur={hidePreview}
-              className="group/tick flex h-[14px] shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]">
+              className="group/tick flex h-[14px] shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent-fg)]">
               <span aria-hidden="true" className={`rounded-full transition-all duration-150 motion-reduce:transition-none group-hover/tick:w-5 group-focus-visible/tick:w-5 ${active
-                ? 'h-[2.5px] w-4 bg-[var(--accent)]'
+                ? 'h-[2.5px] w-4 bg-[var(--accent-fg)]'
                 : 'h-[2px] w-2.5 bg-[var(--muted)] opacity-60 group-hover/rail:opacity-80 group-hover/tick:opacity-100 group-focus-visible/tick:opacity-100'}`} />
             </button>
           );

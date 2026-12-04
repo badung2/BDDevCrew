@@ -61,8 +61,14 @@ async function freePort() {
       return stdout.match(/페어링 코드:\s*([A-Za-z0-9_-]{43})/u)?.[1];
     }, 'test daemon did not listen');
 
+    const pairResponse = await fetch('http://127.0.0.1:' + port + '/api/pair', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+    });
+    assert.equal(pairResponse.status, 200);
+    const { token } = await pairResponse.json();
+
     async function connect(clientId) {
-      const ws = new WS('ws://127.0.0.1:' + port + '/bddevcrew', { headers: { Authorization: 'Bearer ' + code } });
+      const ws = new WS('ws://127.0.0.1:' + port + '/bddevcrew', { headers: { Authorization: 'Bearer ' + token } });
       sockets.push(ws);
       const events = [];
       const replies = new Map();

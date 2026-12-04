@@ -280,12 +280,12 @@ const TitlebarUpdateControl: React.FC = () => {
                 <div
                   className="rounded-xl border p-3 space-y-2"
                   style={{
-                    background: 'color-mix(in srgb, var(--ok) 10%, var(--bg))',
+                    background: 'var(--bg)',
                     borderColor: 'color-mix(in srgb, var(--ok) 36%, var(--border))',
                   }}
                 >
-                  <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--ok)' }}>
-                    <CheckCircle2 size={14} className="shrink-0" />
+                  <div className="flex items-center gap-2 font-semibold text-[var(--accent-fg)]">
+                    <CheckCircle2 size={14} className="shrink-0 text-[var(--ok)]" />
                     <span>최신 패치 빌드가 완료되었습니다!</span>
                   </div>
                   <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--fg-soft)' }}>
@@ -457,7 +457,7 @@ const TitlebarUpdateControl: React.FC = () => {
                       type="button"
                       onClick={() => void invokeRelaunch()}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11.5px] font-semibold cursor-pointer hover:opacity-90"
-                      style={{ background: 'var(--ok)', color: '#fff' }}
+                      style={{ background: 'var(--ok-fill, var(--ok))', color: '#fff' }}
                     >
                       <RotateCw size={12} />
                       <span>앱 재시작</span>

@@ -50,7 +50,7 @@ function MessageDetails({ thinking, tools, streaming = false }: { thinking?: str
     </div>}
     {tools?.map((tool) => <div key={tool.id} className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
       <div className="flex items-center gap-1.5 font-semibold">
-        {tool.status === 'running' ? <Loader2 size={12} className="animate-spin shrink-0" /> : tool.status === 'done' ? <CheckCircle2 size={12} className="shrink-0 text-green-500" /> : <AlertTriangle size={12} className="shrink-0 text-amber-500" />}
+        {tool.status === 'running' ? <Loader2 size={12} className="animate-spin shrink-0" /> : tool.status === 'done' ? <CheckCircle2 size={12} className="shrink-0 text-[var(--ok)]" /> : <AlertTriangle size={12} className="shrink-0 text-[var(--warn)]" />}
         <span className="break-all">{tool.name}</span>
       </div>
       {tool.argsSummary && <div className="mt-1 whitespace-pre-wrap break-words" style={{ color: 'var(--muted)' }}>{tool.argsSummary}</div>}
@@ -239,7 +239,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
         <div className="flex items-center gap-1.5 min-w-0">
           <Bot size={15} style={{ color: 'var(--accent-fg)' }} className="shrink-0" />
           <span className="text-[12.5px] font-semibold truncate">서브에이전트 모니터</span>
-          <span className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium" style={{ background: 'var(--surface)', color: activeCount > 0 ? 'var(--accent)' : 'var(--muted)' }}>
+          <span className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium" style={{ background: 'var(--surface)', color: activeCount > 0 ? 'var(--accent-fg)' : 'var(--muted)' }}>
             실행 {activeCount} · 전체 {scopedRuns.length}
           </span>
         </div>

@@ -8,6 +8,8 @@ import { createRequestMemo } from './requestMemo';
 import { formatLocalTimestamp, writeError } from './log';
 import { DEFAULT_SERV_PORT, LOCAL_SERV_PATH, reserveDaemon } from './localServ';
 import { createMobileHttp, MOBILE_WS_PATH } from './mobileHttp';
+import { createPairedDevices } from './pairedDevices';
+import { createServerPairing, desktopPairingPaths } from './serverPairing';
 import path from 'node:path';
 import { runningVersion } from './management';
 import { CREW_PLUGIN_RPC } from '../src/shared/crewPluginProtocol';
@@ -25,8 +27,8 @@ async function main() {
   const port = Number(process.env.BDDEVCREW_PORT || DEFAULT_SERV_PORT);
   if (!local && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw new Error('Invalid BDDEVCREW_PORT');
   const localEndpoint = reserveDaemon(local ? null : port);
-  const pairing = portableServerPairing();
   const publicUrl = process.env.BDDEVCREW_PUBLIC_URL ?? 'wss://bddc.badung.net/bddevcrew';
+  delete process.env.BDDEVCREW_SERVER_MODE;
   delete process.env.BDDEVCREW_PAIRING_CODE;
   delete process.env.BDDEVCREW_CF_ACCESS_JWT;
   delete process.env.ELECTRON_RUN_AS_NODE;
@@ -134,6 +136,11 @@ async function main() {
   if (publicUrl && (advertised.protocol !== 'wss:' || advertised.username || advertised.password || advertised.search || advertised.hash)) {
     throw new Error('BDDEVCREW_PUBLIC_URL must be a wss URL without credentials or query');
   }
+  const devices = createPairedDevices();
+  const legacyPairing = portableServerPairing();
+  const printPairingCode = (code: string) => console.log('BDDevCrew 페어링 코드:', code);
+  const pairing = createServerPairing(devices, printPairingCode);
+  const pairPaths = desktopPairingPaths(advertised.pathname);
   const { WebSocketServer } = require('ws');
   let mobile: ReturnType<typeof createMobileHttp> | undefined;
   const mobileSockets = new Map<string, Set<any>>();
@@ -146,7 +153,8 @@ async function main() {
       const updateStatus = update === 'current' || update === 'updated' || update === 'unavailable' ? update : 'unknown';
       mobile = createMobileHttp({
         ...credentials,
-        serverPairing: pairing,
+        serverPairing: legacyPairing,
+        pairingExchange: { devices, consume: pairing.consume },
         serverInfo: { version: process.env.BDDEVCREW_PORTABLE_VERSION, updateStatus },
         origin: new URL('https://' + advertised.host),
         assets,
@@ -165,7 +173,8 @@ async function main() {
     console.error('BDDevCrew 휴대폰 접속이 비활성화되었습니다. 보호된 설정과 앱 파일을 확인해 주세요.');
   }
   const server = http.createServer((req, res) => {
-    if (mobile && (req.url === '/mobile' || req.url?.startsWith('/mobile/'))) { void mobile.handle(req, res); }
+    if (req.method === 'POST' && req.url && pairPaths.has(req.url)) { void pairing.handle(req, res); }
+    else if (mobile && (req.url === '/mobile' || req.url?.startsWith('/mobile/'))) { void mobile.handle(req, res); }
     else res.writeHead(404).end();
   });
   const wss = new WebSocketServer({
@@ -178,7 +187,7 @@ async function main() {
       concurrencyLimit: 8,
     },
   });
-  const expected = Buffer.from('Bearer ' + pairing);
+  const legacyExpected = legacyPairing.map((key) => Buffer.from('Bearer ' + key));
   const localExpected = Buffer.from('Bearer ' + localEndpoint!.key);
   const equals = (a: Buffer, b: Buffer) => a.length === b.length && timingSafeEqual(a, b);
   server.on('upgrade', (req, socket, head) => {
@@ -196,7 +205,12 @@ async function main() {
     const localPath = req.url === LOCAL_SERV_PATH;
     const trustedLocal = localPath && req.headers.host === '127.0.0.1:' + port &&
       !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'] && equals(supplied, localExpected);
-    if (!trustedLocal && (localPath || req.url !== advertised.pathname || !equals(supplied, expected))) {
+    const remoteAuthorized = () => {
+      const authorization = req.headers.authorization;
+      return legacyExpected.some((expected) => equals(supplied, expected)) ||
+        (authorization?.startsWith('Bearer ') && devices.verifyDeviceToken(authorization.slice(7), 'desktop'));
+    };
+    if (!trustedLocal && (localPath || req.url !== advertised.pathname || !remoteAuthorized())) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       return;
     }
@@ -249,7 +263,7 @@ async function main() {
   server.listen(port, '127.0.0.1', () => {
     if (process.env.BDDEVCREW_PORTABLE_MODE === 'serv' && process.connected) process.send?.('portable-serv-ready');
     console.log('BDDevCrew 연결 주소:', advertised.href);
-    console.log('BDDevCrew 페어링 코드:', pairing);
+    printPairingCode(pairing.code());
   });
 }
 process.on('uncaughtExceptionMonitor', (error) => writeError('daemon', 'uncaught', error));

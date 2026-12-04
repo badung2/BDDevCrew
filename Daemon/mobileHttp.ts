@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { isIP } from 'node:net';
+import type { PairedDevices } from './pairedDevices';
+import { PairHttpError, enforcePairRate, readPairRequest, readPairJson, pairObject, sameSecret } from './pairHttp';
 import { gzipSync } from 'node:zlib';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -9,9 +10,8 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/u;
 const COOKIE_TOKEN = /^[A-Za-z0-9_-]{16,64}\.\d{10,12}\.[A-Za-z0-9_-]{43}$/u;
 const BASE = '/mobile/';
 export const MOBILE_WS_PATH = '/mobile/ws';
-const PAIR_BODY_MAX = 4096;
-const SESSION_AGE_SEC = 30 * 24 * 60 * 60; // 30 days
-const PAIR_WINDOW = 10 * 60 * 1000;
+const LEGACY_SESSION_AGE_SEC = 30 * 24 * 60 * 60;
+const DEVICE_COOKIE_AGE_SEC = 31_536_000;
 
 const TYPES: Record<string, string> = {
   'index.html': 'text/html; charset=utf-8',
@@ -26,70 +26,11 @@ const TYPES: Record<string, string> = {
 
 const COMPRESSIBLE = new Set(['index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'sw.js']);
 
-class MobileError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
-    super(message);
-  }
-}
-
-const deny = () => new MobileError(403, 'DENIED', '허용되지 않은 요청이야.');
-const bad = () => new MobileError(400, 'BAD_REQUEST', '요청 형식이 올바르지 않습니다.');
-const limited = () => new MobileError(429, 'RATE_LIMIT', '요청이 많습니다. 잠시 뒤에 다시 해 주세요.');
-
-const sameSecret = (received: unknown, expected: string): boolean => {
-  if (typeof received !== 'string' || !expected) return false;
-  const a = Buffer.from(received, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  return a.length === b.length && timingSafeEqual(a, b);
-};
-
-interface Counter { count: number; start: number }
-
-function increment(counter: Counter, now: number, window: number, max: number) {
-  if (now - counter.start >= window) {
-    counter.start = now;
-    counter.count = 0;
-  }
-  if (counter.count >= max) throw limited();
-  counter.count++;
-}
+const deny = () => new PairHttpError(403, 'DENIED', '허용되지 않은 요청이야.');
 
 function json(res: ServerResponse, status: number, value: unknown) {
   const encoded = JSON.stringify(value);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(encoded);
-}
-
-function object(value: unknown, keys: string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad();
-  const row = value as Record<string, unknown>;
-  if (Object.keys(row).some((key) => !keys.includes(key))) throw bad();
-  return row;
-}
-
-async function readJson(req: IncomingMessage, max: number) {
-  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] || '') ||
-      req.headers['content-encoding']) throw bad();
-  if (req.headers['content-length'] !== undefined && Number(req.headers['content-length']) > max) {
-    throw new MobileError(413, 'TOO_LARGE', '요청이 너무 커.');
-  }
-  const chunks: Buffer[] = [];
-  let length = 0;
-  const deadline = setTimeout(() => req.destroy(), 5000);
-  try {
-    for await (const buffer of req.iterator({ destroyOnReturn: false })) {
-      const part = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-      length += part.length;
-      if (length > max) throw new MobileError(413, 'TOO_LARGE', '요청이 너무 커.');
-      chunks.push(part);
-    }
-  } finally {
-    clearTimeout(deadline);
-  }
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-  } catch {
-    throw bad();
-  }
 }
 
 export interface MobileHttpController {
@@ -103,7 +44,8 @@ export function createMobileHttp(options: {
   pairing: string;
   proxyToken: string;
   interactivePairing?: string;
-  serverPairing?: string;
+  serverPairing?: string | readonly string[];
+  pairingExchange?: { devices: PairedDevices; consume: (code: string) => boolean };
   assets: Record<string, string>; // Build-local, base64, never user-supplied.
   now?: () => number;
   serverInfo?: { version?: string; updateStatus?: 'unknown' | 'current' | 'updated' | 'unavailable' };
@@ -138,7 +80,8 @@ export function createMobileHttp(options: {
     throw new Error('Invalid mobile origin, proxy marker, pairing format, or missing mobile assets');
   }
 
-  const validCodes = [pairing, interactivePairing, serverPairing].filter(
+  const { pairingExchange } = options;
+  const validCodes = [pairing, interactivePairing, ...(typeof serverPairing === 'string' ? [serverPairing] : serverPairing ?? [])].filter(
     (code): code is string => typeof code === 'string' && TOKEN.test(code)
   );
 
@@ -153,8 +96,9 @@ export function createMobileHttp(options: {
 
   const revokedIds = new Set<string>();
   const revokeListeners = new Set<(sessionId: string) => void>();
-  const clientPair = new Map<string, Counter>();
-  const globalPair = { start: now(), count: 0 };
+
+
+  const rateLimit = enforcePairRate((req) => req.headers['cf-connecting-ip']);
 
   const csp = [
     "default-src 'none'",
@@ -177,13 +121,17 @@ export function createMobileHttp(options: {
     return `${payload}.${sig}`;
   };
 
-  const verifyCookie = (req: IncomingMessage): { sid: string; expSec: number } | null => {
+  const verifyCookie = (req: IncomingMessage): { sid: string; token: string } | { sid: string; token?: never } | null => {
     const cookies = (req.headers.cookie || '')
       .split(';')
       .map((part) => part.trim())
       .filter((part) => part.startsWith(COOKIE + '='));
     if (cookies.length !== 1) return null;
     const value = cookies[0].slice(COOKIE.length + 1);
+    if (TOKEN.test(value)) {
+      const device = pairingExchange?.devices.verifyDeviceToken(value, 'mobile');
+      return device ? { sid: device.id, token: value } : null;
+    }
     if (!COOKIE_TOKEN.test(value)) return null;
     const parts = value.split('.');
     if (parts.length !== 3) return null;
@@ -193,7 +141,7 @@ export function createMobileHttp(options: {
     if (revokedIds.has(sid)) return null;
     const expectedSig = createHmac('sha256', signingKey).update(`${sid}.${expRaw}`).digest('base64url');
     if (!sameSecret(sig, expectedSig)) return null;
-    return { sid, expSec };
+    return { sid };
   };
 
   const formatCookie = (value: string, maxAgeSec: number) =>
@@ -212,13 +160,20 @@ export function createMobileHttp(options: {
     );
   };
 
-  const revokeSid = (sid: string) => {
-    if (revokedIds.size >= 4096) revokedIds.clear();
-    revokedIds.add(sid);
+  const notifySessionRevoked = (sid: string) => {
     const sessionId = 'mobile:' + sid;
     for (const listener of revokeListeners) {
       try { listener(sessionId); } catch {}
     }
+  };
+
+  const revokeSession = ({ sid, token }: NonNullable<ReturnType<typeof verifyCookie>>) => {
+    if (token) pairingExchange!.devices.revokeDevice(sid);
+    else {
+      if (revokedIds.size >= 4096) revokedIds.clear();
+      revokedIds.add(sid);
+    }
+    notifySessionRevoked(sid);
   };
 
   return {
@@ -293,10 +248,10 @@ export function createMobileHttp(options: {
           throw deny();
         }
 
-        const verified = verifyCookie(req);
-
         if (isGet && route === 'api/status') {
+          const verified = verifyCookie(req);
           if (verified) {
+            if (verified.token) res.setHeader('Set-Cookie', formatCookie(verified.token, DEVICE_COOKIE_AGE_SEC));
             json(res, 200, { paired: true, scope: 'full', wsPath: MOBILE_WS_PATH, ...serverInfo });
           } else {
             json(res, 200, { paired: false });
@@ -305,40 +260,40 @@ export function createMobileHttp(options: {
         }
 
         if (req.method !== 'POST' || (route !== 'api/pair' && route !== 'api/logout')) {
-          throw new MobileError(404, 'NOT_FOUND', '이 주소는 사용할 수 없습니다.');
+          throw new PairHttpError(404, 'NOT_FOUND', '이 주소는 사용할 수 없습니다.');
         }
 
         if (route === 'api/pair') {
-          const time = now();
-          for (const [id, counter] of clientPair) {
-            if (time - counter.start >= PAIR_WINDOW) clientPair.delete(id);
-          }
-          increment(globalPair, time, PAIR_WINDOW, 100);
-          const ip = req.headers['cf-connecting-ip'];
-          const identity = typeof ip === 'string' && isIP(ip) && (clientPair.has(ip) || clientPair.size < 128) ? ip : '';
-          const counter = clientPair.get(identity) ?? { start: time, count: 0 };
-          clientPair.set(identity, counter);
-          increment(counter, time, PAIR_WINDOW, 16);
-
-          const params = object(await readJson(req, PAIR_BODY_MAX), ['code']);
-          const suppliedCode = typeof params.code === 'string' ? params.code.trim() : '';
-          const matched = validCodes.some((expected) => sameSecret(suppliedCode, expected));
-          if (!matched) {
-            throw new MobileError(401, 'NOT_PAIRED', '페어링 코드가 맞지 않습니다.');
+          rateLimit(req, now());
+          const { code, label } = await readPairRequest(req);
+          if (!pairingExchange?.consume(code) && !validCodes.some((expected) => sameSecret(code, expected))) {
+            throw new PairHttpError(401, 'NOT_PAIRED', '페어링 코드가 맞지 않습니다.');
           }
 
-          if (verified) revokeSid(verified.sid);
-          const sid = randomBytes(18).toString('base64url');
-          const expSec = Math.floor(time / 1000) + SESSION_AGE_SEC;
-          const cookieVal = signToken(sid, expSec);
-          res.setHeader('Set-Cookie', formatCookie(cookieVal, SESSION_AGE_SEC));
+          // Authenticate the current cookie again after awaiting the incoming body.
+          const current = verifyCookie(req);
+          if (pairingExchange) {
+            const { token } = current?.token
+              ? pairingExchange.devices.replaceDeviceToken(current.sid, label, 'mobile')
+              : pairingExchange.devices.issueDeviceToken(label, 'mobile');
+            // Close the previous session only after its replacement has been persisted.
+            if (current?.token) notifySessionRevoked(current.sid);
+            else if (current) revokeSession(current);
+            res.setHeader('Set-Cookie', formatCookie(token, DEVICE_COOKIE_AGE_SEC));
+          } else {
+            if (current) revokeSession(current);
+            const sid = randomBytes(18).toString('base64url');
+            const expSec = Math.floor(now() / 1000) + LEGACY_SESSION_AGE_SEC;
+            res.setHeader('Set-Cookie', formatCookie(signToken(sid, expSec), LEGACY_SESSION_AGE_SEC));
+          }
           json(res, 200, { paired: true, scope: 'full', wsPath: MOBILE_WS_PATH, ...serverInfo });
           return;
         }
 
         // api/logout
-        object(await readJson(req, PAIR_BODY_MAX), []);
-        if (verified) revokeSid(verified.sid);
+        pairObject(await readPairJson(req), []);
+        const current = verifyCookie(req);
+        if (current) revokeSession(current);
         res.setHeader('Set-Cookie', formatCookie('', 0));
         json(res, 200, { paired: false });
       } catch (err) {
@@ -347,7 +302,7 @@ export function createMobileHttp(options: {
           res.setHeader('Connection', 'close');
           req.resume();
         }
-        if (err instanceof MobileError) {
+        if (err instanceof PairHttpError) {
           json(res, err.status, { error: { code: err.code, message: err.message } });
         } else {
           json(res, 500, { error: { code: 'INTERNAL', message: '서버가 요청을 처리하지 못했습니다.' } });

@@ -120,10 +120,10 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
   const high = contrast === 'high';
   const isGrayPalette = isLightGray || isMediumGray || isGray;
 
-  const bg = isLightGray ? '#E4E7EC' : isMediumGray ? (high ? '#565D67' : '#6C737D') : isGray ? '#555B63' : normalizeHex(isDark ? cfg.darkBg : cfg.lightBg, isDark ? '#111317' : '#FFFFFF');
+  const bg = isLightGray ? '#E4E7EC' : isMediumGray ? (high ? '#565D67' : '#606770') : isGray ? '#555B63' : normalizeHex(isDark ? cfg.darkBg : cfg.lightBg, isDark ? '#111317' : '#FFFFFF');
   const fg = isLightGray ? '#1B2028' : isMediumGray ? '#FFFFFF' : isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
   // Filled controls use white text; keep the lighter foreground accents separate.
-  const preferredAccent = isLightGray ? '#2563EB' : isGrayPalette ? '#1D4ED8' : String(isDark ? cfg.darkAccent || '#2563EB' : cfg.lightAccent || '#2F75C3');
+  const preferredAccent = isLightGray ? '#526783' : isMediumGray ? '#536782' : isGray ? '#50647E' : String(isDark ? cfg.darkAccent || '#2563EB' : cfg.lightAccent || '#2F75C3');
   const accent = whiteLabelFill(preferredAccent);
   const fontSizePx = typeof cfg.fontSizePx === 'number' ? cfg.fontSizePx : 14;
   const fontFamily = typeof cfg.fontFamily === 'string' ? cfg.fontFamily : 'System UI';
@@ -141,29 +141,29 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--fg-soft': high ? '#27313F' : '#4B5563',
         '--muted': high ? '#374151' : '#4B5563',
         '--placeholder': high ? '#374151' : '#4B5563',
-        '--accent-soft': '#C1D2F7',
-        '--accent-fg': '#193D9A',
-        '--ok': '#166534',
-        '--warn': '#78350F',
-        '--danger': '#991B1B',
+        '--accent-soft': '#CDD6E2',
+        '--accent-fg': '#31517A',
+        '--ok': '#334F3F',
+        '--warn': '#60452E',
+        '--danger': '#6E383E',
       }
     : isMediumGray
     ? {
         '--sidebar': contrast === 'high' ? '#474E57' : '#5B626B',
-        '--surface': contrast === 'high' ? '#4E555F' : '#626973',
-        '--surface-hover': high ? '#535B65' : '#68707A',
-        '--surface-active': high ? '#5D6570' : '#6B737D',
-        '--accent-soft': '#344863',
+        '--surface': contrast === 'high' ? '#4E555F' : '#5A616B',
+        '--surface-hover': high ? '#535B65' : '#5D646E',
+        '--surface-active': high ? '#5D6570' : '#606770',
+        '--accent-soft': '#424E5E',
         '--card': contrast === 'high' ? '#424952' : '#575E67',
         '--border': contrast === 'high' ? '#C2CDD9' : '#AAB3BD',
         '--border-strong': contrast === 'high' ? '#E1EBF5' : '#BBC5D0',
         '--fg-soft': '#F7FAFF',
         '--muted': '#FAFCFF',
         '--placeholder': '#FAFCFF',
-        '--accent-fg': '#F8FBFF',
-        '--ok': '#E8FFF0',
-        '--warn': '#FFFBEA',
-        '--danger': '#FFF8F8',
+        '--accent-fg': '#E2ECF7',
+        '--ok': '#EFF8F1',
+        '--warn': '#FAF3E7',
+        '--danger': '#F9EEF0',
       }
     : isGray
     ? {
@@ -171,17 +171,17 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--surface': '#484E56',
         '--surface-hover': '#515861',
         '--surface-active': '#59616A',
-        '--accent-soft': '#2D405B',
+        '--accent-soft': '#3C4858',
         '--card': '#3E434A',
         '--border': contrast === 'high' ? '#8A96A1' : '#717981',
         '--border-strong': contrast === 'high' ? '#B0C1D1' : '#7B838B',
         '--fg-soft': '#DCE2E8',
         '--muted': contrast === 'high' ? '#F1F3F5' : '#E0E5EA',
         '--placeholder': '#E0E5EA',
-        '--accent-fg': '#C8E8FF',
-        '--ok': '#4ADE80',
-        '--warn': '#FBBF24',
-        '--danger': '#FCA5A5',
+        '--accent-fg': '#D6E6F7',
+        '--ok': '#DAEDDF',
+        '--warn': '#F0E1C9',
+        '--danger': '#F0DBDF',
       }
     : isDark
     ? {
@@ -218,11 +218,13 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
       '--bg': bg,
       '--fg': fg,
       '--accent': accent,
-      '--accent-hover': isGrayPalette ? '#1D4ED8' : accent,
+      '--accent-hover': isLightGray ? '#445873' : isMediumGray ? '#495B74' : isGray ? '#455770' : accent,
       ...(isGrayPalette ? { '--text': fg, '--text-secondary': 'var(--fg-soft)' } : {}),
       '--chat-font-size': `${fontSizePx}px`,
       ...palette,
       '--accent-fg': readableAccent(palette['--accent-fg'], bg, isDark ? '#123A86' : '#7CC0FF'),
+      '--ok-fill': isMediumGray || isGray ? '#405C4D' : 'var(--ok)',
+      '--warn-fill': isMediumGray || isGray ? '#65543E' : 'var(--warn)',
       '--link': 'var(--accent-fg)',
     },
     datasets: {

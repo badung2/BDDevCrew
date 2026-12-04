@@ -445,7 +445,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
                   pushToast('의심 플러그인을 비활성화하고 다음 부팅 시 정상 모드로 복귀하도록 설정했습니다.', 'info');
                 }}
                 className="px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer"
-                style={{ background: 'var(--warn)', color: '#fff' }}
+                style={{ background: 'var(--warn-fill, var(--warn))', color: '#fff' }}
               >
                 의심 플러그인 끄고 정상 모드 복귀
               </button>
@@ -686,7 +686,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
               type="button"
               onClick={() => void executeToggle(pendingToggleConfirm.node, pendingToggleConfirm.nextEnabled)}
               className="px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer"
-              style={{ background: 'var(--warn)', color: '#fff' }}
+              style={{ background: 'var(--warn-fill, var(--warn))', color: '#fff' }}
             >
               안전하게 비활성화
             </button>

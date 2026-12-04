@@ -58,9 +58,14 @@ async function isolatedDaemon(name) {
   child.stderr.on('data', (data) => { output += data.toString(); });
   await waitFor(() => /페어링 코드: \S+/.test(output));
   const code = output.match(/페어링 코드: (\S+)/)[1];
+  const pairResponse = await fetch('http://127.0.0.1:' + port + '/api/pair', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+  });
+  assert.equal(pairResponse.status, 200);
+  const { token } = await pairResponse.json();
 
   const connect = async () => {
-    const ws = new WebSocket('ws://127.0.0.1:' + port + '/bddevcrew', { headers: { Authorization: 'Bearer ' + code } });
+    const ws = new WebSocket('ws://127.0.0.1:' + port + '/bddevcrew', { headers: { Authorization: 'Bearer ' + token } });
     const events = [];
     ws.on('message', (data) => { events.push(JSON.parse(data.toString())); });
     await once(ws, 'open');

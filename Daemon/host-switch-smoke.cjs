@@ -100,8 +100,8 @@ const verify = async (p,label,profile,effort) => {
   req.on('error',reject);req.end();
  });
  assert.equal(await upgradeStatus({}),401);
- assert.equal(await upgradeStatus({Authorization:'Bearer '+a.pairingCode}),101);
- console.log('daemon rejects a missing code and accepts pairing-only authentication');
+ assert.equal(await upgradeStatus({Authorization:'Bearer '+a.pairingCode}),401);
+ console.log('daemon rejects missing credentials and unexchanged pairing codes');
  const local=writeProfile('Client','medium'), debug=await free();
  const ui=start(['.','--remote-debugging-port='+debug],local,{BDDEVCREW_PORT:String(await free())});
  let p=await page(debug); console.log('client ready');
@@ -119,7 +119,7 @@ const verify = async (p,label,profile,effort) => {
  const localCatalog=path.join(local,'connection.json');
  const original=fs.existsSync(localCatalog)?fs.readFileSync(localCatalog,'utf8'):null;
  const wrongCode=(a.pairingCode[0]==='A'?'B':'A')+a.pairingCode.slice(1);
- await assert.rejects(p.rpc('daemon-connection:set',{action:'save',name:'wrong',url:a.url,pairingCode:wrongCode}),/인증이 거부|연결하지 못|HTTP 401|HTTP 403/);
+ await assert.rejects(p.rpc('daemon-connection:set',{action:'save',name:'wrong',url:a.url,pairingCode:wrongCode}),/페어링 코드가 맞지 않아/);
  assert.deepEqual(await p.rpc('daemon-connection:get'),beforeSave,'failed probe changed visible catalog');
  assert.equal(fs.existsSync(localCatalog)?fs.readFileSync(localCatalog,'utf8'):null,original,'failed probe changed disk');
  for(const host of [a,b]) {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { crewProfile } from './profile';
 
 const root = process.env.BDDEVCREW_PORTABLE_ROOT;
@@ -40,15 +41,47 @@ export function markPortableReady(quit: () => void) {
   });
 }
 
-export function portableServerPairing(): string {
-  const fresh = () => randomBytes(32).toString('base64url');
-  if (!root || mode !== 'serv') return fresh();
-  const id = require('node:crypto').createHash('sha256').update(path.resolve(root).toLowerCase()).digest('hex');
-  const file = path.join(crewProfile, 'pairing', id + '.key');
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  try { fs.writeFileSync(file, fresh(), { flag: 'wx', mode: 0o600 }); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-  const value = fs.readFileSync(file, 'utf8').trim();
-  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error('Invalid stored portable pairing code');
-  return value;
+// Node file modes do not restrict a Windows DACL. Use a protected,
+// user-only DACL, inheritable by new files in the directory.
+export function protectPairingPath(file: string, directory = false): void {
+  const stat = fs.lstatSync(file);
+  if (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) {
+    throw new Error('Invalid pairing storage path');
+  }
+  if (process.platform !== 'win32') {
+    fs.chmodSync(file, directory ? 0o700 : 0o600);
+    return;
+  }
+  const powershell = path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$acl = Get-Acl -LiteralPath $env:BD_PAIRING_ACL_PATH',
+    '$acl.SetSecurityDescriptorSddlForm(("D:P(A;" + $env:BD_PAIRING_ACL_FLAGS + ";FA;;;" + $sid + ")"), [Security.AccessControl.AccessControlSections]::Access)',
+    'Set-Acl -LiteralPath $env:BD_PAIRING_ACL_PATH -AclObject $acl',
+  ].join('; ');
+  execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    env: { ...process.env, BD_PAIRING_ACL_PATH: file, BD_PAIRING_ACL_FLAGS: directory ? 'OICI' : '' },
+    stdio: 'ignore', windowsHide: true, timeout: 10_000,
+  });
+}
+
+export function portableServerPairing(): string[] {
+  const dir = path.join(crewProfile, 'pairing');
+  const files = [path.join(dir, 'server.key'), path.join(crewProfile, 'server.key')];
+  if (root && mode === 'serv') {
+    const id = createHash('sha256').update(path.resolve(root).toLowerCase()).digest('hex');
+    const file = path.join(dir, id + '.key');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { fs.writeFileSync(file, randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    files.push(file);
+  }
+  return [...new Set(files.flatMap((file) => {
+    let value: string;
+    try { value = fs.readFileSync(file, 'utf8').trim(); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+    if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error('Invalid stored server pairing key');
+    return [value];
+  }))];
 }

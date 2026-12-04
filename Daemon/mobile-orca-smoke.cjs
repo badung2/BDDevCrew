@@ -262,9 +262,14 @@ async function runRealDaemonWsRpcTest() {
       });
     });
 
+    const pairResponse = await fetch('http://127.0.0.1:' + port + '/api/pair', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: pairingCode }),
+    });
+    assert.equal(pairResponse.status, 200);
+    const { token } = await pairResponse.json();
     // Connect as remote client & verify core PC RPC methods respond cleanly
     const ws = new WebSocket(`ws://127.0.0.1:${port}/bddevcrew`, {
-      headers: { Authorization: 'Bearer ' + pairingCode },
+      headers: { Authorization: 'Bearer ' + token },
     });
     const pending = new Map();
     const invoke = (method, payload) => new Promise((resolve, reject) => {

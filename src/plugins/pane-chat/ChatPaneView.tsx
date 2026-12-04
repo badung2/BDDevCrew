@@ -1959,7 +1959,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                     setPendingSwitch(null);
                   }}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
-                  style={{ background: 'var(--warn)', color: '#fff' }}
+                  style={{ background: 'var(--warn-fill, var(--warn))', color: '#fff' }}
                 >
                   변경
                 </button>

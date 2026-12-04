@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { exchangePairingCode } from './pairingExchange';
 import { randomUUID } from 'node:crypto';
 import { LOCAL_SERV_PATH } from '../Daemon/localServ';
 import { app, safeStorage } from 'electron';
@@ -59,8 +61,9 @@ export async function saveServer(catalog: ConnectionCatalog, input: Extract<Conn
   const previous = catalog.servers.find((server) => server.url === url.href);
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 보안 저장소를 사용할 수 없어.');
   const enteredCode = input.pairingCode.trim();
-  const code = enteredCode || (previous ? decrypt(previous.code) : '');
-  if (!/^[A-Za-z0-9_-]{43}$/.test(code)) throw new Error('서버 콘솔의 페어링 코드를 확인해 줘.');
+  const credential = enteredCode || (previous ? decrypt(previous.code) : '');
+  if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) throw new Error('서버 콘솔의 페어링 코드를 확인해 줘.');
+  const code = enteredCode ? await exchangePairingCode(url, credential, os.hostname()) : credential;
   // Match the authenticated daemon before replacing even an existing entry.
   await verify({ url: url.href, code });
   const server: SavedServer = {

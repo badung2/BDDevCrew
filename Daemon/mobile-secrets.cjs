@@ -82,7 +82,7 @@ if (require.main === module) {
       if (!current) throw Error('Run provision first.');
       if (action === 'rotate-pairing') {
         writeMobileSecrets({ ...current, pairing: fresh() }, false);
-        console.log('New mobile pairing credential saved. Restart the daemon to revoke all active mobile sessions.');
+        console.log('New mobile pairing credential saved. Restart the daemon to apply and invalidate legacy signed cookies; device tokens stay valid.');
       } else if (action === 'enable-interactive' || action === 'rotate-interactive') {
         if (action === 'enable-interactive' && current.interactivePairing) throw Error('Interactive code already provisioned.');
         writeMobileSecrets({ ...current, interactivePairing: fresh() }, false);
@@ -90,7 +90,7 @@ if (require.main === module) {
       } else if (action === 'disable-interactive') {
         const { interactivePairing: _old, ...readOnly } = current;
         writeMobileSecrets(readOnly, false);
-        console.log('Interactive mobile pairing removed. Restart the daemon to revoke existing sessions.');
+        console.log('Interactive mobile pairing removed. Restart the daemon to apply and invalidate legacy signed cookies; device tokens stay valid.');
       } else if (action === 'export-pairing' || action === 'export-edge' || action === 'export-interactive') {
         const secret = action === 'export-edge' ? current.proxyToken : action === 'export-interactive' ? current.interactivePairing : current.pairing;
         if (!secret) throw Error('Interactive pairing is not enabled.');

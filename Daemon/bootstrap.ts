@@ -9,7 +9,7 @@ process.env.BDDEVCREW_HOME = crewProfile;
 if (process.argv.includes('--serv')) {
   const child = fork(path.join(__dirname, 'daemon.cjs'), [], {
     execPath: process.execPath,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', BDDEVCREW_SERVER_MODE: '1' },
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
   const stop = () => { if (child.connected) child.disconnect(); };

@@ -173,13 +173,13 @@ const TitlebarUpdateControl: React.FC = () => {
             : isUpdating
               ? {
                   background: 'color-mix(in srgb, var(--accent) 14%, var(--card))',
-                  color: 'var(--accent)',
+                  color: 'var(--accent-fg)',
                   border: '1px solid color-mix(in srgb, var(--accent) 32%, transparent)',
                 }
               : hasVisibleUpdate
                 ? {
                     background: 'color-mix(in srgb, var(--accent) 14%, var(--card))',
-                    color: 'var(--accent)',
+                    color: 'var(--accent-fg)',
                     border: '1px solid color-mix(in srgb, var(--accent) 36%, transparent)',
                   }
                 : { color: open ? 'var(--fg)' : 'var(--muted)' }
@@ -229,7 +229,7 @@ const TitlebarUpdateControl: React.FC = () => {
             >
               <div className="min-w-0">
                 <div className="text-[13px] font-semibold flex items-center gap-1.5">
-                  <Download size={13} style={{ color: 'var(--accent)' }} />
+                  <Download size={13} style={{ color: 'var(--accent-fg)' }} />
                   <span>BDDevCrew 업데이트</span>
                 </div>
                 <div className="text-[11px] font-mono truncate mt-0.5" style={{ color: 'var(--muted)' }}>
@@ -253,7 +253,7 @@ const TitlebarUpdateControl: React.FC = () => {
             <div className="p-3.5 space-y-3">
               {isChecking && (
                 <div className="flex items-center gap-2 py-3 text-[12px]" style={{ color: 'var(--muted)' }}>
-                  <Loader2 size={14} className="animate-spin" style={{ color: 'var(--accent)' }} />
+                  <Loader2 size={14} className="animate-spin" style={{ color: 'var(--accent-fg)' }} />
                   <span>GitHub 최신 패치를 확인하는 중…</span>
                 </div>
               )}
@@ -266,7 +266,7 @@ const TitlebarUpdateControl: React.FC = () => {
                     borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))',
                   }}
                 >
-                  <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--accent)' }}>
+                  <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--accent-fg)' }}>
                     <Loader2 size={14} className="animate-spin shrink-0" />
                     <span>{snap?.progressText || '업데이트를 적용하는 중…'}</span>
                   </div>
@@ -304,7 +304,7 @@ const TitlebarUpdateControl: React.FC = () => {
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+                      <span className="font-semibold" style={{ color: 'var(--accent-fg)' }}>
                         {snap.mode === 'git'
                           ? `새 패치 ${snap.aheadCount}개가 있습니다`
                           : `새 버전 ${snap.latestVersion} 출시`}
@@ -337,7 +337,7 @@ const TitlebarUpdateControl: React.FC = () => {
                             className="px-2.5 py-2 flex items-start gap-2 text-[11.5px]"
                             style={{ borderColor: 'var(--border)' }}
                           >
-                            <GitCommitHorizontal size={13} className="shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+                            <GitCommitHorizontal size={13} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-fg)' }} />
                             <div className="min-w-0 flex-1">
                               <div className="leading-snug break-keep">{c.message}</div>
                               <div className="text-[10px] font-mono mt-0.5" style={{ color: 'var(--muted)' }}>

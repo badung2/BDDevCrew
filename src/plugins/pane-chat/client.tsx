@@ -234,7 +234,7 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
       return (
         <span className="grid size-3 shrink-0 place-items-center" role="img" aria-label={label} title={label}>
           {pending ? (
-            <LoaderCircle size={12} className="motion-safe:animate-spin" style={{ color: 'var(--accent)' }} aria-hidden />
+            <LoaderCircle size={12} className="motion-safe:animate-spin" style={{ color: 'var(--accent-fg)' }} aria-hidden />
           ) : (
             <span className="size-2 rounded-full" style={{ background: unread ? 'var(--danger)' : 'var(--muted)' }} />
           )}

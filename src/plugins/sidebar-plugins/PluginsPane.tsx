@@ -576,7 +576,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
                         </p>
                         {field('oauthClientId', 'OAuth Client ID (선택)', '비워두면 동적 등록 시도')}
                         {field('oauthClientSecret', 'OAuth Client Secret (선택)', '필요한 서버만 입력', 'password')}
-                        <button type="button" className="rounded-lg border px-3 py-1.5 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }} onClick={() => void startOAuth(draft)}>
+                        <button type="button" className="rounded-lg border px-3 py-1.5 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--accent-fg)' }} onClick={() => void startOAuth(draft)}>
                           {draft.oauthAccessToken ? '인증 완료 · 재인증' : '브라우저로 OAuth 인증'}
                         </button>
                       </div>
@@ -609,7 +609,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
           <div className="space-y-4">
             <input aria-label="커넥터 검색" value={connectorSearch} onChange={(e) => setConnectorSearch(e.target.value)} placeholder="이름, 설명, 카테고리 검색" className="w-full rounded-lg border px-3 py-2 text-xs bg-transparent" style={{ borderColor: 'var(--border)' }} />
             <div className="flex flex-wrap gap-1.5">
-              {([{ mode: 'all', label: '전체', count: matchingConnectors.length }, { mode: 'remote', label: '원격 연결', count: matchingConnectors.filter((c) => c.mode === 'remote').length }, { mode: 'local', label: '크루 내장', count: matchingConnectors.filter((c) => c.mode !== 'remote').length }] as const).map((filter) => <button key={filter.mode} type="button" aria-pressed={connectorMode === filter.mode} onClick={() => setConnectorMode(filter.mode)} className="rounded-full border px-2.5 py-1 text-[11px]" style={{ borderColor: connectorMode === filter.mode ? 'var(--accent)' : 'var(--border)', color: connectorMode === filter.mode ? 'var(--accent)' : 'var(--muted)' }}>{filter.label} ({filter.count})</button>)}
+              {([{ mode: 'all', label: '전체', count: matchingConnectors.length }, { mode: 'remote', label: '원격 연결', count: matchingConnectors.filter((c) => c.mode === 'remote').length }, { mode: 'local', label: '크루 내장', count: matchingConnectors.filter((c) => c.mode !== 'remote').length }] as const).map((filter) => <button key={filter.mode} type="button" aria-pressed={connectorMode === filter.mode} onClick={() => setConnectorMode(filter.mode)} className="rounded-full border px-2.5 py-1 text-[11px]" style={{ borderColor: connectorMode === filter.mode ? 'var(--accent)' : 'var(--border)', color: connectorMode === filter.mode ? 'var(--accent-fg)' : 'var(--muted)' }}>{filter.label} ({filter.count})</button>)}
             </div>
             {connectorGroups.size === 0 && <p className="py-4 text-xs" style={{ color: 'var(--muted)' }}>일치하는 커넥터가 없습니다.</p>}
             {Array.from(connectorGroups, ([category, connectors]) => <section key={category}>
@@ -620,7 +620,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
                   <div className="flex flex-wrap items-center gap-1"><span className="text-xs font-medium break-words">{connector.name}</span><span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.mode === 'remote' ? '원격' : '내장'}</span><span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.authType === 'oauth' ? 'OAuth' : connector.authType === 'token' ? '토큰' : '인증 없음'}</span></div>
                   {connector.description && <p className="text-[11px] leading-snug break-words" style={{ color: 'var(--muted)' }}>{connector.description}</p>}
                   <div className="flex flex-wrap items-center gap-1.5">{connector.status !== 'connected' && <span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.status === 'not_installed' ? '설치되지 않음' : '사용할 수 없음'}</span>}
-                  {connector.mode === 'remote' && connector.endpointUrl && <button type="button" disabled={busy} className="rounded-md border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }} onClick={() => connect(connector)}>{connector.authType === 'oauth' ? (connector.status === 'connected' ? '재인증' : 'OAuth 연결') : 'MCP 추가'}</button>}</div>
+                  {connector.mode === 'remote' && connector.endpointUrl && <button type="button" disabled={busy} className="rounded-md border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--accent-fg)' }} onClick={() => connect(connector)}>{connector.authType === 'oauth' ? (connector.status === 'connected' ? '재인증' : 'OAuth 연결') : 'MCP 추가'}</button>}</div>
                 </div>
                 <Switch label={connector.name} checked={connector.enabled} disabled={busy || connector.status !== 'connected'} onChange={() => void run(CREW_PLUGIN_RPC.CONNECTOR_TOGGLE, { id: connector.id, enabled: !connector.enabled })} />
               </div>)}

@@ -153,7 +153,7 @@ function boxAccentColor(box: MeasuredBox, node?: PluginNodeSnapshot): string {
   if (node?.lifecycleState === 'degraded' || node?.lifecycleState === 'suspended-dep') return 'var(--warn)';
   if (node?.origin === 'local-dev') return '#9333ea';
   if (box.slotId === 'pane.widget') return '#0891b2';
-  return 'var(--accent)';
+  return 'var(--accent-fg)';
 }
 
 export const XrayOverlay: React.FC = () => {
@@ -370,7 +370,7 @@ export const XrayOverlay: React.FC = () => {
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+          <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-fg)' }}>
             <ScanEye size={14} />
             <span>UI X-Ray</span>
           </span>
@@ -577,7 +577,7 @@ export const XrayOverlay: React.FC = () => {
                         className="px-1.5 py-0.5 rounded cursor-pointer truncate max-w-[120px]"
                         style={{
                           background: active ? 'var(--surface-active)' : 'transparent',
-                          color: active ? 'var(--accent)' : 'var(--muted)',
+                          color: active ? 'var(--accent-fg)' : 'var(--muted)',
                           fontWeight: active ? 600 : 400,
                         }}
                       >

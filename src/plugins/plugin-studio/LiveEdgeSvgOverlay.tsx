@@ -21,7 +21,7 @@ interface ComputedLine {
 function categoryStroke(cat: BusChannelCategory): string {
   switch (cat) {
     case 'agent':
-      return 'var(--accent)';
+      return 'var(--accent-fg)';
     case 'terminal':
       return 'var(--ok)';
     case 'telemetry':

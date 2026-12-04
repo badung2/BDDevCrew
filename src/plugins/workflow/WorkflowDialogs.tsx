@@ -234,7 +234,7 @@ export const AgentEditorDialog: React.FC<{
                       fontWeight: active ? 600 : 400,
                     }}
                   >
-                    <Icon size={14} style={{ color: active ? 'var(--accent)' : 'var(--muted)' }} />
+                    <Icon size={14} style={{ color: active ? 'var(--accent-fg)' : 'var(--muted)' }} />
                     <span>{label}</span>
                   </button>
                 );

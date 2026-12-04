@@ -241,7 +241,7 @@ export const TokenBandPane: React.FC<PaneComponentProps & { ctx: DeskClientConte
         <div className="flex items-center gap-2.5 min-w-0">
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-            style={{ background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent)' }}
+            style={{ background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent-fg)' }}
           >
             <Gauge size={15} />
           </div>
@@ -446,7 +446,7 @@ export const TokenBandPane: React.FC<PaneComponentProps & { ctx: DeskClientConte
               <div className="num text-[18px] font-bold mt-0.5">
                 {openSessions.length}개
                 {workspaceTotals.runningCount > 0 && (
-                  <span className="ml-1.5 text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>
+                  <span className="ml-1.5 text-[11px] font-semibold" style={{ color: 'var(--accent-fg)' }}>
                     ({workspaceTotals.runningCount} 실행 중)
                   </span>
                 )}

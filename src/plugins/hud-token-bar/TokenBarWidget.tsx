@@ -271,7 +271,7 @@ export const TokenBarWidget: React.FC<TokenBarWidgetProps> = ({ groupId, tab, ct
             type="button"
             onClick={handleOpenGlobalBand}
             className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer hover:bg-[var(--surface)]"
-            style={{ color: 'var(--accent)' }}
+            style={{ color: 'var(--accent-fg)' }}
             title="3사 통합 토큰 밴드 페이지 열기 (⌘⇧U)"
           >
             <span>전체 보드</span>
@@ -340,7 +340,7 @@ export const TokenBarWidget: React.FC<TokenBarWidgetProps> = ({ groupId, tab, ct
                 <span
                   className="w-28 num"
                   style={{
-                    color: t.cacheMiss ? 'var(--danger)' : t.compacted ? 'var(--accent)' : 'var(--muted)',
+                    color: t.cacheMiss ? 'var(--danger)' : t.compacted ? 'var(--accent-fg)' : 'var(--muted)',
                     fontWeight: t.cacheMiss || t.compacted ? 600 : 400,
                   }}
                 >
@@ -635,7 +635,7 @@ export const TokenBarWidget: React.FC<TokenBarWidgetProps> = ({ groupId, tab, ct
                           type="button"
                           onClick={handleOpenGlobalBand}
                           className="inline-flex items-center opacity-75 hover:opacity-100 cursor-pointer"
-                          style={{ color: 'var(--accent)' }}
+                          style={{ color: 'var(--accent-fg)' }}
                           title="3사 통합 토큰 밴드 보드 열기 (⌘⇧U)"
                         >
                           <ArrowUpRight size={12} />
@@ -670,7 +670,7 @@ export const TokenBarWidget: React.FC<TokenBarWidgetProps> = ({ groupId, tab, ct
                           type="button"
                           onClick={handleOpenGlobalBand}
                           className="inline-flex items-center opacity-75 hover:opacity-100 cursor-pointer"
-                          style={{ color: 'var(--accent)' }}
+                          style={{ color: 'var(--accent-fg)' }}
                           title="3사 통합 토큰 밴드 보드 열기 (⌘⇧U)"
                         >
                           <ArrowUpRight size={12} />

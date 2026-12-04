@@ -97,7 +97,7 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
           className="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row flex-1 min-w-0 cursor-pointer"
           title={agent.description}
         >
-          <span className="sidebar-resource-icon" style={{ color: agent.enabled ? 'var(--accent)' : 'var(--muted)' }}>
+          <span className="sidebar-resource-icon" style={{ color: agent.enabled ? 'var(--accent-fg)' : 'var(--muted)' }}>
             {agentIcon(agent.id)}
           </span>
           <span className="schedules-row-copy utilities-row-copy min-w-0">

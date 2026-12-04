@@ -198,7 +198,7 @@ export const agentClaudeClientPlugin: ClientPluginModule<ClaudePluginConfig> = {
                       </span>
                     </div>
                     {loginStatus && (
-                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--accent)' }}>
+                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--accent-fg)' }}>
                         {loginStatus}
                       </div>
                     )}

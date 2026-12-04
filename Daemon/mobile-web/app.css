@@ -48,7 +48,9 @@ html[data-crew-mobile="true"][data-theme="dark"] {
   --fg-soft: var(--orca-chat-fg-strong);
   --muted: var(--orca-text-muted);
   --placeholder: #737373;
-  --accent: var(--orca-accent);
+  --accent: #2563eb;
+  --accent-fg: #7cc0ff;
+  --link: var(--accent-fg);
   --accent-hover: #2563eb;
   --ok: var(--orca-status-green);
   --warn: var(--orca-status-amber);
@@ -103,7 +105,9 @@ html[data-crew-mobile="true"][data-theme="light"] {
   --fg-soft: var(--orca-chat-fg-strong);
   --muted: var(--orca-text-muted);
   --placeholder: #8c8c8c;
-  --accent: var(--orca-accent);
+  --accent: #225be3;
+  --accent-fg: #123a86;
+  --link: var(--accent-fg);
   --accent-hover: #1d4ed8;
   --ok: var(--orca-status-green);
   --warn: var(--orca-status-amber);
@@ -735,7 +739,7 @@ html[data-crew-mobile="true"] .xterm {
   height: 48px;
   border-radius: 14px;
   border: none;
-  background: var(--orca-accent);
+  background: var(--accent);
   color: #ffffff;
   font-size: 15px;
   font-weight: 650;

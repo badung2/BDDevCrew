@@ -546,7 +546,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
           {isRunning ? (
             <span
               className="inline-flex items-center group-hover:hidden"
-              style={{ color: 'var(--accent)' }}
+              style={{ color: 'var(--accent-fg)' }}
               title="턴 실행 중"
               aria-label="턴 실행 중"
             >

@@ -202,7 +202,7 @@ export function ProjectFilesPane({ tab, ctx, updateState, active }: Pick<PaneCom
 
   return <section aria-label="프로젝트 파일" className="flex min-h-0 min-w-0 flex-1 flex-col text-xs">
     <header className="flex h-9 shrink-0 items-center gap-2 border-b px-2.5" style={{ ...divider, background: 'var(--card)' }}>
-      <Files size={14} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+      <Files size={14} aria-hidden="true" style={{ color: 'var(--accent-fg)' }} />
       <h2 className="min-w-0 flex-1 truncate font-semibold" title={projectName}>{projectName}</h2>
       <span className="shrink-0" style={muted}>{hostId ? '서버 프로젝트' : '이 PC'}</span>
       <button type="button" title="파일 목록 새로고침" aria-label="파일 목록 새로고침"

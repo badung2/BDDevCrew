@@ -58,7 +58,7 @@ export const WorkflowRulePicker: React.FC<{
         style={{ color: 'var(--fg-soft)' }}
         title={`작업 규칙: ${activePack?.name || 'Default'} · 위임 모드: ${activeMode.label}`}
       >
-        <Layers3 size={12} className="shrink-0" style={{ color: 'var(--accent)' }} />
+        <Layers3 size={12} className="shrink-0" style={{ color: 'var(--accent-fg)' }} />
         <span className="truncate">{activePack?.name || 'Default'} · {activeMode.shortLabel}</span>
         <ChevronDown size={11} className="shrink-0" style={{ color: 'var(--muted)' }} />
       </button>
@@ -66,7 +66,7 @@ export const WorkflowRulePicker: React.FC<{
         type="button"
         onClick={() => { setMenuOpen(false); setHelpOpen((v) => !v); }}
         className="inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-[var(--surface)] cursor-pointer transition-colors shrink-0"
-        style={{ color: helpOpen ? 'var(--accent)' : 'var(--muted)' }}
+        style={{ color: helpOpen ? 'var(--accent-fg)' : 'var(--muted)' }}
         title="위임 모드 및 기본 에이전트 안내"
         aria-label="위임 모드 및 기본 에이전트 안내"
       >
@@ -94,7 +94,7 @@ export const WorkflowRulePicker: React.FC<{
                     <div className="text-[12px] font-medium truncate" style={{ color: 'var(--fg)' }}>{wf.name}</div>
                     {wf.description && <div className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>{wf.description}</div>}
                   </div>
-                  {selected && <Check size={13} className="shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />}
+                  {selected && <Check size={13} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-fg)' }} />}
                 </button>
               );
             })}
@@ -116,7 +116,7 @@ export const WorkflowRulePicker: React.FC<{
                     <div className="text-[12px] font-medium" style={{ color: 'var(--fg)' }}>{m.label}</div>
                     <div className="text-[10.5px] leading-snug" style={{ color: 'var(--muted)' }}>{m.whenToUse}</div>
                   </div>
-                  {selected && <Check size={13} className="shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />}
+                  {selected && <Check size={13} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-fg)' }} />}
                 </button>
               );
             })}
@@ -145,7 +145,7 @@ export const WorkflowRulePicker: React.FC<{
             <div className="text-[11.5px] font-semibold">기본 에이전트별 호출 상황</div>
             {DEFAULT_AGENT_GUIDES.map((ag) => (
               <div key={ag.id} className="text-[11px] leading-snug flex gap-1.5">
-                <span className="font-semibold shrink-0 inline-flex items-center gap-0.5" style={{ color: 'var(--accent)' }}>
+                <span className="font-semibold shrink-0 inline-flex items-center gap-0.5" style={{ color: 'var(--accent-fg)' }}>
                   {ag.name}
                   {ag.readonly && <Lock size={9} />}
                 </span>

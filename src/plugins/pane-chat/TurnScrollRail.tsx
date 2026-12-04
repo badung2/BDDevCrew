@@ -6,17 +6,20 @@ type Props = {
   turns: Turn[];
   scrollRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
+  spacerRef: RefObject<HTMLDivElement | null>;
   visibleStart: number;
   selectedId: string | null;
   onClearSelection: () => void;
   onJump: (id: string) => void;
 };
 
-export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, selectedId, onClearSelection, onJump }: Props) {
+export function TurnScrollRail({ turns, scrollRef, contentRef, spacerRef, visibleStart, selectedId, onClearSelection, onJump }: Props) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeRef = useRef<string | null>(null);
   const railRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<{ index: number; id: string; question: string; y: number } | null>(null);
+  const currentActiveId = selectedId ?? activeId;
 
   useLayoutEffect(() => {
     const viewport = scrollRef.current;
@@ -28,7 +31,7 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, sel
       frame = null;
       if (!viewport.clientHeight) return;
       let id: string | null;
-      if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24) {
+      if (viewport.scrollHeight - (spacerRef.current?.offsetHeight ?? 0) - viewport.scrollTop - viewport.clientHeight <= 24) {
         id = turns[turns.length - 1]?.id ?? null;
       } else {
         const readingLine = viewport.getBoundingClientRect().top + viewport.clientHeight / 3;
@@ -82,26 +85,50 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, sel
       observer?.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [scrollRef, contentRef, turns, visibleStart, onClearSelection]);
+  }, [scrollRef, contentRef, spacerRef, turns, visibleStart, onClearSelection]);
+
+  const targetId = currentActiveId ?? turns[turns.length - 1]?.id;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    if (!targetId) return;
+    const keepTickVisible = () => {
+      const tick = list.querySelector<HTMLElement>(`[data-turn-tick-id="${CSS.escape(targetId)}"]`);
+      if (!tick) return;
+      const top = tick.offsetTop;
+      const bottom = top + tick.offsetHeight;
+      if (top < list.scrollTop) {
+        list.scrollTop = Math.max(0, top - 8);
+      } else if (bottom > list.scrollTop + list.clientHeight) {
+        list.scrollTop = Math.max(0, bottom - list.clientHeight + 8);
+      }
+    };
+    keepTickVisible();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keepTickVisible);
+    observer?.observe(list);
+    return () => observer?.disconnect();
+  }, [targetId, turns]);
 
   return (
     <nav ref={railRef} aria-label="사용자 턴 탐색"
-      className="group/rail absolute left-1 top-1/2 z-10 -translate-y-1/2 max-h-[min(60%,calc(100%-1rem))] w-7"
+      className="group/rail absolute left-1 top-1/2 z-10 -translate-y-1/2 max-h-[calc(100%-2rem)] w-7"
       style={{ height: turns.length * 14 }}>
-      <div onScroll={() => setPreview(null)}
-        className="flex h-full flex-col overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:none]">
+      <div ref={listRef} onScroll={() => setPreview(null)}
+        className="relative flex h-full flex-col overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:none]">
         {turns.map(({ id, text }, index) => {
           const question = text?.replace(/\s+/g, ' ').trim() || '텍스트 없는 메시지';
-          const active = id === (selectedId ?? activeId);
+          const active = id === currentActiveId;
           const showPreview = (button: HTMLButtonElement) => {
             const rail = railRef.current?.getBoundingClientRect();
             if (!rail) return;
             const tick = button.getBoundingClientRect();
-            setPreview({ id, index, question, y: tick.top + tick.height / 2 - rail.top });
+            const rawY = tick.top + tick.height / 2 - rail.top;
+            const y = rail.height > 28 ? Math.max(14, Math.min(rail.height - 14, rawY)) : rawY;
+            setPreview({ id, index, question, y });
           };
           const hidePreview = () => setPreview((current) => current?.id === id ? null : current);
           return (
-            <button key={id} type="button" aria-current={active ? 'location' : undefined}
+            <button key={id} data-turn-tick-id={id} type="button" aria-current={active ? 'location' : undefined}
               aria-label={`${index + 1}번째 턴 · ${question}`} onClick={() => onJump(id)}
               onPointerEnter={(event) => { if (event.pointerType !== 'touch') showPreview(event.currentTarget); }}
               onPointerLeave={hidePreview}

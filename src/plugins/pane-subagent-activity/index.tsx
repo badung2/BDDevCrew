@@ -64,7 +64,7 @@ function ChatBubble({ label, text, thinking, tools, streaming, user }: { label: 
   const hasDetails = !user && Boolean(thinking || tools?.length);
   const summary = [thinking ? '추론' : '', tools?.length ? `도구 ${tools.length}개` : ''].filter(Boolean).join(' · ');
   return <div className="md-stream-fade rounded-xl border px-2.5 py-2 whitespace-pre-wrap break-words leading-relaxed" style={{ background: user ? 'color-mix(in srgb, var(--accent) 8%, var(--card))' : 'var(--card)', borderColor: streaming ? 'var(--accent)' : 'var(--border)' }}>
-    <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold" style={{ color: streaming ? 'var(--accent)' : 'var(--muted)' }}>
+    <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold" style={{ color: streaming ? 'var(--accent-fg)' : 'var(--muted)' }}>
       <span className="flex items-center gap-1">{streaming && <Loader2 size={10} className="animate-spin" />}{label}</span>
       {hasDetails && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 cursor-pointer" style={{ background: 'var(--surface)' }}><span>{summary}</span>{expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>}
     </div>
@@ -237,7 +237,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
       {/* Header */}
       <div className="shrink-0 px-3 py-2 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
         <div className="flex items-center gap-1.5 min-w-0">
-          <Bot size={15} style={{ color: 'var(--accent)' }} className="shrink-0" />
+          <Bot size={15} style={{ color: 'var(--accent-fg)' }} className="shrink-0" />
           <span className="text-[12.5px] font-semibold truncate">서브에이전트 모니터</span>
           <span className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium" style={{ background: 'var(--surface)', color: activeCount > 0 ? 'var(--accent)' : 'var(--muted)' }}>
             실행 {activeCount} · 전체 {scopedRuns.length}
@@ -259,7 +259,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
             className="px-2 py-0.5 rounded-md cursor-pointer transition-colors"
             style={{
               background: filter === k ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : 'transparent',
-              color: filter === k ? 'var(--accent)' : 'var(--muted)',
+              color: filter === k ? 'var(--accent-fg)' : 'var(--muted)',
               fontWeight: filter === k ? 600 : 400,
             }}
           >
@@ -289,7 +289,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
                   onClick={() => setGroupExpanded((prev) => ({ ...prev, [group.agentId]: !expanded }))}
                   className="w-full flex items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11.5px] font-medium cursor-pointer hover:bg-[var(--surface-active)]"
                 >
-                  {group.active ? <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} /> : <CheckCircle2 size={13} className="shrink-0" style={{ color: 'var(--muted)' }} />}
+                  {group.active ? <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent-fg)' }} /> : <CheckCircle2 size={13} className="shrink-0" style={{ color: 'var(--muted)' }} />}
                   <span className="min-w-0 flex-1 truncate">{group.name}</span>
                   <span className="rounded-full px-1.5 py-0.5 text-[10px] tabular-nums" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{group.runs.length}</span>
                   {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
@@ -313,7 +313,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
                     {waiting ? (
                       <AlertTriangle size={13} style={{ color: 'var(--warn)' }} className="shrink-0" />
                     ) : active ? (
-                      <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+                      <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent-fg)' }} />
                     ) : run.status === 'done' ? (
                       <CheckCircle2 size={13} className="shrink-0" style={{ color: 'var(--success, #22c55e)' }} />
                     ) : (
@@ -322,7 +322,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
                     <span className="text-[10.5px] font-mono truncate opacity-75">{run.tag}</span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[10.5px] tabular-nums" style={{ color: waiting ? 'var(--warn)' : active ? 'var(--accent)' : 'var(--muted)' }}>
+                    <span className="text-[10.5px] tabular-nums" style={{ color: waiting ? 'var(--warn)' : active ? 'var(--accent-fg)' : 'var(--muted)' }}>
                       {STATUS_LABEL[run.status]} · {formatElapsed(run, now)}
                     </span>
                     {active && (
@@ -426,7 +426,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
 
           {/* Direct follow-up composer (steer/queue while running, resume when finished + auto notify Lead) */}
           <form onSubmit={(e) => void handleSendDirect(e)} className="shrink-0 p-2 border-t space-y-1" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>
-            {sendNotice && <div className="text-[10.5px] px-1" style={{ color: 'var(--accent)' }}>{sendNotice}</div>}
+            {sendNotice && <div className="text-[10.5px] px-1" style={{ color: 'var(--accent-fg)' }}>{sendNotice}</div>}
             <div className="flex items-center gap-1.5">
               <input
                 value={commandInput}

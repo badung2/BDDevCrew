@@ -58,7 +58,7 @@ const Sparkline: React.FC<{ values: number[] }> = ({ values }) => {
     .join(' ');
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0">
-      <path d={d} fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d={d} fill="none" stroke="var(--accent-fg)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 };
@@ -94,7 +94,7 @@ function controlModeBadge(mode: RuntimeAssetControlMode): { label: string; color
     case 'live-toggle':
       return { label: '즉시 제어', color: 'var(--ok)' };
     case 'next-turn':
-      return { label: '다음 턴 반영', color: 'var(--accent)' };
+      return { label: '다음 턴 반영', color: 'var(--accent-fg)' };
     case 'new-session':
       return { label: '새 세션 반영', color: '#0891b2' };
     case 'global-only':
@@ -475,7 +475,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-              <Blocks size={15} style={{ color: 'var(--accent)' }} className="shrink-0" />
+              <Blocks size={15} style={{ color: 'var(--accent-fg)' }} className="shrink-0" />
               <span className="text-[13px] font-semibold tracking-tight whitespace-nowrap truncate">
                 {isUltraNarrow ? '이 PC 플러그인' : '플러그인 스튜디오 · 이 PC'}
               </span>
@@ -531,7 +531,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
               style={{
                 background: xrayActive ? 'color-mix(in srgb, var(--accent) 16%, var(--card))' : 'var(--card)',
                 borderColor: xrayActive ? 'var(--accent)' : 'var(--border)',
-                color: xrayActive ? 'var(--accent)' : 'var(--fg-soft)',
+                color: xrayActive ? 'var(--accent-fg)' : 'var(--fg-soft)',
               }}
               title="UI X-Ray 투시 오버레이 토글 (⌘⇧X)"
             >
@@ -706,7 +706,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {!snapshot ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
-            <Blocks size={24} className="animate-pulse" style={{ color: 'var(--accent)' }} />
+            <Blocks size={24} className="animate-pulse" style={{ color: 'var(--accent-fg)' }} />
             <div className="text-[13.5px] font-semibold">라이브 런타임 레지스트리에 연결하는 중…</div>
             <div className="text-[12px] max-w-sm" style={{ color: 'var(--muted)' }}>
               Electron Main의 IntrospectionHub 스냅샷을 구독하면 Core · App Plugins · Runtime Assets가 실시간 투영됩니다.
@@ -807,7 +807,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
                         style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
                       >
                         <span style={{ color: 'var(--fg-soft)' }}>슬롯 레지스트리</span>
-                        <span className="font-mono num text-[11px]" style={{ color: 'var(--accent)' }}>
+                        <span className="font-mono num text-[11px]" style={{ color: 'var(--accent-fg)' }}>
                           {snapshot.kernel.occupiedSlotsCount}/{snapshot.kernel.totalSlotsCount} 점유
                         </span>
                       </div>
@@ -1055,7 +1055,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
                       type="button"
                       onClick={() => void sendCommand({ type: 'runtime-asset:rescan' })}
                       className="inline-flex items-center gap-1 text-[11px] cursor-pointer hover:underline"
-                      style={{ color: 'var(--accent)' }}
+                      style={{ color: 'var(--accent-fg)' }}
                       title="스킬·규칙·MCP 디스크 다시 스캔"
                     >
                       <RefreshCw size={10} /> 재스캔
@@ -1294,7 +1294,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
           className={`min-h-8 py-1 ${isUltraNarrow ? 'px-2.5' : 'px-3.5'} flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--surface)] transition-colors min-w-0`}
         >
           <div className="flex items-center gap-1.5 text-[11.5px] min-w-0 overflow-hidden">
-            <Radio size={12} style={{ color: tracePaused ? 'var(--muted)' : 'var(--accent)' }} className="shrink-0" />
+            <Radio size={12} style={{ color: tracePaused ? 'var(--muted)' : 'var(--accent-fg)' }} className="shrink-0" />
             <span className="font-semibold whitespace-nowrap truncate">
               {isUltraNarrow ? 'EVENT TRACE' : 'LIVE EVENT BUS TRACE'}
             </span>
@@ -1379,7 +1379,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
                         background: p.isError
                           ? 'color-mix(in srgb, var(--danger) 14%, transparent)'
                           : 'color-mix(in srgb, var(--accent) 12%, transparent)',
-                        color: p.isError ? 'var(--danger)' : 'var(--accent)',
+                        color: p.isError ? 'var(--danger)' : 'var(--accent-fg)',
                       }}
                     >
                       {p.channel}
@@ -1399,7 +1399,7 @@ export const PluginStudioPane: React.FC<PaneComponentProps & { onCloseOverlay?: 
                 style={{ background: 'var(--sidebar)', borderColor: 'var(--border)' }}
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+                  <span className="font-semibold" style={{ color: 'var(--accent-fg)' }}>
                     {selectedPulse.channel}
                   </span>
                   <button

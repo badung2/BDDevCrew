@@ -27,7 +27,7 @@ export const contextPct = (m?: SessionMetrics) =>
   );
 
 export const contextColor = (pct: number) =>
-  pct >= 85 ? 'var(--danger)' : pct >= 70 ? 'var(--warn)' : 'var(--accent)';
+  pct >= 85 ? 'var(--danger)' : pct >= 70 ? 'var(--warn)' : 'var(--accent-fg)';
 
 export function ContextProgress({
   categories,

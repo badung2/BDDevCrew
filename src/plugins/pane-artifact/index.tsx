@@ -290,9 +290,9 @@ function createArtifactComponent(ctx: DeskClientContext): React.FC<PaneComponent
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {isMarkdown ? (
-              <FileText size={13} className="shrink-0" style={{ color: 'var(--accent)' }} />
+              <FileText size={13} className="shrink-0" style={{ color: 'var(--accent-fg)' }} />
             ) : (
-              <Code2 size={13} className="shrink-0" style={{ color: 'var(--accent)' }} />
+              <Code2 size={13} className="shrink-0" style={{ color: 'var(--accent-fg)' }} />
             )}
             <span className="font-semibold shrink-0 max-w-[200px] truncate" style={{ color: 'var(--fg)' }} title={filePath}>
               {fileName}
@@ -461,7 +461,7 @@ function createArtifactComponent(ctx: DeskClientContext): React.FC<PaneComponent
                 >
                   <span
                     className="w-10 shrink-0 pr-3 text-right select-none tabular-nums text-[11px]"
-                    style={{ color: isHighlighted ? 'var(--accent)' : 'var(--muted)', opacity: isHighlighted ? 1 : 0.6 }}
+                    style={{ color: isHighlighted ? 'var(--accent-fg)' : 'var(--muted)', opacity: isHighlighted ? 1 : 0.6 }}
                   >
                     {lineNo}
                   </span>

@@ -578,7 +578,7 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
                           className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left cursor-pointer hover:bg-[var(--surface)]"
                         >
                           <span className="flex items-center gap-2 min-w-0">
-                            <span style={{ color: 'var(--accent)' }} className="shrink-0">
+                            <span style={{ color: 'var(--accent-fg)' }} className="shrink-0">
                               <Icon size={13} />
                             </span>
                             <span className="truncate">{m.label}</span>

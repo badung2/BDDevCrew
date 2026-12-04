@@ -38,7 +38,7 @@ export function lifecycleVisuals(state: PluginLifecycleState): {
     case 'loading':
     case 'activating':
     case 'reloading':
-      return { label: state === 'reloading' ? '리로드 중' : '로딩', color: 'var(--accent)', pulse: true };
+      return { label: state === 'reloading' ? '리로드 중' : '로딩', color: 'var(--accent-fg)', pulse: true };
     case 'degraded':
     case 'suspended-dep':
       return { label: state === 'suspended-dep' ? '의존 일시중지' : '성능저하', color: 'var(--warn)' };
@@ -63,7 +63,7 @@ export function originLabel(origin: PluginNodeSnapshot['origin']): { text: strin
     case 'core-kernel':
       return { text: 'CORE', color: 'var(--muted)' };
     default:
-      return { text: 'BUILTIN', color: 'var(--accent)' };
+      return { text: 'BUILTIN', color: 'var(--accent-fg)' };
   }
 }
 
@@ -229,7 +229,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                     className="px-1.5 py-0.5 rounded-md text-[11px] font-mono num"
                     style={{
                       background: slot.mounts.length > 0 ? 'color-mix(in srgb, var(--accent) 12%, transparent)' : 'var(--surface)',
-                      color: slot.mounts.length > 0 ? 'var(--accent)' : 'var(--muted)',
+                      color: slot.mounts.length > 0 ? 'var(--accent-fg)' : 'var(--muted)',
                     }}
                   >
                     {slot.mounts.length}
@@ -259,7 +259,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                     style={{ borderColor: 'var(--border)' }}
                   >
                     <code className="text-[11px] truncate">{token}</code>
-                    <span className="text-[11px] font-mono truncate" style={{ color: 'var(--accent)' }}>
+                    <span className="text-[11px] font-mono truncate" style={{ color: 'var(--accent-fg)' }}>
                       {providers.join(', ')}
                     </span>
                   </div>
@@ -416,7 +416,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
             style={{
               background: 'color-mix(in srgb, var(--accent) 10%, var(--bg))',
               borderColor: 'color-mix(in srgb, var(--accent) 35%, var(--border))',
-              color: 'var(--accent)',
+              color: 'var(--accent-fg)',
             }}
             title="이 플러그인을 에이전트 채팅으로 바로 수정 요청"
           >
@@ -582,7 +582,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                         style={{
                           background: 'color-mix(in srgb, var(--accent) 10%, transparent)',
                           borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))',
-                          color: 'var(--accent)',
+                          color: 'var(--accent-fg)',
                         }}
                       >
                         {prov}
@@ -717,7 +717,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                   pingPluginInUi(node.id, null);
                 }}
                 className="px-2 py-0.5 rounded-md border text-[11px] cursor-pointer hover:bg-[var(--surface)]"
-                style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--accent)' }}
+                style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--accent-fg)' }}
               >
                 화면에서 위치 깜빡이기
               </button>
@@ -753,7 +753,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                     </div>
                     <span
                       className="px-1.5 py-0.5 rounded text-[10px]"
-                      style={{ background: 'color-mix(in srgb, var(--accent) 12%, transparent)', color: 'var(--accent)' }}
+                      style={{ background: 'color-mix(in srgb, var(--accent) 12%, transparent)', color: 'var(--accent-fg)' }}
                     >
                       LIVE
                     </span>
@@ -783,7 +783,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                         <span className="truncate">
                           {edge.fromNodeId} → {edge.toNodeId}
                         </span>
-                        <span className="num shrink-0 font-semibold" style={{ color: 'var(--accent)' }}>
+                        <span className="num shrink-0 font-semibold" style={{ color: 'var(--accent-fg)' }}>
                           {edge.eventsPerSec.toFixed(1)}/s
                         </span>
                       </div>
@@ -875,7 +875,7 @@ export const PluginInspectorDrawer: React.FC<PluginInspectorDrawerProps> = ({
                       style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
                     >
                       <div className="flex items-center justify-between gap-1 font-mono text-[10.5px]">
-                        <span style={{ color: p.isError ? 'var(--danger)' : 'var(--accent)' }}>
+                        <span style={{ color: p.isError ? 'var(--danger)' : 'var(--accent-fg)' }}>
                           {p.channel}
                           {p.coalescedCount > 1 ? ` ×${p.coalescedCount}` : ''}
                         </span>

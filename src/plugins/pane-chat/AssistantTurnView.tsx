@@ -272,7 +272,7 @@ const ThinkingBlockView: React.FC<{
           style={{ color: 'var(--muted)' }}
         >
           {isActive ? (
-            <Loader2 size={12} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+            <Loader2 size={12} className="animate-spin shrink-0" style={{ color: 'var(--accent-fg)' }} />
           ) : (
             <Sparkles size={12} className="shrink-0 opacity-75" />
           )}
@@ -379,7 +379,7 @@ const ToolBlockRow: React.FC<{ tool: ToolCallItem; defaultOpen?: boolean }> = ({
       >
         <span className="shrink-0 flex items-center" style={{ color: 'var(--muted)' }}>
           {running ? (
-            <Loader2 size={12} className="animate-spin" style={{ color: 'var(--accent)' }} />
+            <Loader2 size={12} className="animate-spin" style={{ color: 'var(--accent-fg)' }} />
           ) : hasError ? (
             <AlertTriangle size={12} style={{ color: 'var(--danger)' }} />
           ) : (
@@ -451,7 +451,7 @@ export const StepsChecklistView: React.FC<{
               className="px-1.5 py-[0.5px] rounded text-[9.5px] font-semibold"
               style={{
                 background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
-                color: 'var(--accent)',
+                color: 'var(--accent-fg)',
               }}
             >
               고정됨
@@ -483,7 +483,7 @@ export const StepsChecklistView: React.FC<{
               <CheckCircle2 size={13} className="shrink-0" style={{ color: '#22c55e' }} />
             ) : item.status === 'in_progress' ? (
               isTurnStreaming ? (
-                <Loader2 size={13} className="shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
+                <Loader2 size={13} className="shrink-0 animate-spin" style={{ color: 'var(--accent-fg)' }} />
               ) : (
                 <MinusCircle size={13} className="shrink-0 opacity-65" style={{ color: 'var(--muted)' }} />
               )
@@ -803,7 +803,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
             borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))',
           }}
         >
-          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-fg)' }}>
             제안된 구현 계획
           </div>
           <div
@@ -852,7 +852,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
               className="inline-flex items-center gap-2 text-[12.5px] select-none md-stream-fade"
               style={{ color: 'var(--muted)' }}
             >
-              <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+              <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent-fg)' }} />
               <span>{message.focus || (workBlocks.length > 0 ? '작업 진행 중…' : '생각 중…')}</span>
               {elapsedMs >= 1000 && (
                 <span className="tabular-nums opacity-75">{formatElapsedKo(elapsedMs)}</span>
@@ -1035,7 +1035,7 @@ const TaskNotificationItemCard: React.FC<{ item: ParsedTaskNotification }> = ({ 
           {item.origin === 'user-direct' && (
             <span
               className="px-1.5 py-[1px] rounded text-[10px] font-semibold shrink-0"
-              style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent)' }}
+              style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent-fg)' }}
             >
               직접 지시 반영
             </span>
@@ -1052,7 +1052,7 @@ const TaskNotificationItemCard: React.FC<{ item: ParsedTaskNotification }> = ({ 
         <div className="px-3 pb-2.5 pt-2 border-t space-y-2 text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
           {item.userInstruction && (
             <div className="rounded-lg border px-2.5 py-1.5 text-[11.5px]" style={{ borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))', background: 'var(--card)' }}>
-              <div className="text-[10px] font-semibold mb-0.5" style={{ color: 'var(--accent)' }}>사용자 직접 지시</div>
+              <div className="text-[10px] font-semibold mb-0.5" style={{ color: 'var(--accent-fg)' }}>사용자 직접 지시</div>
               <div className="whitespace-pre-wrap break-words">{item.userInstruction}</div>
             </div>
           )}
@@ -1151,7 +1151,7 @@ export const UserMessageBubble: React.FC<{
                 className="inline-flex items-center px-1.5 py-[1px] rounded text-[10px] font-semibold tracking-wide shrink-0"
                 style={{
                   background: 'color-mix(in srgb, var(--accent) 16%, transparent)',
-                  color: 'var(--accent)',
+                  color: 'var(--accent-fg)',
                 }}
               >
                 A2UI

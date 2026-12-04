@@ -74,7 +74,7 @@ function Tabs({ node, controls }: { node: Extract<A2uiNode, { component: 'Tabs' 
           ? {
               borderColor: 'color-mix(in srgb, var(--accent) 55%, var(--border))',
               background: 'color-mix(in srgb, var(--accent) 14%, var(--surface))',
-              color: 'var(--accent)',
+              color: 'var(--accent-fg)',
             }
           : buttonStyle}
         onClick={() => setActive(i)}
@@ -195,7 +195,7 @@ function Node({ node, controls, inRow = false, isRoot = false }: { node: A2uiNod
         ? { background: 'color-mix(in srgb, var(--border) 75%, transparent)' }
         : { borderColor: 'color-mix(in srgb, var(--border) 75%, transparent)' }} />;
     case 'Button': return <button type="button" className={buttonClass}
-      style={node.variant === 'borderless' ? { ...buttonStyle, borderColor: 'transparent', background: 'transparent', color: 'var(--accent)' } :
+      style={node.variant === 'borderless' ? { ...buttonStyle, borderColor: 'transparent', background: 'transparent', color: 'var(--accent-fg)' } :
         node.variant === 'primary' ? primaryButtonStyle : buttonStyle}
       disabled={!node.event || !controls.send}
       title={node.event ? (controls.send ? '이 카드의 선택을 현재 대화에 보내기' : '현재 대화의 최신 응답에서만 보낼 수 있어.') : '이 버튼에는 전송 동작이 없어.'}

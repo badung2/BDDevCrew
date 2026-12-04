@@ -54,7 +54,7 @@ export const QuestionPromptCard: React.FC<QuestionPromptCardProps> = ({
       }}
     >
       <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--fg)' }}>
-        <HelpCircle size={15} style={{ color: 'var(--accent)' }} />
+        <HelpCircle size={15} style={{ color: 'var(--accent-fg)' }} />
         <span>에이전트 질문 응답</span>
       </div>
 

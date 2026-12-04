@@ -47,7 +47,7 @@ export function getProviderMeta(adapterId: string): ProviderMeta {
       id: adapterId,
       name: adapterId,
       shortName: adapterId.replace(/^agent-/, ''),
-      accent: 'var(--accent)',
+      accent: 'var(--accent-fg)',
       sourceLabel: adapterId,
       settingsSectionId: `${adapterId}-settings`,
     }

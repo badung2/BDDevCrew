@@ -199,7 +199,7 @@ function createLauncherComponent(ctx: DeskClientContext): React.FC<PaneComponent
           <div className="grid grid-cols-1 @[360px]:grid-cols-2 gap-2.5">
             {filteredPanes.map((pane) => {
               const Icon = pane.icon;
-              const accent = pane.accentColor || 'var(--accent)';
+              const accent = pane.accentColor || 'var(--accent-fg)';
               return (
                 <button
                   key={pane.type}

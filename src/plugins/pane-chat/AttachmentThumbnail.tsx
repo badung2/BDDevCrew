@@ -265,7 +265,7 @@ export const ComposerAttachmentStrip: React.FC<ComposerAttachmentStripProps> = (
                 }}
                 title={`추가 컨텍스트 폴더 (--add-dir): ${dir}`}
               >
-                <FolderPlus size={11} style={{ color: 'var(--accent)' }} />
+                <FolderPlus size={11} style={{ color: 'var(--accent-fg)' }} />
                 <span>{dir.split('/').pop() || dir}</span>
                 <button
                   type="button"

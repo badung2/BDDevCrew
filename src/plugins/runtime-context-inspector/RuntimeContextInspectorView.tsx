@@ -35,8 +35,8 @@ const CONTROL_MODE_META: Record<
   },
   'next-turn': {
     label: '다음 턴 반영',
-    color: '#2563eb',
-    bg: 'color-mix(in srgb, #2563eb 14%, transparent)',
+    color: 'var(--accent-fg)',
+    bg: 'color-mix(in srgb, var(--accent) 14%, transparent)',
     toggleable: true,
   },
   'new-session': {
@@ -272,7 +272,7 @@ export const RuntimeContextInspectorView: React.FC<RuntimeContextInspectorViewPr
       {/* 어댑터 헤더 & 재스캔 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Layers size={15} style={{ color: 'var(--accent)' }} className="shrink-0" />
+          <Layers size={15} style={{ color: 'var(--accent-fg)' }} className="shrink-0" />
           <div className="min-w-0">
             <div className="text-[13.5px] font-semibold truncate">
               {projection?.adapterLabel || '에이전트 런타임 자산'}
@@ -328,7 +328,7 @@ export const RuntimeContextInspectorView: React.FC<RuntimeContextInspectorViewPr
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium"
               style={{
                 background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
-                color: 'var(--accent)',
+                color: 'var(--accent-fg)',
               }}
             >
               <Link2 size={10} />
@@ -515,7 +515,7 @@ export const RuntimeContextInspectorView: React.FC<RuntimeContextInspectorViewPr
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono"
                           style={{
                             background: 'color-mix(in srgb, var(--accent) 10%, transparent)',
-                            color: 'var(--accent)',
+                            color: 'var(--accent-fg)',
                           }}
                           title={asset.realPath ? `원본: ${asset.realPath}` : '심볼릭 링크'}
                         >

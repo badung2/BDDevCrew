@@ -106,7 +106,7 @@ export const CommandGuardSettingsPanel: React.FC = () => {
         className="rounded-xl border px-4 py-3 flex items-start gap-3"
         style={{ background: 'var(--card)', borderColor: 'var(--border)' }}
       >
-        <Shield size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+        <Shield size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-fg)' }} />
         <div className="text-[12px] leading-relaxed" style={{ color: 'var(--fg-soft, var(--fg))' }}>
           <div className="font-semibold" style={{ color: 'var(--fg)' }}>내장 툴 전용 커맨드 가드</div>
           <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--muted)' }}>

@@ -48,6 +48,63 @@ export const useDynamicSettingsModalStore = create<SettingsModalState>((set) => 
   setActiveSectionKey: (activeSectionKey) => set({ activeSectionKey }),
 }));
 
+const AA_CONTRAST = 4.5;
+
+// The color picker stores opaque hex; normalize legacy shorthand as well.
+function normalizeHex(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const hex = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  if (/^#[0-9a-f]{3}$/i.test(hex)) return '#' + [...hex.slice(1)].map((digit) => digit.repeat(2)).join('');
+  return fallback;
+}
+
+function hexChannels(hex: string): number[] {
+  return [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16));
+}
+
+function relativeLuminance(channels: readonly number[]): number {
+  const weights = [0.2126, 0.7152, 0.0722];
+  return channels.reduce((sum, channel, index) => {
+    const s = channel / 255;
+    return sum + weights[index] * (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4);
+  }, 0);
+}
+
+function contrastRatio(a: number, b: number): number {
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+function toHex(channels: readonly number[]): string {
+  return '#' + channels.map((channel) => channel.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+// Keep saved accent hues, darkening fills only when white labels fail AA.
+function whiteLabelFill(preferred: string): string {
+  const channels = hexChannels(normalizeHex(preferred, '#2563EB'));
+  while (contrastRatio(1, relativeLuminance(channels)) < AA_CONTRAST) {
+    channels.forEach((channel, index) => { channels[index] = Math.max(0, channel - 1); });
+  }
+  return toHex(channels);
+}
+
+function readableAccent(preferred: string, background: string, alternate: string): string {
+  const bgLuminance = relativeLuminance(hexChannels(background));
+  const passes = (hex: string) => contrastRatio(relativeLuminance(hexChannels(hex)), bgLuminance) >= AA_CONTRAST;
+  if (passes(preferred)) return preferred;
+  if (passes(alternate)) return alternate;
+
+  // At least one of black and white always passes 4.5:1 against opaque sRGB.
+  // Blend toward the stronger endpoint, keeping the first 8-bit blue that passes.
+  const target = contrastRatio(1, bgLuminance) >= contrastRatio(0, bgLuminance) ? 255 : 0;
+  const channels = hexChannels(target === 255 ? '#7CC0FF' : '#123A86');
+  for (let step = 1; step <= 255; step++) {
+    const candidate = toHex(channels.map((channel) => Math.round(channel + (target - channel) * step / 255)));
+    if (passes(candidate)) return candidate;
+  }
+  return target === 255 ? '#FFFFFF' : '#000000';
+}
+
 function buildThemeTokens(cfg: Record<string, unknown>): {
   cssVars: Record<string, string>;
   datasets: Record<string, string>;
@@ -63,10 +120,11 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
   const high = contrast === 'high';
   const isGrayPalette = isLightGray || isMediumGray || isGray;
 
-  const bg = isLightGray ? '#E4E7EC' : isMediumGray ? (high ? '#565D67' : '#6C737D') : isGray ? '#555B63' : String(isDark ? cfg.darkBg || '#111317' : cfg.lightBg || '#FFFFFF');
+  const bg = isLightGray ? '#E4E7EC' : isMediumGray ? (high ? '#565D67' : '#6C737D') : isGray ? '#555B63' : normalizeHex(isDark ? cfg.darkBg : cfg.lightBg, isDark ? '#111317' : '#FFFFFF');
   const fg = isLightGray ? '#1B2028' : isMediumGray ? '#FFFFFF' : isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
   // Filled controls use white text; keep the lighter foreground accents separate.
-  const accent = isLightGray ? '#2563EB' : isGrayPalette ? '#1D4ED8' : String(isDark ? cfg.darkAccent || '#2563EB' : cfg.lightAccent || '#2F75C3');
+  const preferredAccent = isLightGray ? '#2563EB' : isGrayPalette ? '#1D4ED8' : String(isDark ? cfg.darkAccent || '#2563EB' : cfg.lightAccent || '#2F75C3');
+  const accent = whiteLabelFill(preferredAccent);
   const fontSizePx = typeof cfg.fontSizePx === 'number' ? cfg.fontSizePx : 14;
   const fontFamily = typeof cfg.fontFamily === 'string' ? cfg.fontFamily : 'System UI';
   const fontStack = FONT_STACKS[fontFamily] || FONT_STACKS['System UI'];
@@ -84,7 +142,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--muted': high ? '#374151' : '#4B5563',
         '--placeholder': high ? '#374151' : '#4B5563',
         '--accent-soft': '#C1D2F7',
-        '--link': '#193D9A',
+        '--accent-fg': '#193D9A',
         '--ok': '#166534',
         '--warn': '#78350F',
         '--danger': '#991B1B',
@@ -102,7 +160,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--fg-soft': '#F7FAFF',
         '--muted': '#FAFCFF',
         '--placeholder': '#FAFCFF',
-        '--link': '#F5FAFF',
+        '--accent-fg': '#F8FBFF',
         '--ok': '#E8FFF0',
         '--warn': '#FFFBEA',
         '--danger': '#FFF8F8',
@@ -120,7 +178,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--fg-soft': '#DCE2E8',
         '--muted': contrast === 'high' ? '#F1F3F5' : '#E0E5EA',
         '--placeholder': '#E0E5EA',
-        '--link': '#9CD0FF',
+        '--accent-fg': '#C8E8FF',
         '--ok': '#4ADE80',
         '--warn': '#FBBF24',
         '--danger': '#FCA5A5',
@@ -135,7 +193,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--border-strong': contrast === 'high' ? '#4c566a' : '#323846',
         '--fg-soft': '#cbd5e1',
         '--muted': contrast === 'high' ? '#a7b0c0' : '#848d9d',
-        '--link': '#7CC0FF',
+        '--accent-fg': '#7CC0FF',
         '--ok': '#22C55E',
         '--warn': '#F59E0B',
         '--danger': '#F87171',
@@ -149,7 +207,7 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
         '--border-strong': contrast === 'high' ? '#9aa5b4' : '#dde1e8',
         '--fg-soft': '#374151',
         '--muted': contrast === 'high' ? '#4b5563' : '#848c99',
-        '--link': '#2563EB',
+        '--accent-fg': '#123A86',
         '--ok': '#16A34A',
         '--warn': '#B45309',
         '--danger': '#B91C1C',
@@ -160,10 +218,12 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
       '--bg': bg,
       '--fg': fg,
       '--accent': accent,
-      '--accent-hover': isLightGray ? '#1D4ED8' : isGrayPalette ? '#2563EB' : accent,
+      '--accent-hover': isGrayPalette ? '#1D4ED8' : accent,
       ...(isGrayPalette ? { '--text': fg, '--text-secondary': 'var(--fg-soft)' } : {}),
       '--chat-font-size': `${fontSizePx}px`,
       ...palette,
+      '--accent-fg': readableAccent(palette['--accent-fg'], bg, isDark ? '#123A86' : '#7CC0FF'),
+      '--link': 'var(--accent-fg)',
     },
     datasets: {
       theme: isGray ? 'gray' : isDark ? 'dark' : 'light',

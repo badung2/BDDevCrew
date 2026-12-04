@@ -62,9 +62,9 @@
   font-weight: 650;
 }
 .md-prose a {
-  color: var(--link, var(--accent));
+  color: var(--link, var(--accent-fg));
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--link, var(--accent)) 45%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--link, var(--accent-fg)) 45%, transparent);
   text-underline-offset: 2px;
 }
 .md-prose a:hover {
@@ -163,13 +163,13 @@
   background: var(--surface);
 }
 .chat-turn-rail-tick:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--accent-fg);
   outline-offset: -2px;
 }
 .chat-turn-rail-tick[aria-current]::before {
   width: 16px;
   height: 3px;
-  background: var(--accent);
+  background: var(--accent-fg);
 }
 @supports (field-sizing: content) {
   .chat-composer-textarea {

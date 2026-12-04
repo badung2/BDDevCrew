@@ -1,4 +1,4 @@
-import { stripA2uiPromptPrefix } from '../../shared/a2ui';
+import { parseA2uiActionPrompt, stripA2uiPromptPrefix } from '../../shared/a2ui';
 import type { ChatMessage } from '../../shared/types';
 
 const delegationNoticeStart = /^\[작업 규칙 · 위임 모드 변경 알림\]\r?\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요\.\r?\n\r?\n/;
@@ -104,6 +104,15 @@ export function isTaskNotificationMessage(message: ChatMessage): boolean {
   return parseTaskNotifications(stripInternalUserPrefixes(message.text)) !== null;
 }
 
+export function getUserTurnEntry(message: ChatMessage): { id: string; text: string } | null {
+  if (message.role !== 'user') return null;
+  const visibleText = stripInternalUserPrefixes(message.text);
+  if (visibleText !== message.text && !visibleText.trim() && !message.images?.length) return null;
+  if (isTaskNotificationMessage(message)) return null;
+  const a2uiAction = parseA2uiActionPrompt(visibleText);
+  return { id: message.id, text: a2uiAction ? a2uiAction.action.name : visibleText };
+}
+
 export function sanitizeChatHistory(history: ChatMessage[]): ChatMessage[] {
   return history.flatMap((message) => {
     if (message.role !== 'user') return [message];
@@ -131,6 +140,20 @@ function userBoundaries(messages: ChatMessage[]): Map<ChatMessage, ChatMessage> 
     if (user) boundaries.set(message, user);
   }
   return boundaries;
+}
+
+// AGY joins consecutive planner responses into one saved reply. A completed
+// live reply can end at an earlier planner segment. Require a saved text-block
+// boundary, not just an arbitrary common prefix within a paragraph.
+function hasSavedReplySuffix(saved: ChatMessage, liveText: string, savedReply: string): boolean {
+  if (!liveText || !savedReply.startsWith(liveText + '\n\n')) return false;
+  let prefix = '';
+  for (const block of saved.blocks ?? []) {
+    if (block.type !== 'text' || !block.text.trim()) continue;
+    prefix += (prefix ? '\n\n' : '') + block.text.trim();
+    if (prefix.length >= liveText.length) return prefix === liveText;
+  }
+  return false;
 }
 
 export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMessage[], running = false): ChatMessage[] {
@@ -172,28 +195,51 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
       nextUserIndex = localUserOrder.get(user)!;
     }
   }
+  // Reserve strong matches before reverse traversal can consume them via a
+  // weaker match. Resolve message IDs before provider-turn IDs and claim once.
+  const exactMatches = new Map<ChatMessage, ChatMessage>();
+  const reserved = new Set<ChatMessage>();
+  for (const saved of history) {
+    if (saved.role === 'user') continue;
+    const exact = localById.get(saved.id);
+    if (exact?.role !== saved.role || reserved.has(exact)) continue;
+    exactMatches.set(saved, exact);
+    reserved.add(exact);
+  }
+  for (const saved of history) {
+    if (saved.role !== 'assistant' || !saved.providerTurnId || exactMatches.has(saved)) continue;
+    const exact = localByTurn.get(saved.providerTurnId);
+    if (!exact || reserved.has(exact)) continue;
+    exactMatches.set(saved, exact);
+    reserved.add(exact);
+  }
+  const available = (message: ChatMessage, saved: ChatMessage) =>
+    !reserved.has(message) && !represented.has(message) && message.role === saved.role &&
+    (!message.providerTurnId || !saved.providerTurnId || message.providerTurnId === saved.providerTurnId);
+
   const localTail = local.at(-1);
   const savedTail = history.at(-1);
   const combined = [...history].reverse().map((saved) => {
     const savedText = comparableText(saved);
     const savedUser = savedBoundaries.get(saved);
     const localUser = savedUser && matchedUsers.get(savedUser);
-    const sameTurn = saved.role === 'assistant' && saved.providerTurnId ? localByTurn.get(saved.providerTurnId) : undefined;
-    const liveStreamingMatch = saved.role === 'assistant' && saved.streaming
-      ? [...local].reverse().find((message) => !represented.has(message) && message.role === 'assistant' && message.streaming &&
+    const exact = exactMatches.get(saved);
+    const liveStreamingMatch = !exact && saved.role === 'assistant' && saved.streaming
+      ? [...local].reverse().find((message) => available(message, saved) && message.streaming &&
           (localUser ? localBoundaries.get(message) === localUser : !savedUser && !localBoundaries.has(message)))
       : undefined;
     const existing = saved.role === 'user' ? matchedUsers.get(saved) :
-      sameTurn ?? localById.get(saved.id) ?? liveStreamingMatch ?? recent.find(({ message, text }) => {
-        if (represented.has(message) || message.role !== saved.role ||
-            (message.providerTurnId && saved.providerTurnId && message.providerTurnId !== saved.providerTurnId)) return false;
+      exact ?? liveStreamingMatch ?? recent.find(({ message, text }) => {
+        if (!available(message, saved)) return false;
         if (saved.role !== 'assistant') {
           return !message.streaming && text === savedText && Math.abs(message.createdAt - saved.createdAt) <= historyMatchWindowMs;
         }
         if (!localUser || localBoundaries.get(message) !== localUser) return false;
         const liveText = text.trim();
         const savedReply = savedText.trim();
-        if (!message.streaming) return liveText === savedReply;
+        if (!message.streaming) return liveText === savedReply ||
+          (!message.providerTurnId && !saved.providerTurnId && !saved.streaming && saved.endedAt !== undefined &&
+            hasSavedReplySuffix(saved, liveText, savedReply));
         return message === localTail && saved === savedTail && !saved.streaming &&
           saved.endedAt !== undefined && !saved.providerTurnId && Boolean(liveText && savedReply) &&
           (savedReply.startsWith(liveText) || liveText.startsWith(savedReply));
@@ -245,14 +291,48 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
       ...(saved.taskNotification === undefined && existing.taskNotification !== undefined ? { taskNotification: existing.taskNotification } : {}),
     };
   }).reverse();
+  // Keep explicitly distinct replies at the end of their saved user turn,
+  // before the next saved user, even when their optimistic clock is older.
+  const turnEnds = new Map<ChatMessage, number>();
+  const savedTurnIds = new Map<ChatMessage, Set<string>>();
+  history.forEach((saved, index) => {
+    const savedUser = savedBoundaries.get(saved);
+    const localUser = savedUser && matchedUsers.get(savedUser);
+    if (!localUser) return;
+    turnEnds.set(localUser, index);
+    if (saved.role !== 'assistant' || !saved.providerTurnId) return;
+    const ids = savedTurnIds.get(localUser) ?? new Set<string>();
+    ids.add(saved.providerTurnId);
+    savedTurnIds.set(localUser, ids);
+  });
+  const turnExtras = new Map<number, ChatMessage[]>();
+  const placed = new Set<ChatMessage>();
+  for (const message of local) {
+    if (represented.has(message) || message.role !== 'assistant' || message.streaming || !message.providerTurnId) continue;
+    const localUser = localBoundaries.get(message);
+    if (!localUser) continue;
+    const index = turnEnds.get(localUser);
+    const ids = savedTurnIds.get(localUser);
+    if (index === undefined || !ids || ids.has(message.providerTurnId)) continue;
+    const extras = turnExtras.get(index) ?? [];
+    extras.push(message);
+    turnExtras.set(index, extras);
+    placed.add(message);
+  }
+
   const firstSaved = history.reduce((time, message) => Math.min(time, message.createdAt), Number.POSITIVE_INFINITY);
   const lastSaved = history.reduce((time, message) => Math.max(time, message.createdAt), 0);
+  const firstLocalMatch = local.findIndex((message) => represented.has(message));
   const lastLocalMatch = local.reduce((last, message, index) => represented.has(message) ? index : last, -1);
   return [
-    ...local.filter((message) => !represented.has(message) && !message.streaming && message.createdAt < firstSaved),
-    ...combined,
+    // A local reply can share its user's optimistic timestamp. Once the saved
+    // history matches a local message, nothing after that anchor is prehistory.
+    ...local.filter((message, index) => (firstLocalMatch === -1 || index < firstLocalMatch) &&
+      !message.streaming && message.createdAt < firstSaved),
+    ...combined.flatMap((message, index) => [message, ...(turnExtras.get(index) ?? [])]),
     ...local.filter((message, index) =>
-      !represented.has(message) && (message.streaming || (index > lastLocalMatch && message.createdAt > lastSaved))),
+      !represented.has(message) && !placed.has(message) &&
+      (message.streaming || (index > lastLocalMatch && message.createdAt > lastSaved))),
   ];
 }
 

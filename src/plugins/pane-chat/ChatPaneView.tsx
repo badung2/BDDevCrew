@@ -81,6 +81,7 @@ import { RemoteDirectoryPicker } from '../../remote/RemoteDirectoryPicker';
 import { PROJECT_RPC, projectOwnerKey, type ProjectEntry } from '../../shared/projectProtocol';
 import { PROJECT_FILES_PANE } from '../pane-project-files';
 import { uploadChatFile } from './remoteUploads';
+import { getUserTurnEntry } from './remoteHistory';
 
 const INITIAL_MESSAGE_COUNT = 40;
 const MESSAGE_PAGE_SIZE = 30;
@@ -318,13 +319,40 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const pendingPrependRef = useRef<{ sessionId: string; height: number; top: number; anchor: HTMLElement | null; anchorTop: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
+  const turnSpacerRef = useRef<HTMLDivElement>(null);
+  const turnJumpActiveRef = useRef(false);
+  const resetTurnSpacer = useCallback(() => {
+    turnJumpActiveRef.current = false;
+    if (turnSpacerRef.current) turnSpacerRef.current.style.height = '0px';
+  }, []);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
   const bottomRafRef = useRef<number | null>(null);
   const pendingTurnRef = useRef<{ sessionId: string; id: string } | null>(null);
+  const jumpSettleRef = useRef<{ rafId: number | null; timerId: number | null; observer: ResizeObserver | null } | null>(null);
+  const suppressScrollUntilRef = useRef(0);
   const [selectedTurn, setSelectedTurn] = useState<{ sessionId: string; id: string } | null>(null);
-  const clearTurnSelection = useCallback(() => setSelectedTurn(null), []);
-  const userTurns = useMemo(() => messages.flatMap((message) => message.role === 'user' ? [{ id: message.id, text: message.text }] : []), [messages]);
+  const cancelJumpSettle = useCallback(() => {
+    const settle = jumpSettleRef.current;
+    if (!settle) return;
+    if (settle.rafId !== null) cancelAnimationFrame(settle.rafId);
+    if (settle.timerId !== null) window.clearTimeout(settle.timerId);
+    settle.observer?.disconnect();
+    jumpSettleRef.current = null;
+  }, []);
+  const clearTurnSelection = useCallback(() => {
+    turnJumpActiveRef.current = false;
+    cancelJumpSettle();
+    suppressScrollUntilRef.current = 0;
+    setSelectedTurn(null);
+  }, [cancelJumpSettle]);
+  const userTurns = useMemo(
+    () => messages.flatMap((message) => {
+      const entry = getUserTurnEntry(message);
+      return entry ? [entry] : [];
+    }),
+    [messages],
+  );
   const lastScrollTopRef = useRef(0);
   const scrollAnchorMsgCountRef = useRef(0);
   const [scrollAway, setScrollAway] = useState<{ active: boolean; newMessages: number; belowLines: number }>({ active: false, newMessages: 0, belowLines: 0 });
@@ -382,7 +410,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       bottomRafRef.current = null;
       const el = scrollRef.current;
       if (!el || !stickToBottomRef.current || !el.clientHeight) return;
-      const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
+      const bottom = Math.max(0, el.scrollHeight - (turnSpacerRef.current?.offsetHeight ?? 0) - el.clientHeight);
       // A touch or scrollbar drag can move the viewport before its scroll event.
       if (el.scrollTop < lastScrollTopRef.current - 0.5 && el.scrollTop < bottom - 1) return;
       if (Math.abs(el.scrollTop - bottom) > 0.5) el.scrollTop = bottom;
@@ -393,7 +421,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const updateScrollAway = useCallback((msgCount: number) => {
     const el = scrollRef.current;
     if (!el) return;
-    const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const dist = Math.max(0, el.scrollHeight - (turnSpacerRef.current?.offsetHeight ?? 0) - el.scrollTop - el.clientHeight);
     if (dist < 48) {
       setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
       return;
@@ -413,6 +441,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     const el = scrollRef.current;
     pendingPrependRef.current = null;
     pendingTurnRef.current = null;
+    resetTurnSpacer();
+    cancelJumpSettle();
+    suppressScrollUntilRef.current = 0;
     lastScrollTopRef.current = el?.scrollTop ?? 0;
     currentWindowStartRef.current = messages[visibleStart]?.id ?? '';
     cancelBottomAlignment();
@@ -464,6 +495,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     const el = scrollRef.current;
     if (!el || visibleStart <= 0 || pendingPrependRef.current) return;
     cancelBottomAlignment();
+    cancelJumpSettle();
+    suppressScrollUntilRef.current = 0;
     if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
     stickToBottomRef.current = false;
     const anchor = el.querySelector<HTMLElement>('[data-msg-anchor-id]');
@@ -472,22 +505,70 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       anchor, anchorTop: anchor?.getBoundingClientRect().top ?? 0,
     };
     setMessageWindow({ sessionId, startId: messages[Math.max(0, visibleStart - MESSAGE_PAGE_SIZE)].id });
-  }, [cancelBottomAlignment, messages, sessionId, visibleStart]);
+  }, [cancelBottomAlignment, cancelJumpSettle, messages, sessionId, visibleStart]);
 
-  const scrollToTurn = useCallback((id: string) => {
+  const alignTurnToTop = useCallback((id: string): boolean => {
     const el = scrollRef.current;
     const anchor = el?.querySelector<HTMLElement>(`[data-msg-anchor-id="${CSS.escape(id)}"]`);
-    if (!el || !anchor) return;
-    el.scrollTop += anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+    if (!el || !anchor) return false;
+    const delta = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+    const nextTop = Math.max(0, el.scrollTop + delta);
+    const spacer = turnSpacerRef.current;
+    if (spacer) {
+      // The spacer starts at the real end of the transcript, even when it is shorter than the viewport.
+      const contentEnd = spacer.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      spacer.style.height = `${Math.max(0, Math.ceil(nextTop + el.clientHeight - contentEnd))}px`;
+    }
+    if (Math.abs(el.scrollTop - nextTop) > 0.5) {
+      el.scrollTop = nextTop;
+    }
     lastScrollTopRef.current = el.scrollTop;
     updateScrollAway(messages.length);
+    return true;
   }, [messages.length, updateScrollAway]);
+
+  const scrollToTurn = useCallback((id: string) => {
+    cancelJumpSettle();
+    suppressScrollUntilRef.current = performance.now() + 350;
+    if (!alignTurnToTop(id)) return;
+    turnJumpActiveRef.current = true;
+    const settle: { rafId: number | null; timerId: number | null; observer: ResizeObserver | null } = {
+      rafId: null,
+      timerId: null,
+      observer: null,
+    };
+    jumpSettleRef.current = settle;
+    let framesLeft = 2;
+    const step = () => {
+      if (jumpSettleRef.current !== settle) return;
+      settle.rafId = null;
+      alignTurnToTop(id);
+      if (--framesLeft > 0) {
+        settle.rafId = requestAnimationFrame(step);
+      }
+    };
+    settle.rafId = requestAnimationFrame(step);
+    const content = transcriptContentRef.current;
+    if (content && typeof ResizeObserver !== 'undefined') {
+      settle.observer = new ResizeObserver(() => {
+        if (jumpSettleRef.current !== settle) return;
+        suppressScrollUntilRef.current = Math.max(suppressScrollUntilRef.current, performance.now() + 120);
+        alignTurnToTop(id);
+      });
+      settle.observer.observe(content);
+      if (scrollRef.current) settle.observer.observe(scrollRef.current);
+    }
+    settle.timerId = window.setTimeout(() => {
+      if (jumpSettleRef.current === settle) cancelJumpSettle();
+    }, 350);
+  }, [alignTurnToTop, cancelJumpSettle]);
 
   const jumpToTurn = useCallback((id: string) => {
     const index = messages.findIndex((message) => message.id === id);
     if (index < 0) return;
     setSelectedTurn({ sessionId, id });
     cancelBottomAlignment();
+    cancelJumpSettle();
     if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
     stickToBottomRef.current = false;
     pendingPrependRef.current = null;
@@ -498,7 +579,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       pendingTurnRef.current = { sessionId, id };
       setMessageWindow({ sessionId, startId: id });
     }
-  }, [cancelBottomAlignment, messages, scrollToTurn, sessionId, visibleStart]);
+  }, [cancelBottomAlignment, cancelJumpSettle, messages, scrollToTurn, sessionId, visibleStart]);
 
   useLayoutEffect(() => {
     const pending = pendingTurnRef.current;
@@ -507,28 +588,61 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     scrollToTurn(pending.id);
   }, [sessionId, visibleStart, scrollToTurn]);
 
+  const resumeBottomFollowing = useCallback((el: HTMLDivElement) => {
+    clearTurnSelection();
+    resetTurnSpacer();
+    lastScrollTopRef.current = el.scrollTop;
+    stickToBottomRef.current = true;
+    scrollAnchorMsgCountRef.current = messages.length;
+    scheduleBottomAlignment();
+  }, [clearTurnSelection, messages.length, resetTurnSpacer, scheduleBottomAlignment]);
+
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !el.clientHeight) return;
     const curTop = el.scrollTop;
-    const dist = el.scrollHeight - curTop - el.clientHeight;
+    if (performance.now() < suppressScrollUntilRef.current) {
+      lastScrollTopRef.current = curTop;
+      updateScrollAway(messages.length);
+      return;
+    }
+    const spacer = turnSpacerRef.current;
+    const spacerHeight = spacer?.offsetHeight ?? 0;
+    const realBottom = Math.max(0, el.scrollHeight - spacerHeight - el.clientHeight);
+    const dist = realBottom - curTop;
     const moved = curTop - lastScrollTopRef.current;
+    if (moved > 0.5 && dist < 48) {
+      resumeBottomFollowing(el);
+      updateScrollAway(messages.length);
+      return;
+    }
+    // Reclaim only padding the reader has already scrolled past; never clamp their position.
+    if (spacer && spacerHeight && !turnJumpActiveRef.current) {
+      const needed = curTop <= realBottom ? 0 : Math.max(0, Math.ceil(curTop + el.clientHeight - (el.scrollHeight - spacerHeight)));
+      if (needed < spacerHeight) spacer.style.height = `${needed}px`;
+    }
     lastScrollTopRef.current = curTop;
     if (moved < -0.5 && dist > 1) {
       if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
       stickToBottomRef.current = false;
       cancelBottomAlignment();
       if (curTop < 120) loadEarlierMessages();
-    } else if (moved > 0.5 && dist < 48) {
-      stickToBottomRef.current = true;
-      scrollAnchorMsgCountRef.current = messages.length;
-      scheduleBottomAlignment();
     }
     updateScrollAway(messages.length);
-  }, [cancelBottomAlignment, messages.length, updateScrollAway, loadEarlierMessages, scheduleBottomAlignment]);
+  }, [cancelBottomAlignment, loadEarlierMessages, messages.length, resumeBottomFollowing, updateScrollAway]);
 
   const handleTranscriptUserScrollIntent = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     const el = scrollRef.current;
+    if (e.deltaY && !e.ctrlKey) {
+      // A short turn can already be at the padded scroll limit, so no scroll event fires.
+      if (e.deltaY > 0 && el?.clientHeight && !stickToBottomRef.current &&
+          el.scrollHeight - el.clientHeight - el.scrollTop <= 1) {
+        resumeBottomFollowing(el);
+        updateScrollAway(messages.length);
+        return;
+      }
+      clearTurnSelection();
+    }
     if (e.deltaY < 0) {
       if (!el || el.scrollHeight <= el.clientHeight + 2) return;
       if (stickToBottomRef.current) {
@@ -539,9 +653,12 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       updateScrollAway(messages.length);
       if (el.scrollTop < 120) loadEarlierMessages();
     }
-  }, [cancelBottomAlignment, messages.length, updateScrollAway, loadEarlierMessages]);
+  }, [cancelBottomAlignment, clearTurnSelection, loadEarlierMessages, messages.length, resumeBottomFollowing, updateScrollAway]);
 
-  useEffect(() => () => cancelBottomAlignment(), [cancelBottomAlignment]);
+  useEffect(() => () => {
+    cancelBottomAlignment();
+    cancelJumpSettle();
+  }, [cancelBottomAlignment, cancelJumpSettle]);
 
   useEffect(() => {
     if (!restoredSessionRef.current) setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
@@ -565,7 +682,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     prevMsgCountRef.current = nextCount;
     const isInitialHydration = !initialBottomSettledRef.current && nextCount > 0;
     const isBulkLoad = prevCount === 0 && nextCount > 1 && restoredSessionRef.current !== sessionId;
-    if (nextCount > prevCount && lastMessage?.role === 'user' && restoredSessionRef.current !== sessionId) {
+    if (nextCount > prevCount && lastMessage && getUserTurnEntry(lastMessage) !== null && restoredSessionRef.current !== sessionId) {
+      clearTurnSelection();
+      resetTurnSpacer();
       stickToBottomRef.current = true;
       scrollAnchorMsgCountRef.current = nextCount;
       setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
@@ -596,6 +715,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     permissionPrompt?.requestId,
     pinnedA2ui?.messageId,
     pinnedSteps?.messageId,
+    clearTurnSelection,
+    resetTurnSpacer,
     scheduleBottomAlignment,
     updateScrollAway,
   ]);
@@ -1603,7 +1724,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               boxShadow: 'var(--shadow-popover)',
             }}
           >
-            <ImageIcon size={15} style={{ color: 'var(--accent)' }} />
+            <ImageIcon size={15} style={{ color: 'var(--accent-fg)' }} />
             <span>이미지 · 파일을 여기에 놓아 첨부</span>
           </div>
         </div>
@@ -1611,12 +1732,6 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
 
       {/* 턴 레일은 메시지 스크롤 영역의 형제이며, 이 래퍼의 세로 중앙에 고정한다. */}
       <div className={`chat-transcript-layout relative${userTurns.length >= 2 ? ' pl-8' : ''}`}>
-        {userTurns.length >= 2 && (
-          <TurnScrollRail key={sessionId} turns={userTurns} scrollRef={scrollRef}
-            contentRef={transcriptContentRef} visibleStart={visibleStart} onJump={jumpToTurn}
-            selectedId={selectedTurn?.sessionId === sessionId ? selectedTurn.id : null}
-            onClearSelection={clearTurnSelection} />
-        )}
       <div
         ref={scrollRef}
         data-crew-transcript={sessionId}
@@ -1717,7 +1832,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               if (m.role === 'user') {
                 const activeBefore = idx > 0 ? findActiveA2uiMessage(messages, idx) : null;
                 const prevAssistantText = activeBefore ? getAssistantA2uiText(activeBefore.message) : undefined;
-                return <div key={m.id} data-msg-anchor-id={m.id} data-chat-user-turn><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
+                const isUserTurn = getUserTurnEntry(m) !== null;
+                return <div key={m.id} data-msg-anchor-id={m.id} data-chat-user-turn={isUserTurn ? '' : undefined}><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
               }
               return (
                 <div key={sessionId + ":" + m.id} data-msg-anchor-id={m.id}>
@@ -1758,7 +1874,14 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             </div>
           )}
         </div>
+        <div ref={turnSpacerRef} aria-hidden="true" />
       </div>
+        {userTurns.length >= 2 && (
+          <TurnScrollRail key={sessionId} turns={userTurns} scrollRef={scrollRef}
+            contentRef={transcriptContentRef} spacerRef={turnSpacerRef} visibleStart={visibleStart} onJump={jumpToTurn}
+            selectedId={selectedTurn?.sessionId === sessionId ? selectedTurn.id : null}
+            onClearSelection={clearTurnSelection} />
+        )}
 
       {scrollAway.active && (
         <div className="pointer-events-none absolute inset-x-2 bottom-3 z-20 flex justify-center">
@@ -1766,6 +1889,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             type="button"
             onClick={() => {
               clearTurnSelection();
+              resetTurnSpacer();
               stickToBottomRef.current = true;
               scrollAnchorMsgCountRef.current = messages.length;
               setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
@@ -1905,7 +2029,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   type="button"
                   onClick={() => openSubagentPane(sessionId, sub.id)}
                   className="underline cursor-pointer"
-                  style={{ color: 'var(--accent)' }}
+                  style={{ color: 'var(--accent-fg)' }}
                 >
                   활동창에서 보기
                 </button>
@@ -1937,7 +2061,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2 min-w-0">
-                  <KeyRound size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+                  <KeyRound size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-fg)' }} />
                   <div className="min-w-0">
                     <div className="font-semibold" style={{ color: 'var(--fg)' }}>
                       {authPrompt.title || `${currentAdapter?.displayName || 'CLI'} 로그인 필요`}
@@ -2020,7 +2144,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-medium"
                         style={{
                           background: 'color-mix(in srgb, var(--accent) 12%, var(--surface))',
-                          color: 'var(--accent)',
+                          color: 'var(--accent-fg)',
                         }}
                       >
                         <Loader2 size={12} className="animate-spin" />
@@ -2279,7 +2403,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                         <span className="font-mono font-medium shrink-0">@{result.item.name}</span>
                         <span className="truncate text-[11.5px]" style={{ color: 'var(--muted)' }}>{result.item.description || '크루 플러그인'}</span>
                       </div>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-md shrink-0" style={{ background: 'var(--surface)', color: 'var(--accent)' }}>크루 · {result.item.kind}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-md shrink-0" style={{ background: 'var(--surface)', color: 'var(--accent-fg)' }}>크루 · {result.item.kind}</span>
                     </button>
                   );
                   const entry = result.item;
@@ -2297,7 +2421,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         {entry.isDir ? (
-                          <Folder size={13} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                          <Folder size={13} className="shrink-0" style={{ color: 'var(--accent-fg)' }} />
                         ) : (
                           <FileText size={13} className="shrink-0" style={{ color: 'var(--muted)' }} />
                         )}
@@ -2349,7 +2473,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         {item.category === '스킬' && (
-                          <Sparkles size={12} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                          <Sparkles size={12} className="shrink-0" style={{ color: 'var(--accent-fg)' }} />
                         )}
                         <span className="font-mono font-medium shrink-0">{item.command}</span>
                         <span className="truncate text-[11.5px]" style={{ color: 'var(--muted)' }}>
@@ -2619,7 +2743,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                           <FolderOpen size={14} style={{ color: 'var(--muted)' }} />
                           <span>작업 폴더 변경</span>
                         </span>
-                        <span className="text-[11px] font-mono truncate max-w-[70px]" style={{ color: 'var(--accent)' }}>
+                        <span className="text-[11px] font-mono truncate max-w-[70px]" style={{ color: 'var(--accent-fg)' }}>
                           {state.cwd.split(/[\\/]/).pop() || '/'}
                         </span>
                       </button>

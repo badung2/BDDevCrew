@@ -242,7 +242,7 @@ function createDiffComponent(ctx: DeskClientContext): React.FC<PaneComponentProp
                     color = 'var(--danger)';
                   } else if (line.startsWith('@@')) {
                     // Fixed legacy undefined `--primary` CSS variable bug -> `var(--accent)`
-                    color = 'var(--accent)';
+                    color = 'var(--accent-fg)';
                   } else if (line.startsWith('diff --git')) {
                     color = 'var(--muted)';
                   }

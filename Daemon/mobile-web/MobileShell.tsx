@@ -864,7 +864,7 @@ export const MobileShell: React.FC<{
                   <button
                     type="submit"
                     className="h-12 px-4 rounded-2xl font-semibold text-sm shrink-0"
-                    style={{ background: 'var(--orca-accent)', color: '#fff' }}
+                    style={{ background: 'var(--accent)', color: '#fff' }}
                   >
                     <Check size={18} />
                   </button>

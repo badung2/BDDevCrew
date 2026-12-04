@@ -111,7 +111,7 @@
   transition: color 0.12s ease, background-color 0.12s ease;
 }
 .mixdog-build-version:hover {
-  color: var(--accent);
+  color: var(--accent-fg);
   background: var(--surface);
   text-decoration: underline;
 }

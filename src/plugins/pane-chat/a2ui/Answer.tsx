@@ -154,7 +154,7 @@ function A2uiLoadingCard() {
       className="my-2 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs md-stream-fade"
       style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--muted)' }}
     >
-      <Loader2 size={14} className="shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
+      <Loader2 size={14} className="shrink-0 animate-spin" style={{ color: 'var(--accent-fg)' }} />
       <span>UI 구성 중…</span>
     </div>
   );

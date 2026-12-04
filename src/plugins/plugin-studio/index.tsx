@@ -35,7 +35,7 @@ const TitlebarVisualControls: React.FC = () => {
         }}
         className="p-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[var(--surface)]"
         style={{
-          color: xrayActive ? 'var(--accent)' : 'var(--muted)',
+          color: xrayActive ? 'var(--accent-fg)' : 'var(--muted)',
           background: xrayActive ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : undefined,
         }}
         title="UI X-Ray 투시 오버레이 토글 (⌘⇧X)"
@@ -50,7 +50,7 @@ const TitlebarVisualControls: React.FC = () => {
         }}
         className="relative p-1.5 rounded-lg cursor-pointer transition-colors hover:bg-[var(--surface)]"
         style={{
-          color: studioOpen ? 'var(--accent)' : 'var(--muted)',
+          color: studioOpen ? 'var(--accent-fg)' : 'var(--muted)',
           background: studioOpen ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : undefined,
         }}
         title="플러그인 스튜디오 열기 (⌘⇧P)"

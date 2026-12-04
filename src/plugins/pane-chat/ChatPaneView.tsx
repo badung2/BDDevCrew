@@ -1605,7 +1605,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         </div>
       )}
 
-      {/* 중앙 채팅 스크롤 영역 */}
+      {/* 턴 레일은 메시지 스크롤 영역의 형제이며, 이 래퍼의 상단을 기준으로 배치한다. */}
       <div className={`chat-transcript-layout relative${userTurns.length >= 2 ? ' pl-8' : ''}`}>
         {userTurns.length >= 2 && (
           <TurnScrollRail key={sessionId} turns={userTurns} scrollRef={scrollRef}
@@ -2055,11 +2055,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
                   scheduleBottomAlignment();
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors hover:bg-[var(--surface)]"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors bg-[var(--card)] text-[var(--fg)] hover:bg-[var(--surface)]"
                 style={{
-                  background: 'var(--card)',
                   borderColor: scrollAway.newMessages > 0 || isRunning ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)',
-                  color: scrollAway.newMessages > 0 || isRunning ? 'var(--accent)' : 'var(--fg-soft)',
                 }}
                 title="클릭하여 채팅 맨 아래로 이동"
               >

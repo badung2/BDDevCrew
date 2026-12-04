@@ -58,42 +58,68 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
   const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
   const isGray = theme === 'gray';
   const isLightGray = theme === 'light-gray';
-  const isDark = isLightGray || isGray || theme === 'dark' || (theme === 'system' && prefersDark);
+  const isMediumGray = theme === 'medium-gray';
+  const isDark = isMediumGray || isGray || theme === 'dark' || (theme === 'system' && prefersDark);
+  const high = contrast === 'high';
+  const isGrayPalette = isLightGray || isMediumGray || isGray;
 
-  const bg = isLightGray ? (contrast === 'high' ? '#565D67' : '#6C737D') : isGray ? '#555B63' : String(isDark ? cfg.darkBg || '#111317' : cfg.lightBg || '#FFFFFF');
-  const fg = isLightGray ? (contrast === 'high' ? '#FFFFFF' : '#FAFCFF') : isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
-  const accent = isLightGray ? '#E2F1FF' : isGray ? '#6EB0FF' : String(isDark ? cfg.darkAccent || '#4C8DFF' : cfg.lightAccent || '#2F75C3');
+  const bg = isLightGray ? '#E4E7EC' : isMediumGray ? (high ? '#565D67' : '#6C737D') : isGray ? '#555B63' : String(isDark ? cfg.darkBg || '#111317' : cfg.lightBg || '#FFFFFF');
+  const fg = isLightGray ? '#1B2028' : isMediumGray ? '#FFFFFF' : isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
+  // Filled controls use white text; keep the lighter foreground accents separate.
+  const accent = isLightGray ? '#2563EB' : isGrayPalette ? '#1D4ED8' : String(isDark ? cfg.darkAccent || '#2563EB' : cfg.lightAccent || '#2F75C3');
   const fontSizePx = typeof cfg.fontSizePx === 'number' ? cfg.fontSizePx : 14;
   const fontFamily = typeof cfg.fontFamily === 'string' ? cfg.fontFamily : 'System UI';
   const fontStack = FONT_STACKS[fontFamily] || FONT_STACKS['System UI'];
 
   const palette: Record<string, string> = isLightGray
     ? {
+        '--sidebar': '#D8DDE5',
+        '--surface': '#DCE1E8',
+        '--surface-hover': '#D5DBE3',
+        '--surface-active': '#CFD6DF',
+        '--card': '#EDF0F4',
+        '--border': high ? '#687587' : '#C4CCD6',
+        '--border-strong': high ? '#495669' : '#707D8F',
+        '--fg-soft': high ? '#27313F' : '#4B5563',
+        '--muted': high ? '#374151' : '#4B5563',
+        '--placeholder': high ? '#374151' : '#4B5563',
+        '--accent-soft': '#C1D2F7',
+        '--link': '#193D9A',
+        '--ok': '#166534',
+        '--warn': '#78350F',
+        '--danger': '#991B1B',
+      }
+    : isMediumGray
+    ? {
         '--sidebar': contrast === 'high' ? '#474E57' : '#5B626B',
         '--surface': contrast === 'high' ? '#4E555F' : '#626973',
-        '--surface-active': contrast === 'high' ? '#555D68' : '#6E7680',
+        '--surface-hover': high ? '#535B65' : '#68707A',
+        '--surface-active': high ? '#5D6570' : '#6B737D',
+        '--accent-soft': '#344863',
         '--card': contrast === 'high' ? '#424952' : '#575E67',
         '--border': contrast === 'high' ? '#C2CDD9' : '#AAB3BD',
         '--border-strong': contrast === 'high' ? '#E1EBF5' : '#BBC5D0',
         '--fg-soft': '#F7FAFF',
-        '--muted': contrast === 'high' ? '#FFFFFF' : '#F4F7FB',
-        '--placeholder': '#F4F7FB',
-        '--link': '#E2F1FF',
-        '--ok': '#DBFFEA',
-        '--warn': '#FFF1C7',
-        '--danger': '#FFE8E8',
+        '--muted': '#FAFCFF',
+        '--placeholder': '#FAFCFF',
+        '--link': '#F5FAFF',
+        '--ok': '#E8FFF0',
+        '--warn': '#FFFBEA',
+        '--danger': '#FFF8F8',
       }
     : isGray
     ? {
         '--sidebar': '#43484F',
         '--surface': '#484E56',
+        '--surface-hover': '#515861',
         '--surface-active': '#59616A',
+        '--accent-soft': '#2D405B',
         '--card': '#3E434A',
         '--border': contrast === 'high' ? '#8A96A1' : '#717981',
         '--border-strong': contrast === 'high' ? '#B0C1D1' : '#7B838B',
         '--fg-soft': '#DCE2E8',
-        '--muted': contrast === 'high' ? '#F1F3F5' : '#D4D9DF',
-        '--placeholder': '#CED5DC',
+        '--muted': contrast === 'high' ? '#F1F3F5' : '#E0E5EA',
+        '--placeholder': '#E0E5EA',
         '--link': '#9CD0FF',
         '--ok': '#4ADE80',
         '--warn': '#FBBF24',
@@ -134,7 +160,8 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
       '--bg': bg,
       '--fg': fg,
       '--accent': accent,
-      '--accent-hover': isGray ? '#89C2FF' : accent,
+      '--accent-hover': isLightGray ? '#1D4ED8' : isGrayPalette ? '#2563EB' : accent,
+      ...(isGrayPalette ? { '--text': fg, '--text-secondary': 'var(--fg-soft)' } : {}),
       '--chat-font-size': `${fontSizePx}px`,
       ...palette,
     },

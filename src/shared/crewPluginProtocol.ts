@@ -2,7 +2,37 @@ export type CrewPluginKind = 'mcp' | 'skill' | 'connector';
 
 export type CrewMcpTransport = 'stdio' | 'http' | 'sse';
 
+export interface CrewOAuthStartRequest {
+  url: string;
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
+  connectorId?: string;
+}
+export interface CrewOAuthStartResult {
+  flowId: string;
+  authUrl: string;
+  redirectUri: string;
+  expiresAt: number;
+}
+export interface CrewMcpOAuth {
+  clientId?: string;
+  clientSecret?: string;
+  tokenEndpoint?: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  scope?: string;
+  connectorId?: string;
+}
+export interface CrewOAuthPollResult extends Omit<CrewMcpOAuth, 'connectorId'> {
+  status: 'pending' | 'completed' | 'error' | 'cancelled';
+  message?: string;
+  accessToken?: string;
+  tokenType?: string;
+}
+
 export interface CrewMcpConfig {
+  oauth?: CrewMcpOAuth;
   id: string;
   name: string;
   description?: string;
@@ -57,6 +87,9 @@ export interface CrewMcpTestResult {
 
 export const CREW_PLUGIN_RPC = {
   STATE_GET: 'crew-plugins:state.get',
+  OAUTH_START: 'crew-plugins:oauth.start',
+  OAUTH_POLL: 'crew-plugins:oauth.poll',
+  OAUTH_CANCEL: 'crew-plugins:oauth.cancel',
   MCP_TEST: 'crew-plugins:mcp.test',
   MCP_SAVE: 'crew-plugins:mcp.save',
   MCP_DELETE: 'crew-plugins:mcp.delete',

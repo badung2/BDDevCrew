@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { createMcpOAuthManager, oauthUrl, refreshOAuthToken } from './mcpOAuth';
 import { CONNECTOR_CATALOG } from './connectorCatalog';
 import { crewProfile } from './profile';
 import type { Handler } from './runtime';
@@ -12,6 +13,7 @@ import {
   CREW_PLUGIN_RPC,
   type CrewConnectorConfig,
   type CrewMcpConfig,
+  type CrewMcpOAuth,
   type CrewMcpTestResult,
   type CrewPluginStateSnapshot,
   type CrewSkillConfig,
@@ -330,6 +332,8 @@ export async function probeMcp(config: CrewMcpConfig): Promise<CrewMcpTestResult
 
 export function createCrewPluginStore(dbPath = DEFAULT_DB, options?: { probeMcp?: Probe }) {
   const probe = options?.probeMcp ?? probeMcp;
+  const oauth = createMcpOAuthManager();
+  const refreshing = new Map<string, Promise<CrewMcpConfig>>();
   let db: DatabaseSync | undefined;
   function open(): DatabaseSync {
     if (db) return db;
@@ -405,9 +409,58 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB, options?: { probeMcp?
     if (transport !== 'http' && transport !== 'sse') throw new Error('Invalid crew MCP transport');
     const url = required(req.url, 'url');
     if (!['http:', 'https:'].includes(new URL(url).protocol)) throw new Error('Invalid crew MCP URL protocol');
-    const headers = req.headers === undefined && current && 'transport' in current && current.transport === transport
+    const headers = req.headers === undefined && current && 'transport' in current && current.transport === transport && current.url === url
       ? current.headers : stringMap(req.headers);
-    return { ...base, transport, url, env: stringMap(req.env), headers };
+    let oauth: CrewMcpOAuth | undefined;
+    if (req.oauth === undefined) oauth = current?.url === url ? current.oauth : undefined;
+    else if (req.oauth !== null) {
+      const raw = record(req.oauth);
+      const str = (key: string) => raw[key] === undefined ? undefined : required(raw[key], key);
+      const expiresAt = raw.expiresAt;
+      if (expiresAt !== undefined && (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt < 0)) {
+        throw new Error('Invalid OAuth expiry');
+      }
+      const endpoint = str('tokenEndpoint');
+      const connectorId = str('connectorId');
+      if (connectorId && !CATALOG_IDS.has(connectorId)) throw new Error('Unknown OAuth connector');
+      oauth = { clientId: str('clientId'), clientSecret: str('clientSecret'), refreshToken: str('refreshToken'),
+        scope: str('scope'), connectorId, expiresAt, tokenEndpoint: endpoint && oauthUrl(endpoint).href || undefined };
+    }
+    if (oauth) oauthUrl(url);
+    return { ...base, transport, url, env: stringMap(req.env), headers, oauth };
+  }
+
+  async function refreshMcp(config: CrewMcpConfig, stored?: CrewMcpConfig): Promise<CrewMcpConfig> {
+    const auth = config.oauth;
+    if (!auth?.refreshToken || auth.expiresAt === undefined || auth.expiresAt > Date.now() + 60_000) return config;
+    const key = JSON.stringify([config.id, config.url, auth]);
+    let task = refreshing.get(key);
+    if (!task) {
+      task = refreshOAuthToken(auth, config.url).then((result) => {
+        const headers = new Headers(config.headers);
+        headers.set('Authorization', 'Bearer ' + result.accessToken);
+        const updated = { ...config, headers: Object.fromEntries(headers.entries()), oauth: { ...auth,
+          expiresAt: result.expiresAt, refreshToken: result.refreshToken, scope: result.scope } };
+        if (stored && JSON.stringify(get('mcp', stored.id)) === JSON.stringify(stored)) {
+          put('mcp', { ...stored, headers: updated.headers, oauth: updated.oauth, updatedAt: Date.now() });
+        }
+        return updated;
+      }).finally(() => refreshing.delete(key));
+      refreshing.set(key, task);
+    }
+    const updated = await task;
+    const headers = new Headers(config.headers);
+    headers.set('Authorization', updated.headers.authorization);
+    return { ...config, oauth: updated.oauth, headers: Object.fromEntries(headers.entries()) };
+  }
+
+  function refreshForProbe(config: CrewMcpConfig) {
+    const stored = get<CrewMcpConfig>('mcp', config.id);
+    const same = stored && stored.url === config.url && JSON.stringify(stored.oauth) === JSON.stringify(config.oauth)
+      && JSON.stringify(stored.headers) === JSON.stringify(config.headers);
+    return refreshMcp(config, same ? stored : undefined).catch(() => {
+      throw new McpProbeError('OAuth 토큰을 갱신하지 못했습니다. 다시 인증해 주세요.');
+    });
   }
 
   function checkMcpCaller(config: CrewMcpConfig, allowStdio: boolean) {
@@ -419,7 +472,7 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB, options?: { probeMcp?
     try {
       const config = parseMcp(input);
       checkMcpCaller(config, allowStdio);
-      return await probe(config);
+      return await probe(await refreshForProbe(config));
     } catch (error) {
       return { ok: false, latencyMs: 0, message: error instanceof McpProbeError ? error.message
         : 'MCP 설정이 올바르지 않습니다. 이름과 연결 설정을 확인해 주세요.' };
@@ -428,9 +481,22 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB, options?: { probeMcp?
   async function saveMcp(input: unknown, allowStdio: boolean) {
     const config = parseMcp(input);
     checkMcpCaller(config, allowStdio);
-    const result = await probe(config);
+    const refreshed = await refreshForProbe(config);
+    const result = await probe(refreshed);
     if (!result.ok) throw new McpProbeError(result.message);
-    return put('mcp', { ...config, updatedAt: Date.now() });
+    const connectorId = refreshed.oauth?.connectorId;
+    const connector = connectorId && get<CrewConnectorConfig>('connector', connectorId);
+    const database = open();
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const saved = put('mcp', { ...refreshed, updatedAt: Date.now() });
+      if (connector) put('connector', { ...connector, status: 'connected', enabled: true });
+      database.exec('COMMIT');
+      return saved;
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
   }
   function save(kind: 'mcp', input: unknown, allowStdio?: boolean): Promise<CrewMcpConfig>;
   function save(kind: 'skill', input: unknown): CrewSkillConfig;
@@ -460,7 +526,7 @@ export function createCrewPluginStore(dbPath = DEFAULT_DB, options?: { probeMcp?
     return Number(open().prepare('DELETE FROM crew_plugins WHERE kind = ? AND id = ?').run(kind, id).changes) > 0;
   }
 
-  return { getStateSnapshot, testMcp, save, toggle, remove, close: () => { db?.close(); db = undefined; } };
+  return { getStateSnapshot, testMcp, save, toggle, remove, oauth, refreshForProbe, close: () => { oauth.close(); db?.close(); db = undefined; } };
 }
 
 export type CrewPluginStore = ReturnType<typeof createCrewPluginStore>;
@@ -484,6 +550,9 @@ export function resolveCrewPluginsForAgent(agent: Pick<WorkflowAgent, 'allowedCr
 
 export function registerCrewPluginRpc(register: (method: string, handler: Handler) => void, store: CrewPluginStore) {
   register(CREW_PLUGIN_RPC.STATE_GET, store.getStateSnapshot);
+  register(CREW_PLUGIN_RPC.OAUTH_START, (p, caller) => store.oauth.start(p, caller.connectionId));
+  register(CREW_PLUGIN_RPC.OAUTH_POLL, (p, caller) => store.oauth.poll(required(record(p).flowId, 'flowId'), caller.connectionId));
+  register(CREW_PLUGIN_RPC.OAUTH_CANCEL, (p, caller) => store.oauth.cancel(required(record(p).flowId, 'flowId'), caller.connectionId));
   register(CREW_PLUGIN_RPC.MCP_TEST, (p, caller) => store.testMcp(p, caller.trustedLocal));
   register(CREW_PLUGIN_RPC.MCP_SAVE, (p, caller) => store.save('mcp', p, caller.trustedLocal));
   register(CREW_PLUGIN_RPC.MCP_DELETE, (p) => store.remove('mcp', p));

@@ -1,12 +1,12 @@
-﻿import React, { useEffect, useState } from 'react';
+﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Cable, Pencil, Plus, Puzzle, Server, Trash2, X } from 'lucide-react';
 import { getDeskKernelBridge } from '../../kernel/client';
-import { CREW_PLUGIN_RPC, type CrewMcpConfig, type CrewSkillConfig, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
+import { CREW_PLUGIN_RPC, type CrewConnectorConfig, type CrewMcpConfig, type CrewMcpOAuth, type CrewOAuthPollResult, type CrewOAuthStartResult, type CrewSkillConfig, type CrewPluginStateSnapshot } from '../../shared/crewPluginProtocol';
 
-export async function crewInvoke<T>(method: string, payload: Record<string, unknown> = {}): Promise<T> {
+export async function crewInvoke<T>(method: string, payload: Record<string, unknown> = {}, hostId?: string): Promise<T> {
   const bridge = getDeskKernelBridge();
   if (!bridge) throw new Error('서버 연결이 준비되지 않았습니다.');
-  return bridge.rpc.invoke<T>(method, { ...payload, hostId: bridge.env.workspaceHostId || 'local' });
+  return bridge.rpc.invoke<T>(method, { ...payload, hostId: hostId ?? (bridge.env.workspaceHostId || 'local') });
 }
 
 export function Switch({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: () => void }) {
@@ -47,6 +47,7 @@ export function Switch({ label, checked, disabled, onChange }: { label: string; 
 type Tab = 'MCP' | '스킬' | '커넥터';
 type AuthMode = 'none' | 'bearer' | 'oauth';
 type KvRow = { key: string; value: string };
+type OAuthFlow = { hostId: string; flowId?: string; timer?: ReturnType<typeof setTimeout> };
 
 type Draft = {
   id?: string;
@@ -58,6 +59,9 @@ type Draft = {
   url: string;
   authMode: AuthMode;
   bearerToken: string;
+  connectorId?: string;
+  oauth?: CrewMcpOAuth;
+  oauthAccessToken?: string;
   oauthClientId: string;
   oauthClientSecret: string;
   headerRows: KvRow[];
@@ -126,6 +130,26 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
   const [connectorSearch, setConnectorSearch] = useState('');
   const [connectorMode, setConnectorMode] = useState<'all' | 'remote' | 'local'>('all');
 
+  const oauthFlow = useRef<OAuthFlow | null>(null);
+  const [oauthPhase, setOAuthPhase] = useState<'starting' | 'waiting' | null>(null);
+  const cancelOAuth = useCallback(() => {
+    const flow = oauthFlow.current;
+    oauthFlow.current = null;
+    clearTimeout(flow?.timer);
+    if (flow?.flowId) void crewInvoke(CREW_PLUGIN_RPC.OAUTH_CANCEL, { flowId: flow.flowId }, flow.hostId).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!active) setOAuthPhase(null);
+    return cancelOAuth;
+  }, [active, cancelOAuth]);
+
+  const closeDraft = () => {
+    cancelOAuth();
+    setOAuthPhase(null);
+    setDraft(null);
+    setError('');
+  };
+
   const mcpPayload = (d: Draft): Record<string, unknown> => {
     const env = rowsToRecord(d.envRows);
     const common = { ...(d.id ? { id: d.id } : {}), name: d.name.trim(), description: d.description.trim(), enabled: d.enabled };
@@ -139,9 +163,12 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
       if (!d.bearerToken.trim()) throw new Error('Bearer 토큰을 입력해 주세요.');
       headers.Authorization = `Bearer ${d.bearerToken.trim()}`;
     } else if (d.authMode === 'oauth') {
-      headers['X-Crew-Auth'] = 'oauth';
-      if (d.oauthClientId.trim()) env.CREW_OAUTH_CLIENT_ID = d.oauthClientId.trim();
-      if (d.oauthClientSecret.trim()) env.CREW_OAUTH_CLIENT_SECRET = d.oauthClientSecret.trim();
+      if (!d.oauthAccessToken) throw new Error('먼저 브라우저 OAuth 인증을 진행해 주세요');
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'authorization') delete headers[key];
+      }
+      headers.Authorization = `Bearer ${d.oauthAccessToken}`;
+      return { ...common, transport: d.transport, url: d.url.trim(), headers, env, oauth: d.oauth };
     }
     return { ...common, transport: d.transport, url: d.url.trim(), headers, env };
   };
@@ -159,10 +186,10 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
     if (active) void refresh();
   }, [active]);
 
-  const run = async (method: string, payload: Record<string, unknown>) => {
+  const run = async (method: string, payload: Record<string, unknown>, hostId?: string) => {
     setBusy(true);
     try {
-      await crewInvoke(method, payload);
+      await crewInvoke(method, payload, hostId);
       await refresh();
       return true;
     } catch (e) {
@@ -173,7 +200,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
     }
   };
 
-  const edit = (item: CrewMcpConfig | CrewSkillConfig) => {
+  const toDraft = (item: CrewMcpConfig | CrewSkillConfig): Draft => {
     const m = item as CrewMcpConfig;
     const rawHeaders = { ...(m.headers || {}) };
     let authMode: AuthMode = 'none';
@@ -183,19 +210,20 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
       authMode = 'bearer';
       bearerToken = rawHeaders[authHeaderKey].replace(/^bearer\s+/i, '').trim();
       delete rawHeaders[authHeaderKey];
-    } else if (rawHeaders['X-Crew-Auth'] === 'oauth') {
+    }
+    if (m.oauth || rawHeaders['X-Crew-Auth'] === 'oauth') {
       authMode = 'oauth';
       delete rawHeaders['X-Crew-Auth'];
     }
     const rawEnv = { ...(m.env || {}) };
-    const oauthClientId = rawEnv.CREW_OAUTH_CLIENT_ID || '';
-    const oauthClientSecret = rawEnv.CREW_OAUTH_CLIENT_SECRET || '';
+    const oauthClientId = m.oauth?.clientId || rawEnv.CREW_OAUTH_CLIENT_ID || '';
+    const oauthClientSecret = m.oauth?.clientSecret || rawEnv.CREW_OAUTH_CLIENT_SECRET || '';
     if (authMode === 'oauth') {
       delete rawEnv.CREW_OAUTH_CLIENT_ID;
       delete rawEnv.CREW_OAUTH_CLIENT_SECRET;
     }
 
-    setDraft({
+    return {
       ...blank(),
       id: item.id,
       name: item.name,
@@ -206,19 +234,127 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
       argsText: (m.args || []).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' '),
       url: m.url || '',
       authMode,
-      bearerToken,
+      bearerToken: authMode === 'bearer' ? bearerToken : '',
+      oauthAccessToken: authMode === 'oauth' ? bearerToken : undefined,
+      oauth: m.oauth,
+      connectorId: m.oauth?.connectorId,
       oauthClientId,
       oauthClientSecret,
       headerRows: recordToRows(rawHeaders),
       envRows: recordToRows(rawEnv),
       path: (item as CrewSkillConfig).path || '',
-    });
+    };
+  };
+
+  const edit = (item: CrewMcpConfig | CrewSkillConfig) => {
+    setDraft(toDraft(item));
     setError('');
+  };
+
+  const startOAuth = async (d: Draft) => {
+    if (busy || oauthFlow.current) return;
+    setError('');
+    if (!d.name.trim() || !d.url.trim()) {
+      setError(!d.name.trim() ? '이름을 입력해 주세요.' : '서버 URL을 입력해 주세요.');
+      return;
+    }
+    const bridge = getDeskKernelBridge();
+    if (!bridge) {
+      setError('서버 연결이 준비되지 않았습니다.');
+      return;
+    }
+    const hostId = bridge.env.workspaceHostId || 'local';
+    const flow: OAuthFlow = { hostId };
+    oauthFlow.current = flow;
+    setOAuthPhase('starting');
+    const invoke = <T,>(method: string, payload: Record<string, unknown>) => crewInvoke<T>(method, payload, hostId);
+    const isCurrent = () => oauthFlow.current === flow;
+    const fail = (err: unknown) => {
+      if (!isCurrent()) return;
+      cancelOAuth();
+      setOAuthPhase(null);
+      setError(err instanceof Error ? err.message : 'OAuth 인증에 실패했습니다.');
+    };
+    const clientId = d.oauthClientId.trim() || undefined;
+    const clientSecret = d.oauthClientSecret.trim() || undefined;
+    try {
+      const { flowId, authUrl } = await invoke<CrewOAuthStartResult>(CREW_PLUGIN_RPC.OAUTH_START, {
+        url: d.url.trim(), clientId, clientSecret, scope: d.oauth?.scope, connectorId: d.connectorId,
+      });
+      if (!isCurrent()) {
+        void invoke(CREW_PLUGIN_RPC.OAUTH_CANCEL, { flowId }).catch(() => {});
+        return;
+      }
+      flow.flowId = flowId;
+      if (!await bridge.rpc.invoke<boolean>('kernel:shell:open-external', { url: authUrl })) {
+        throw new Error('OAuth 인증 브라우저를 열지 못했습니다.');
+      }
+      if (!isCurrent()) return;
+      setOAuthPhase('waiting');
+      const poll = async () => {
+        try {
+          const result = await invoke<CrewOAuthPollResult>(CREW_PLUGIN_RPC.OAUTH_POLL, { flowId });
+          if (!isCurrent()) return;
+          if (result.status === 'pending') {
+            flow.timer = setTimeout(poll, 1000);
+            return;
+          }
+          if (result.status !== 'completed' || !result.accessToken) {
+            throw new Error(result.message || (result.status === 'cancelled' ? 'OAuth 인증이 취소되었습니다.' : 'OAuth 액세스 토큰을 받지 못했습니다.'));
+          }
+          const next: Draft = {
+            ...d,
+            oauthAccessToken: result.accessToken,
+            oauthClientId: result.clientId ?? clientId ?? '',
+            oauthClientSecret: result.clientSecret ?? clientSecret ?? '',
+            oauth: {
+              clientId: result.clientId ?? clientId,
+              clientSecret: result.clientSecret ?? clientSecret,
+              tokenEndpoint: result.tokenEndpoint,
+              refreshToken: result.refreshToken,
+              expiresAt: result.expiresAt,
+              scope: result.scope,
+              connectorId: d.connectorId,
+            },
+          };
+          const payload = mcpPayload(next);
+          oauthFlow.current = null;
+          setOAuthPhase(null);
+          setDraft(next);
+          if (await run(CREW_PLUGIN_RPC.MCP_SAVE, payload, hostId)) setDraft(null);
+        } catch (err) {
+          fail(err);
+        }
+      };
+      flow.timer = setTimeout(poll, 1000);
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const connect = (connector: CrewConnectorConfig) => {
+    const url = connector.endpointUrl;
+    if (!url) return;
+    const existing = state.mcps.find((m) => m.oauth?.connectorId === connector.id);
+    const d: Draft = {
+      ...(existing ? toDraft(existing) : blank()),
+      connectorId: connector.id,
+      name: connector.name,
+      description: connector.description || '',
+      transport: existing?.transport ?? (/\/sse\/?(?:[?#].*)?$/i.test(url) ? 'sse' : 'http'),
+      url,
+      authMode: connector.authType === 'oauth' ? 'oauth' : connector.authType === 'token' ? 'bearer' : 'none',
+      ...(existing?.url !== url ? { oauthAccessToken: undefined, oauth: undefined, oauthClientId: '', oauthClientSecret: '' } : {}),
+    };
+    setTab('MCP');
+    setDraft(d);
+    setError('');
+    if (d.authMode === 'oauth') void startOAuth(d);
   };
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft) return;
+    if (!draft || busy || oauthFlow.current) return;
     try {
       const common = {
         ...(draft.id ? { id: draft.id } : {}),
@@ -318,7 +454,16 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
         type={type}
         value={String(draft?.[key] ?? '')}
         placeholder={placeholder}
-        onChange={(e) => setDraft((d) => d && { ...d, [key]: e.target.value })}
+        onChange={(e) => {
+          const value = e.target.value;
+          setDraft((d) => d && {
+            ...d,
+            ...((key === 'url' || key === 'oauthClientId' || key === 'oauthClientSecret') && d[key] !== value
+              ? { oauth: undefined, oauthAccessToken: undefined, ...(key === 'url' ? { connectorId: undefined, oauthClientId: '', oauthClientSecret: '' } : {}) }
+              : {}),
+            [key]: value,
+          });
+        }}
         className="w-full rounded-lg border px-2 py-1.5 bg-transparent"
         style={{ borderColor: 'var(--border)' }}
       />
@@ -346,8 +491,8 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
             aria-label="추가"
             disabled={busy}
             onClick={() => {
+              closeDraft();
               setDraft(blank());
-              setError('');
             }}
           >
             <Plus size={16} />
@@ -363,8 +508,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
             disabled={busy}
             onClick={() => {
               setTab(t);
-              setDraft(null);
-              setError('');
+              closeDraft();
             }}
             className="px-3 py-3 text-xs"
             style={{
@@ -384,7 +528,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
         )}
         {draft ? (
           <form className="space-y-3" onSubmit={(e) => void save(e)}>
-            <fieldset disabled={busy} className="space-y-3 min-w-0">
+            <fieldset disabled={busy || oauthPhase !== null} className="space-y-3 min-w-0">
             {field('name', '이름', tab === 'MCP' ? '예: local-mcp' : '예: code-review')}
             {field('description', '설명 (선택)', '간단한 용도를 입력해 주세요.')}
             {tab === 'MCP' ? (
@@ -432,6 +576,9 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
                         </p>
                         {field('oauthClientId', 'OAuth Client ID (선택)', '비워두면 동적 등록 시도')}
                         {field('oauthClientSecret', 'OAuth Client Secret (선택)', '필요한 서버만 입력', 'password')}
+                        <button type="button" className="rounded-lg border px-3 py-1.5 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }} onClick={() => void startOAuth(draft)}>
+                          {draft.oauthAccessToken ? '인증 완료 · 재인증' : '브라우저로 OAuth 인증'}
+                        </button>
                       </div>
                     )}
                     {renderKvEditor('headerRows', '추가 HTTP 헤더 (선택)', 'Header-Name', '값')}
@@ -442,12 +589,18 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
               field('path', 'SKILL.md 또는 폴더 경로', 'C:\path\to\skill')
             )}
             </fieldset>
+            {oauthPhase && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
+                <p role="status">{oauthPhase === 'waiting' ? '브라우저에서 인증을 완료해 주세요...' : 'OAuth 인증을 준비하는 중...'}</p>
+                <button type="button" className="rounded-md border px-2 py-1" style={{ borderColor: 'var(--border)' }} onClick={() => { cancelOAuth(); setOAuthPhase(null); }}>인증 취소</button>
+              </div>
+            )}
             {busy && tab === 'MCP' && <p role="status" className="text-xs" style={{ color: 'var(--muted)' }}>연결 테스트 및 등록 중...</p>}
             <div className="flex justify-end gap-2 pt-1">
-              <button disabled={busy} type="button" onClick={() => { setDraft(null); setError(''); }} className="text-xs px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border)' }}>
+              <button disabled={busy} type="button" onClick={closeDraft} className="text-xs px-3 py-1.5 rounded-lg border" style={{ borderColor: 'var(--border)' }}>
                 취소
               </button>
-              <button disabled={busy} type="submit" className="text-xs px-3 py-1.5 rounded-lg" style={{ background: 'var(--accent)', color: 'white' }}>
+              <button disabled={busy || oauthPhase !== null} type="submit" className="text-xs px-3 py-1.5 rounded-lg" style={{ background: 'var(--accent)', color: 'white' }}>
                 {busy && tab === 'MCP' ? '연결 확인 중...' : '저장'}
               </button>
             </div>
@@ -467,7 +620,7 @@ export const PluginsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> = 
                   <div className="flex flex-wrap items-center gap-1"><span className="text-xs font-medium break-words">{connector.name}</span><span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.mode === 'remote' ? '원격' : '내장'}</span><span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.authType === 'oauth' ? 'OAuth' : connector.authType === 'token' ? '토큰' : '인증 없음'}</span></div>
                   {connector.description && <p className="text-[11px] leading-snug break-words" style={{ color: 'var(--muted)' }}>{connector.description}</p>}
                   <div className="flex flex-wrap items-center gap-1.5">{connector.status !== 'connected' && <span className={pill} style={{ background: 'var(--surface)', color: 'var(--muted)' }}>{connector.status === 'not_installed' ? '설치되지 않음' : '사용할 수 없음'}</span>}
-                  {connector.mode === 'remote' && connector.endpointUrl && <button type="button" className="rounded-md border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }} onClick={() => { const url = connector.endpointUrl!; setTab('MCP'); setDraft({ ...blank(), name: connector.name, description: connector.description || '', transport: /\/sse\/?(?:[?#].*)?$/i.test(url) ? 'sse' : 'http', url, authMode: connector.authType === 'oauth' ? 'oauth' : connector.authType === 'token' ? 'bearer' : 'none' }); setError(''); }}>MCP 추가</button>}</div>
+                  {connector.mode === 'remote' && connector.endpointUrl && <button type="button" disabled={busy} className="rounded-md border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }} onClick={() => connect(connector)}>{connector.authType === 'oauth' ? (connector.status === 'connected' ? '재인증' : 'OAuth 연결') : 'MCP 추가'}</button>}</div>
                 </div>
                 <Switch label={connector.name} checked={connector.enabled} disabled={busy || connector.status !== 'connected'} onChange={() => void run(CREW_PLUGIN_RPC.CONNECTOR_TOGGLE, { id: connector.id, enabled: !connector.enabled })} />
               </div>)}

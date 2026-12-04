@@ -14,18 +14,7 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, onJ
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeRef = useRef<string | null>(null);
   const railRef = useRef<HTMLElement>(null);
-  const trackRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<{ index: number; id: string; question: string; y: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const rail = trackRef.current;
-    const tick = rail?.querySelector('[aria-current="location"]');
-    if (!rail || !tick) return;
-    const viewport = rail.getBoundingClientRect();
-    const rect = tick.getBoundingClientRect();
-    if (rect.top < viewport.top) rail.scrollTop += rect.top - viewport.top;
-    else if (rect.bottom > viewport.bottom) rail.scrollTop += rect.bottom - viewport.bottom;
-  }, [activeId]);
 
   useLayoutEffect(() => {
     const viewport = scrollRef.current;
@@ -71,10 +60,10 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, onJ
 
   return (
     <nav ref={railRef} aria-label="사용자 턴 탐색"
-      className="group/rail absolute left-1 top-1/2 z-10 max-h-[60%] w-7 -translate-y-1/2"
+      className="group/rail absolute left-1 top-4 z-10 max-h-[min(60%,calc(100%-1rem))] w-7"
       style={{ height: turns.length * 14 }}>
-      <div ref={trackRef} onScroll={() => setPreview(null)}
-        className="flex h-full flex-col overflow-y-auto overscroll-contain [scrollbar-width:none]">
+      <div onScroll={() => setPreview(null)}
+        className="flex h-full flex-col overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:none]">
         {turns.map(({ id, text }, index) => {
           const question = text?.replace(/\s+/g, ' ').trim() || '텍스트 없는 메시지';
           const active = id === activeId;
@@ -92,7 +81,7 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, onJ
               onPointerLeave={hidePreview}
               onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) showPreview(event.currentTarget); }}
               onBlur={hidePreview}
-              className="group/tick flex min-h-2 flex-1 cursor-pointer items-center justify-center rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]">
+              className="group/tick flex h-[14px] shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]">
               <span aria-hidden="true" className={`rounded-full transition-all duration-150 motion-reduce:transition-none group-hover/tick:w-5 group-focus-visible/tick:w-5 ${active
                 ? 'h-[2.5px] w-4 bg-[var(--accent)]'
                 : 'h-[2px] w-2.5 bg-[var(--muted)] opacity-60 group-hover/rail:opacity-80 group-hover/tick:opacity-100 group-focus-visible/tick:opacity-100'}`} />

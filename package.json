@@ -1,7 +1,7 @@
 {
   "name": "bddevcrew",
   "productName": "BDDevCrew",
-  "version": "0.1.85",
+  "version": "0.1.86",
   "private": true,
   "license": "MIT",
   "description": "BDDevCrew — Zero-telemetry Electron infinite-split multi-agent desktop workspace for Antigravity (agy), Claude Code, and OpenAI Codex CLI with embedded webviews, PTY terminal, live token HUD, and hot-reloadable Plugin Studio.",

@@ -8,10 +8,14 @@ if not exist "%CREW_EXE%" (
   pause
   exit /b 1
 )
-for %%F in (bootstrap.cjs daemon.cjs mobile-assets.cjs) do if not exist "%~dp0dist-electron\%%F" (
-  echo BDDevCrew build not found. Run npm run build in the BDDevCrew repository.
+pushd "%~dp0" || exit /b 1
+call npm.cmd run build
+set "CREW_BUILD_EXIT=%errorlevel%"
+popd
+if not "%CREW_BUILD_EXIT%"=="0" (
+  echo BDDevCrew build failed with exit code %CREW_BUILD_EXIT%. The running server was not stopped.
   pause
-  exit /b 1
+  exit /b %CREW_BUILD_EXIT%
 )
 set "CREW_PREV_CP="
 for /f "tokens=2 delims=:" %%C in ('chcp') do for /f %%P in ("%%C") do set "CREW_PREV_CP=%%P"

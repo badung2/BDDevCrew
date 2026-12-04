@@ -322,6 +322,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const stickToBottomRef = useRef(true);
   const bottomRafRef = useRef<number | null>(null);
   const pendingTurnRef = useRef<{ sessionId: string; id: string } | null>(null);
+  const [selectedTurn, setSelectedTurn] = useState<{ sessionId: string; id: string } | null>(null);
+  const clearTurnSelection = useCallback(() => setSelectedTurn(null), []);
   const userTurns = useMemo(() => messages.flatMap((message) => message.role === 'user' ? [{ id: message.id, text: message.text }] : []), [messages]);
   const lastScrollTopRef = useRef(0);
   const scrollAnchorMsgCountRef = useRef(0);
@@ -406,6 +408,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   }, []);
 
   useLayoutEffect(() => {
+    setSelectedTurn(null);
     const saved = transcriptPositions.get(sessionId);
     const el = scrollRef.current;
     pendingPrependRef.current = null;
@@ -483,6 +486,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const jumpToTurn = useCallback((id: string) => {
     const index = messages.findIndex((message) => message.id === id);
     if (index < 0) return;
+    setSelectedTurn({ sessionId, id });
     cancelBottomAlignment();
     if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
     stickToBottomRef.current = false;
@@ -1605,11 +1609,13 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         </div>
       )}
 
-      {/* 턴 레일은 메시지 스크롤 영역의 형제이며, 이 래퍼의 상단을 기준으로 배치한다. */}
+      {/* 턴 레일은 메시지 스크롤 영역의 형제이며, 이 래퍼의 세로 중앙에 고정한다. */}
       <div className={`chat-transcript-layout relative${userTurns.length >= 2 ? ' pl-8' : ''}`}>
         {userTurns.length >= 2 && (
           <TurnScrollRail key={sessionId} turns={userTurns} scrollRef={scrollRef}
-            contentRef={transcriptContentRef} visibleStart={visibleStart} onJump={jumpToTurn} />
+            contentRef={transcriptContentRef} visibleStart={visibleStart} onJump={jumpToTurn}
+            selectedId={selectedTurn?.sessionId === sessionId ? selectedTurn.id : null}
+            onClearSelection={clearTurnSelection} />
         )}
       <div
         ref={scrollRef}
@@ -1754,6 +1760,34 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         </div>
       </div>
 
+      {scrollAway.active && (
+        <div className="pointer-events-none absolute inset-x-2 bottom-3 z-20 flex justify-center">
+          <button
+            type="button"
+            onClick={() => {
+              clearTurnSelection();
+              stickToBottomRef.current = true;
+              scrollAnchorMsgCountRef.current = messages.length;
+              setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
+              scheduleBottomAlignment();
+            }}
+            className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors bg-[var(--card)] text-[var(--fg)] hover:bg-[var(--surface)]"
+            style={{
+              borderColor: scrollAway.newMessages > 0 || isRunning ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)',
+            }}
+            title="클릭하여 채팅 맨 아래로 이동"
+          >
+            <ArrowDown size={13} className="shrink-0" />
+            <span>
+              {scrollAway.newMessages > 0
+                ? `새 메시지 ${scrollAway.newMessages}개 · 약 ${scrollAway.belowLines}줄 아래`
+                : isRunning
+                  ? `응답 진행 중 · 약 ${scrollAway.belowLines}줄 아래`
+                  : `맨 아래로 · 약 ${scrollAway.belowLines}줄 아래`}
+            </span>
+          </button>
+        </div>
+      )}
       </div>
 
       {/* 하단 플로팅 영역: 배너 + 동적 위젯 슬롯(chat:above-composer) + 대기 중인 메시지 카드 + 컴포저 */}
@@ -2042,34 +2076,6 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   )}
                 </div>
               )}
-            </div>
-          )}
-
-          {scrollAway.active && (
-            <div className="flex justify-center">
-              <button
-                type="button"
-                onClick={() => {
-                  stickToBottomRef.current = true;
-                  scrollAnchorMsgCountRef.current = messages.length;
-                  setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
-                  scheduleBottomAlignment();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors bg-[var(--card)] text-[var(--fg)] hover:bg-[var(--surface)]"
-                style={{
-                  borderColor: scrollAway.newMessages > 0 || isRunning ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)',
-                }}
-                title="클릭하여 채팅 맨 아래로 이동"
-              >
-                <ArrowDown size={13} className="shrink-0" />
-                <span>
-                  {scrollAway.newMessages > 0
-                    ? `새 메시지 ${scrollAway.newMessages}개 · 약 ${scrollAway.belowLines}줄 아래`
-                    : isRunning
-                      ? `응답 진행 중 · 약 ${scrollAway.belowLines}줄 아래`
-                      : `맨 아래로 · 약 ${scrollAway.belowLines}줄 아래`}
-                </span>
-              </button>
             </div>
           )}
 

@@ -7,10 +7,12 @@ type Props = {
   scrollRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   visibleStart: number;
+  selectedId: string | null;
+  onClearSelection: () => void;
   onJump: (id: string) => void;
 };
 
-export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, onJump }: Props) {
+export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, selectedId, onClearSelection, onJump }: Props) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeRef = useRef<string | null>(null);
   const railRef = useRef<HTMLElement>(null);
@@ -25,19 +27,20 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, onJ
     const measure = () => {
       frame = null;
       if (!viewport.clientHeight) return;
-      const top = viewport.getBoundingClientRect().top;
-      const bottom = top + viewport.clientHeight;
-      // Find the first question still on screen; in a long answer, use its preceding question.
-      let lo = 0;
-      let hi = anchors.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (anchors[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
-        else hi = mid;
+      let id: string | null;
+      if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24) {
+        id = turns[turns.length - 1]?.id ?? null;
+      } else {
+        const readingLine = viewport.getBoundingClientRect().top + viewport.clientHeight / 3;
+        let lo = 0;
+        let hi = anchors.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (anchors[mid].getBoundingClientRect().top <= readingLine) lo = mid + 1;
+          else hi = mid;
+        }
+        id = anchors[Math.max(0, lo - 1)]?.dataset.msgAnchorId ?? null;
       }
-      const candidate = anchors[lo];
-      const current = candidate && candidate.getBoundingClientRect().top < bottom ? candidate : anchors[lo - 1];
-      const id = current?.dataset.msgAnchorId ?? null;
       if (id !== activeRef.current) {
         activeRef.current = id;
         setActiveId(id);
@@ -46,27 +49,50 @@ export function TurnScrollRail({ turns, scrollRef, contentRef, visibleStart, onJ
     const schedule = () => {
       if (frame === null) frame = requestAnimationFrame(measure);
     };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY && !event.ctrlKey) onClearSelection();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.metaKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]')) return;
+      if (event.key === ' ' && target instanceof Element && target.closest('button, a, [role="button"]')) return;
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) onClearSelection();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      // A press in the native scrollbar gutter can start a thumb drag or page scroll.
+      if (event.button === 0 && event.target === viewport &&
+          event.clientX >= viewport.getBoundingClientRect().left + viewport.clientWidth) onClearSelection();
+    };
     measure();
+    viewport.addEventListener('wheel', onWheel, { passive: true });
+    viewport.addEventListener('touchmove', onClearSelection, { passive: true });
+    viewport.addEventListener('keydown', onKeyDown);
+    viewport.addEventListener('pointerdown', onPointerDown);
     viewport.addEventListener('scroll', schedule, { passive: true });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     observer?.observe(viewport);
     observer?.observe(content);
     return () => {
       viewport.removeEventListener('scroll', schedule);
+      viewport.removeEventListener('wheel', onWheel);
+      viewport.removeEventListener('touchmove', onClearSelection);
+      viewport.removeEventListener('keydown', onKeyDown);
+      viewport.removeEventListener('pointerdown', onPointerDown);
       observer?.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [scrollRef, contentRef, turns, visibleStart]);
+  }, [scrollRef, contentRef, turns, visibleStart, onClearSelection]);
 
   return (
     <nav ref={railRef} aria-label="사용자 턴 탐색"
-      className="group/rail absolute left-1 top-4 z-10 max-h-[min(60%,calc(100%-1rem))] w-7"
+      className="group/rail absolute left-1 top-1/2 z-10 -translate-y-1/2 max-h-[min(60%,calc(100%-1rem))] w-7"
       style={{ height: turns.length * 14 }}>
       <div onScroll={() => setPreview(null)}
         className="flex h-full flex-col overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:none]">
         {turns.map(({ id, text }, index) => {
           const question = text?.replace(/\s+/g, ' ').trim() || '텍스트 없는 메시지';
-          const active = id === activeId;
+          const active = id === (selectedId ?? activeId);
           const showPreview = (button: HTMLButtonElement) => {
             const rail = railRef.current?.getBoundingClientRect();
             if (!rail) return;

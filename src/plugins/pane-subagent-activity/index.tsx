@@ -342,9 +342,6 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
                   <span className="truncate">{harnessTag(run.harnessId)} · {run.model}{run.effort && run.effort !== 'default' ? ` (${run.effort})` : ''}</span>
                   {run.tokenTotal > 0 && <span className="shrink-0 tabular-nums">{formatTokens(run.tokenTotal)}</span>}
                 </div>
-                <div className="text-[11px] truncate" style={{ color: 'var(--fg-soft)' }}>
-                  {run.todo ? `[${run.todo.done}/${run.todo.total}] ${run.todo.current || run.stage}` : (run.briefSummary || run.stage)}
-                </div>
               </div>
             );
           })}</div>}

@@ -114,8 +114,9 @@ type AgentEditorTab = (typeof AGENT_EDITOR_TABS)[number]['id'];
 export const AgentEditorDialog: React.FC<{
   agent: WorkflowAgent | null; modelsByHarness: Record<string, AgentModelOption[]>; busy: boolean;
   onClose: () => void; onSave: (input: { id?: string; name?: string; description?: string; instructions?: string; permission?: WorkflowAgentPermission; harnessId?: string | null; model?: string | null; effort?: string | null; enabled?: boolean; allowedMcps?: string[]; allowedSkills?: string[]; allowedPlugins?: string[]; allowedCrewMcps?: string[]; allowedCrewSkills?: string[]; allowedCrewConnectors?: string[] }) => Promise<void>;
-  onDelete?: (id: string) => Promise<void>; onReset?: (id: string) => Promise<void>;
-}> = ({ agent, modelsByHarness, busy, onClose, onSave, onDelete, onReset }) => {
+  onDelete?: (agent: WorkflowAgent) => Promise<void>; onReset?: (id: string) => Promise<void>;
+  deleteError?: string;
+}> = ({ agent, modelsByHarness, busy, onClose, onSave, onDelete, onReset, deleteError }) => {
   const isLead = agent?.kind === 'lead';
   const locked = Boolean(agent && LOCKED_READONLY_IDS.has(agent.id));
   const [tab, setTab] = useState<AgentEditorTab>('기본 정보');
@@ -406,6 +407,7 @@ export const AgentEditorDialog: React.FC<{
             </div>
           </div>
 
+          {deleteError && <p role="alert" className="px-5 py-2 text-xs text-[var(--danger)]">{deleteError}</p>}
           <footer className="shrink-0 flex justify-between items-center px-5 py-3 border-t" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>
             <div className="flex items-center gap-2">
               {agent?.isBuiltin && onReset && (
@@ -420,11 +422,11 @@ export const AgentEditorDialog: React.FC<{
                   <span>기본값 복원</span>
                 </button>
               )}
-              {agent && !agent.isBuiltin && onDelete && (
+              {agent && agent.kind !== 'lead' && onDelete && (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void onDelete(agent.id).then(onClose)}
+                  onClick={() => void onDelete(agent)}
                   className={secondaryBtnClass}
                   style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
                 >

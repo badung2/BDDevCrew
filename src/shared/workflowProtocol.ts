@@ -123,7 +123,14 @@ export interface SubagentRunRecord {
   pendingQuestion?: QuestionPrompt | null;
 }
 
+export type OrchestrationConcurrencyConfig = Record<OrchestrationMode, number>;
+export const DEFAULT_ORCHESTRATION_CONCURRENCY: Readonly<OrchestrationConcurrencyConfig> = {
+  balanced: 4, focused: 4, swarm: 10, conductor: 10, none: 4,
+};
+
 export const WORKFLOW_RPC = {
+  ORCHESTRATION_SETTINGS_GET: 'workflow:orchestrationSettings.get',
+  ORCHESTRATION_SETTINGS_UPDATE: 'workflow:orchestrationSettings.update',
   STATE_GET: 'workflow:state.get',
   PACK_SAVE: 'workflow:pack.save',
   PACK_DELETE: 'workflow:pack.delete',

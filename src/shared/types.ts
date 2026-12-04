@@ -294,7 +294,7 @@ export type AgyEvent =
     }
   | { type: 'auth_cleared'; adapterId?: string; tabSessionId?: string }
   | { type: 'metrics'; adapterId?: string; tabSessionId: string; metrics: SessionMetrics }
-  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; exitCode: number; error?: string };
+  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; exitCode: number; error?: string; hasActiveSubagents?: true };
 
 export type AgentEvent = AgyEvent;
 

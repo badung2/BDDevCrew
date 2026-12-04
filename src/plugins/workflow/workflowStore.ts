@@ -66,7 +66,7 @@ function currentHostId(): string {
   return getDeskKernelBridge()?.env.workspaceHostId || 'local';
 }
 
-async function invokeWf<T>(method: string, payload?: Record<string, unknown>): Promise<T> {
+export async function invokeWf<T>(method: string, payload?: Record<string, unknown>): Promise<T> {
   const bridge = getDeskKernelBridge();
   if (!bridge) throw new Error('데몬 브리지가 준비되지 않았어.');
   const hostId = bridge.env.workspaceHostId || 'local';
@@ -180,6 +180,9 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     await get().ensureLoaded(true);
   },
   deleteAgent: async (id) => {
+    if (get().agents.some((agent) => agent.id === id && agent.kind === 'lead')) {
+      throw new Error('리드 에이전트는 삭제할 수 없습니다.');
+    }
     await invokeWf(WORKFLOW_RPC.AGENT_DELETE, { id });
     await get().ensureLoaded(true);
   },

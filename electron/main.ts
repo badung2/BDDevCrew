@@ -282,7 +282,8 @@ app.whenReady().then(async () => {
       if (state.client.remote) return invokeRemoteScoped(() => active, method, payload, true);
       const input = payload as Record<string, unknown> | undefined;
       if (input?.hostId !== LOCAL_HOST || switching) throw new Error('프로젝트 호스트가 바뀌었어.');
-      const result = await state.client.invoke(method, payload);
+      const { hostId: _, ...request } = input;
+      const result = await state.client.invoke(method, request);
       if (state !== active || switching) throw new Error('프로젝트 호스트가 바뀌어 이전 서버 결과를 적용하지 않았어.');
       return result;
     });

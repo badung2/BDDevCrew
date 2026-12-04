@@ -14,6 +14,7 @@ import {
   type SettingsSearchEntry,
   type SlotContributionMap,
 } from '../../kernel/client';
+import { registerOrchestrationSettings } from '../workflow/OrchestrationSettingsPanel';
 import { DaemonHostPicker } from '../daemon-connection';
 import { getDeskKernelBridge } from '../../kernel/client/sharedRuntime';
 import { themeAppearanceConfigSchema, themeAppearanceManifest } from './manifest';
@@ -56,16 +57,33 @@ function buildThemeTokens(cfg: Record<string, unknown>): {
   const contrast = cfg.contrast === 'high' ? 'high' : 'default';
   const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
   const isGray = theme === 'gray';
-  const isDark = isGray || theme === 'dark' || (theme === 'system' && prefersDark);
+  const isLightGray = theme === 'light-gray';
+  const isDark = isLightGray || isGray || theme === 'dark' || (theme === 'system' && prefersDark);
 
-  const bg = isGray ? '#555B63' : String(isDark ? cfg.darkBg || '#111317' : cfg.lightBg || '#FFFFFF');
-  const fg = isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
-  const accent = isGray ? '#6EB0FF' : String(isDark ? cfg.darkAccent || '#4C8DFF' : cfg.lightAccent || '#2F75C3');
+  const bg = isLightGray ? (contrast === 'high' ? '#565D67' : '#6C737D') : isGray ? '#555B63' : String(isDark ? cfg.darkBg || '#111317' : cfg.lightBg || '#FFFFFF');
+  const fg = isLightGray ? (contrast === 'high' ? '#FFFFFF' : '#FAFCFF') : isGray ? '#F1F3F5' : String(isDark ? cfg.darkFg || '#EEF1F6' : cfg.lightFg || '#0A0A0C');
+  const accent = isLightGray ? '#E2F1FF' : isGray ? '#6EB0FF' : String(isDark ? cfg.darkAccent || '#4C8DFF' : cfg.lightAccent || '#2F75C3');
   const fontSizePx = typeof cfg.fontSizePx === 'number' ? cfg.fontSizePx : 14;
   const fontFamily = typeof cfg.fontFamily === 'string' ? cfg.fontFamily : 'System UI';
   const fontStack = FONT_STACKS[fontFamily] || FONT_STACKS['System UI'];
 
-  const palette: Record<string, string> = isGray
+  const palette: Record<string, string> = isLightGray
+    ? {
+        '--sidebar': contrast === 'high' ? '#474E57' : '#5B626B',
+        '--surface': contrast === 'high' ? '#4E555F' : '#626973',
+        '--surface-active': contrast === 'high' ? '#555D68' : '#6E7680',
+        '--card': contrast === 'high' ? '#424952' : '#575E67',
+        '--border': contrast === 'high' ? '#C2CDD9' : '#AAB3BD',
+        '--border-strong': contrast === 'high' ? '#E1EBF5' : '#BBC5D0',
+        '--fg-soft': '#F7FAFF',
+        '--muted': contrast === 'high' ? '#FFFFFF' : '#F4F7FB',
+        '--placeholder': '#F4F7FB',
+        '--link': '#E2F1FF',
+        '--ok': '#DBFFEA',
+        '--warn': '#FFF1C7',
+        '--danger': '#FFE8E8',
+      }
+    : isGray
     ? {
         '--sidebar': '#43484F',
         '--surface': '#484E56',
@@ -431,6 +449,7 @@ function createDynamicSettingsModal(ctx: DeskClientContext): React.FC {
 
 export const themeAppearanceClient: ClientPluginModule = {
   activate(ctx) {
+    registerOrchestrationSettings(ctx);
     let activeThemeDisposers: Disposer[] = [];
 
     const applyScopedTheme = (cfg: Record<string, unknown>) => {

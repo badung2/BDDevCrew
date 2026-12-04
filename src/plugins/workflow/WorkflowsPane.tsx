@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, ChevronRight, Globe, Layers3, Lock, Plus, Search, Wrench } from 'lucide-react';
+import { Bot, ChevronRight, Globe, Layers3, Lock, Plus, Search, Trash2, Wrench } from 'lucide-react';
 import type { WorkflowAgent, WorkflowPack } from '../../shared/workflowProtocol';
 import { AgentEditorDialog, WorkRuleDialog } from './WorkflowDialogs';
 import { HARNESS_OPTIONS, useWorkflowStore } from './workflowStore';
@@ -65,11 +65,27 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
     setEditingAgent(fresh);
   };
 
+  const [deleteError, setDeleteError] = useState('');
+  const confirmDeleteAgent = async (agent: WorkflowAgent) => {
+    if (busy || agent.kind === 'lead' || !window.confirm(`‘${agent.name}’ 에이전트를 삭제할까요?`)) return;
+    setDeleteError('');
+    setBusy(true);
+    try {
+      await deleteAgent(agent.id);
+      setEditingAgent(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : '에이전트를 삭제하지 못했습니다.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!active) return null;
 
   const leadAgent = agents.find((a) => a.kind === 'lead') || null;
-  const builtinAgents = agents.filter((a) => a.kind === 'builtin');
-  const subagents = agents.filter((a) => a.kind === 'subagent');
+  const orderedAgents = [...agents].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.sortOrder - b.sortOrder);
+  const builtinAgents = orderedAgents.filter((a) => a.kind === 'builtin');
+  const subagents = orderedAgents.filter((a) => a.kind === 'subagent');
 
   const renderAgentRow = (agent: WorkflowAgent) => {
     const canToggle = agent.kind !== 'lead' && Boolean(agent.harnessId && agent.model);
@@ -93,10 +109,17 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
           </span>
           <ChevronRight size={15} className="utilities-row-chevron shrink-0" />
         </button>
+        {agent.kind !== 'lead' && (
+          <button type="button" disabled={busy} className="session-panel-action shrink-0 cursor-pointer"
+            aria-label={`${agent.name} 삭제`} title={`${agent.name} 삭제`} onClick={() => void confirmDeleteAgent(agent)}>
+            <Trash2 size={14} />
+          </button>
+        )}
         {canToggle && (
           <input
             type="checkbox"
             checked={agent.enabled}
+            disabled={busy}
             aria-label={`${agent.name} 활성화 토글`}
             title={agent.enabled ? '활성화됨' : '비활성화됨'}
             onChange={(e) => { setBusy(true); void toggleAgent(agent.id, e.target.checked).finally(() => setBusy(false)); }}
@@ -113,6 +136,7 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
         <span className="session-panel-title">워크플로우</span>
       </header>
       <div className="schedules-page flex-1 min-h-0 overflow-y-auto scroll-thin">
+        {deleteError && !editingAgent && <p role="alert" className="px-2 py-1.5 text-xs text-[var(--danger)]">{deleteError}</p>}
         {error && <div className="px-2 py-1.5 text-[11.5px] rounded-lg border" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>{error}</div>}
         {loading && workflows.length === 0 ? (
           <div className="px-2 py-4 text-[12px]" style={{ color: 'var(--muted)' }}>워크플로우 불러오는 중…</div>
@@ -184,7 +208,8 @@ export const WorkflowsPane: React.FC<{ active: boolean; mobileOpen?: boolean }> 
           busy={busy}
           onClose={() => setEditingAgent(null)}
           onSave={async (input) => { setBusy(true); try { await saveAgent(input); } finally { setBusy(false); } }}
-          onDelete={async (id) => { setBusy(true); try { await deleteAgent(id); } finally { setBusy(false); } }}
+          onDelete={confirmDeleteAgent}
+          deleteError={deleteError}
           onReset={async (id) => { setBusy(true); try { await resetAgent(id); } finally { setBusy(false); } }}
         />
       )}

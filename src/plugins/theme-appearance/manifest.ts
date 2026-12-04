@@ -15,6 +15,7 @@ export const themeAppearanceConfigSchema: readonly ConfigFieldSchema[] = [
     options: [
       { value: 'light', label: '밝게' },
       { value: 'gray', label: '그레이' },
+      { value: 'light-gray', label: '라이트그레이' },
       { value: 'dark', label: '어둡게' },
       { value: 'system', label: '시스템' },
     ],

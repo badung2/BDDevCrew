@@ -19,6 +19,7 @@ export interface ProjectEntry {
   path: string;
   collapsed?: boolean;
   showHidden?: boolean;
+  instructions?: string;
 }
 
 export type SessionVisibility = 'hidden' | 'removed';

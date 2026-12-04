@@ -148,12 +148,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
         ? r.parentConversationId === linkedConversationId && r.parentAdapterId === linkedAdapterId
         : r.parentSessionId === linkedParentSessionId
     )) : [];
-    return filtered.sort((a, b) => {
-      const aAct = isActiveSubagentStatus(a.status) ? 0 : 1;
-      const bAct = isActiveSubagentStatus(b.status) ? 0 : 1;
-      if (aAct !== bAct) return aAct - bAct;
-      return b.updatedAt - a.updatedAt;
-    });
+    return filtered.sort((a, b) => (b.turnStartedAt ?? b.startedAt) - (a.turnStartedAt ?? a.startedAt));
   }, [runsById, linkedParentSessionId, linkedConversationId, linkedAdapterId]);
 
   const activeCount = useMemo(() => scopedRuns.filter((r) => isActiveSubagentStatus(r.status)).length, [scopedRuns]);
@@ -164,21 +159,22 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   }, [scopedRuns, filter]);
 
   const visibleGroups = useMemo(() => {
-    const byAgent = new Map<string, { agentId: string; name: string; runs: SubagentRunRecord[]; active: boolean; updatedAt: number }>();
+    const byAgent = new Map<string, { agentId: string; name: string; runs: SubagentRunRecord[]; active: boolean; requestAt: number }>();
     for (const run of visibleRuns) {
+      const requestAt = run.turnStartedAt ?? run.startedAt;
       const group = byAgent.get(run.agentId);
       if (group) {
         group.runs.push(run);
         group.active ||= isActiveSubagentStatus(run.status);
-        if (run.updatedAt > group.updatedAt) {
-          group.updatedAt = run.updatedAt;
+        if (requestAt > group.requestAt) {
+          group.requestAt = requestAt;
           group.name = run.agentName || run.agentId;
         }
       } else {
-        byAgent.set(run.agentId, { agentId: run.agentId, name: run.agentName || run.agentId, runs: [run], active: isActiveSubagentStatus(run.status), updatedAt: run.updatedAt });
+        byAgent.set(run.agentId, { agentId: run.agentId, name: run.agentName || run.agentId, runs: [run], active: isActiveSubagentStatus(run.status), requestAt });
       }
     }
-    return [...byAgent.values()].sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || a.agentId.localeCompare(b.agentId));
+    return [...byAgent.values()].sort((a, b) => b.requestAt - a.requestAt || a.agentId.localeCompare(b.agentId));
   }, [visibleRuns]);
 
   useEffect(() => {

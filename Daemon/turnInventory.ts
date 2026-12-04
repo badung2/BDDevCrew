@@ -16,7 +16,7 @@ type Turn = {
   focus?: string;
 };
 
-export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRecord, recordSession?: (adapterId: string, conversationId: string, cwd: string, at: number, completed: boolean) => void) {
+export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRecord, recordSession?: (adapterId: string, conversationId: string, cwd: string, at: number, completed: boolean) => void, hasActiveSubagents?: (tabSessionId: string) => boolean) {
   const runs = new Map<string, Turn>();
   const reserved = new Set<string>();
   const keyFor = (adapterId: string, conversationId: string) => JSON.stringify([adapterId, conversationId]);
@@ -123,6 +123,10 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
       } satisfies AgentEvent, targetConnectionId);
       if (running.cwd && running.conversationId) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, !e.error);
       runs.delete(running.tabSessionId);
+      if (hasActiveSubagents?.(running.tabSessionId)) {
+        publish(topic, { ...e, hasActiveSubagents: true } satisfies AgentEvent, targetConnectionId);
+        return;
+      }
     }
     publish(topic, p, targetConnectionId);
   };

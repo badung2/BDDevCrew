@@ -10,6 +10,8 @@ import {
 import {
   WORKFLOW_CHANGED,
   WORKFLOW_RPC,
+  DEFAULT_ORCHESTRATION_CONCURRENCY,
+  type OrchestrationConcurrencyConfig,
   type OrchestrationMode,
   type ProjectWorkflowPref,
   type SubagentRunRecord,
@@ -194,6 +196,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         orchestration_mode TEXT NOT NULL DEFAULT 'balanced',
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS orchestration_settings (id INTEGER PRIMARY KEY, config_json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS deleted_builtin_agents (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS command_guard_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         config_json TEXT NOT NULL,
@@ -295,7 +299,9 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     // Seed only missing rows: an empty MCP allowlist on an existing agent may be intentional.
     const reviewerRow = opened.prepare("SELECT * FROM workflow_agents WHERE id = 'reviewer'").get() as Record<string, unknown> | undefined;
     const reviewer = reviewerRow ? mapAgent(reviewerRow) : null;
+    const deleted = opened.prepare('SELECT 1 FROM deleted_builtin_agents WHERE id = ?');
     for (const ag of DEFAULT_AGENTS) {
+      if (deleted.get(ag.id)) continue;
       const source = ag.id === 'integrator' ? reviewer : null;
       const route = source?.harnessId && source.model ? source : ag;
       insertAg.run(ag.id, ag.kind, ag.name, ag.description, ag.instructions, ag.permission, ag.sessionReuseMode || defaultReuseModeForAgent(ag.id), route.harnessId, route.model, route.effort, JSON.stringify(source?.allowedMcps ?? []), JSON.stringify(source?.allowedCrewMcps ?? []), route.enabled ? 1 : 0, ag.isBuiltin ? 1 : 0, ag.sortOrder, now);
@@ -373,6 +379,7 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
   }
 
   function saveAgent(input: {
+    sessionReuseMode?: SubagentSessionReuseMode;
     id?: string;
     name?: string;
     description?: string;
@@ -451,8 +458,17 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
   function deleteAgent(id: string): { deleted: boolean } {
     const existing = getAgent(id);
     if (!existing) return { deleted: false };
-    if (existing.isBuiltin) throw new Error('기본 제공 에이전트는 삭제할 수 없습니다. 초기화를 사용해 주세요.');
-    openDb().prepare('DELETE FROM workflow_agents WHERE id = ?').run(id);
+    if (existing.kind === 'lead') throw new Error('리드 에이전트는 삭제할 수 없습니다.');
+    const sql = openDb();
+    sql.exec('BEGIN IMMEDIATE');
+    try {
+      if (existing.isBuiltin) sql.prepare('INSERT OR IGNORE INTO deleted_builtin_agents VALUES (?)').run(id);
+      sql.prepare('DELETE FROM workflow_agents WHERE id = ?').run(id);
+      sql.exec('COMMIT');
+    } catch (error) {
+      sql.exec('ROLLBACK');
+      throw error;
+    }
     return { deleted: true };
   }
 
@@ -494,6 +510,25 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
       'INSERT INTO project_workflow_prefs(project_id, workflow_id, orchestration_mode, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET workflow_id = excluded.workflow_id, orchestration_mode = excluded.orchestration_mode, updated_at = excluded.updated_at'
     ).run(key, workflowId, orchestrationMode, now);
     return { projectId: key, workflowId, orchestrationMode, updatedAt: now };
+  }
+
+  function getOrchestrationConcurrency(): OrchestrationConcurrencyConfig {
+    const row = openDb().prepare('SELECT config_json FROM orchestration_settings WHERE id = 1').get();
+    return { ...DEFAULT_ORCHESTRATION_CONCURRENCY, ...(row ? JSON.parse(String(row.config_json)) : {}) };
+  }
+
+  function updateOrchestrationConcurrency(input: unknown): OrchestrationConcurrencyConfig {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('동시 실행 설정이 올바르지 않습니다.');
+    const config = getOrchestrationConcurrency();
+    for (const [mode, limit] of Object.entries(input)) {
+      if (mode === 'hostId') continue;
+      if (!VALID_MODES.has(mode as OrchestrationMode) || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20) {
+        throw new Error('모드별 동시 실행 상한은 1~20 사이의 정수여야 합니다.');
+      }
+      config[mode as OrchestrationMode] = limit;
+    }
+    openDb().prepare('INSERT OR REPLACE INTO orchestration_settings VALUES (1, ?)').run(JSON.stringify(config));
+    return config;
   }
 
   function getCommandGuard(): CommandGuardConfig {
@@ -666,6 +701,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     saveAgent,
     toggleAgent,
     deleteAgent,
+    getOrchestrationConcurrency,
+    updateOrchestrationConcurrency,
     resetAgent,
     reorderAgents,
     getProjectPref,
@@ -708,6 +745,8 @@ export function registerWorkflowRpc(
   register(WORKFLOW_RPC.AGENT_REORDER, (p: any) => { const res = store.reorderAgents(Array.isArray(p?.ids) ? p.ids : []); broadcast(); return res; });
   register(WORKFLOW_RPC.PROJECT_PREF_GET, (p: any) => store.getProjectPref(String(p?.projectId || 'default')));
   register(WORKFLOW_RPC.PROJECT_PREF_SET, (p: any) => { const res = store.setProjectPref(p || {}); broadcast(); return res; });
+  register(WORKFLOW_RPC.ORCHESTRATION_SETTINGS_GET, () => store.getOrchestrationConcurrency());
+  register(WORKFLOW_RPC.ORCHESTRATION_SETTINGS_UPDATE, (p: unknown) => store.updateOrchestrationConcurrency(p));
   register(WORKFLOW_RPC.COMMAND_GUARD_GET, () => store.getCommandGuard());
   register(WORKFLOW_RPC.COMMAND_GUARD_SAVE, (p: any) => { const res = store.saveCommandGuard(p || {}); broadcast(); return res; });
 }

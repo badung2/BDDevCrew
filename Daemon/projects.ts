@@ -62,6 +62,7 @@ export function readServerProjects(filename = DEFAULT_CATALOG): ProjectEntry[] {
     !entry || typeof entry.id !== 'string' || typeof entry.name !== 'string' || typeof entry.path !== 'string' ||
     !entry.id || !entry.name || !isServerAbsolute(entry.path) ||
     (entry.collapsed !== undefined && typeof entry.collapsed !== 'boolean') ||
+    (entry.instructions !== undefined && typeof entry.instructions !== 'string') ||
     (entry.showHidden !== undefined && typeof entry.showHidden !== 'boolean')
   ))) throw new WorkspacePathError('서버 프로젝트 목록 파일 형식이 올바르지 않아.');
   return saved as ProjectEntry[];
@@ -161,17 +162,21 @@ export function registerProjects(add: Register, options: {
     void listSessions(next, entry.id, 40, readVisibility).catch(() => { /* next refresh can retry */ });
     return next;
   });
-  add(PROJECT_RPC.update, ({ id, name, collapsed, showHidden } = {}) => withProject(id, (projects, i) => {
+  add(PROJECT_RPC.update, ({ id, name, collapsed, showHidden, instructions } = {}) => withProject(id, (projects, i) => {
     if (collapsed !== undefined && typeof collapsed !== 'boolean' ||
         showHidden !== undefined && typeof showHidden !== 'boolean') throw new WorkspacePathError('프로젝트 표시 설정이 올바르지 않아.');
+    if (instructions !== undefined && (typeof instructions !== 'string' || Buffer.byteLength(instructions) > 64 * 1024)) {
+      throw new WorkspacePathError('프로젝트 지침은 64 KiB 이하의 텍스트여야 해.');
+    }
     const previous = projects[i];
     const next = {
       ...previous,
+      ...(instructions !== undefined ? { instructions: instructions.trim() ? instructions : undefined } : {}),
       ...(name !== undefined ? { name: displayName(name, previous.path) } : {}),
       ...(collapsed !== undefined ? { collapsed } : {}),
       ...(showHidden !== undefined ? { showHidden } : {}),
     };
-    if (previous.name === next.name && previous.collapsed === next.collapsed && previous.showHidden === next.showHidden) return false;
+    if (previous.name === next.name && previous.collapsed === next.collapsed && previous.showHidden === next.showHidden && previous.instructions === next.instructions) return false;
     projects[i] = next;
     return true;
   }));
@@ -267,6 +272,7 @@ export function registerProjects(add: Register, options: {
   };
   return {
     list: mobileList,
+    getInstructions: (id: string) => read().find(project => project.id === id)?.instructions,
     close: sessions.close,
     sessionPath: sessions.path,
     record: (adapterId: string, row: SessionSummary) => sessions.record(read(), adapterId, row),

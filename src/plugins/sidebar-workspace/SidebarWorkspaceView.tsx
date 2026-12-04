@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -49,8 +48,11 @@ import {
 } from '../../shared/projectProtocol';
 import { groupProjectSessions, projectForSession, projectSessionHistory, sessionActivityAt, sessionCompletedAt } from './projectSessions';
 import { sessionHasUnread, useSessionReadState, useWindowForeground } from '../../shared/sessionReadState';
+import { mainWorkspaceGroupId } from '../../kernel/client/layoutStore';
 import { PROJECT_FILES_PANE } from '../pane-project-files';
 import { SessionCliIcon } from './SessionCliIcon';
+
+type SidebarProject = ProjectEntry & { instructions?: string };
 
 const EMPTY_SESSIONS: SessionSummary[] = [];
 
@@ -69,9 +71,9 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   const cfg = ctx.config.useConfig();
   const hostId = window.deskKernel?.env.workspaceHostId;
   const catalogHostId = hostId ?? 'local';
-  const { state: readState, markRead: markSessionRead } = useSessionReadState(catalogHostId);
+  const { state: readState, markRead: markSessionRead, markManyRead } = useSessionReadState(catalogHostId);
   const foreground = useWindowForeground();
-  const [serverProjects, setServerProjects] = useState<ProjectEntry[]>([]);
+  const [serverProjects, setServerProjects] = useState<SidebarProject[]>([]);
   const [visibility, setVisibility] = useState<SessionVisibilityMap>({});
   const [confirmDelete, setConfirmDelete] = useState<SessionSummary | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -81,6 +83,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [picker, setPicker] = useState<{ path?: string; browseOnly?: boolean } | null>(null);
   const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
+  const [instructionsDraft, setInstructionsDraft] = useState<{ id: string; instructions: string } | null>(null);
   const catalogEpoch = React.useRef(0);
   const callProjects = useCallback(async (method: string, fields: Record<string, unknown> = {}) => {
     const epoch = ++catalogEpoch.current;
@@ -94,12 +97,12 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
         if (epoch === catalogEpoch.current) setVisibility(next);
       } else if (method === PROJECT_RPC.list) {
         const [projects, next] = await Promise.all([
-          ctx.rpc.invoke<ProjectEntry[]>(method, payload),
+          ctx.rpc.invoke<SidebarProject[]>(method, payload),
           ctx.rpc.invoke<SessionVisibilityMap>(PROJECT_RPC.sessionVisibility, { hostId: catalogHostId }),
         ]);
         if (epoch === catalogEpoch.current) { setServerProjects(projects); setVisibility(next); }
       } else {
-        const result = await ctx.rpc.invoke<ProjectEntry[]>(method, payload);
+        const result = await ctx.rpc.invoke<SidebarProject[]>(method, payload);
         if (epoch === catalogEpoch.current) setServerProjects(result);
       }
       return true;
@@ -113,6 +116,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
   useEffect(() => {
     setServerProjects([]);
     setVisibility({});
+    setInstructionsDraft(null);
     const reload = () => { void callProjects(PROJECT_RPC.list); };
     reload();
     const off = ctx.bus.subscribe(PROJECTS_CHANGED, reload);
@@ -201,15 +205,6 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
     const idx = ids.indexOf(targetId);
     if (idx < 0) return;
     ids.splice(placement === 'before' ? idx : idx + 1, 0, sourceId);
-    setLocalProjectOrder(ids);
-  };
-
-  const moveLocalProject = (id: string, direction: -1 | 1) => {
-    const ids = orderedServerProjects.map((p) => p.id);
-    const idx = ids.indexOf(id);
-    const next = idx + direction;
-    if (idx < 0 || next < 0 || next >= ids.length) return;
-    [ids[idx], ids[next]] = [ids[next], ids[idx]];
     setLocalProjectOrder(ids);
   };
 
@@ -374,7 +369,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
     return { runningSessionKeys: running, liveCompletedAtByKey: completed };
   }, [remoteRunningKeys, groups, runningSessions, messagesBySession]);
 
-  const { projectSessions, recentActiveSessions, sessionResponseAtByKey } = useMemo(() => {
+  const { projectSessions, recentActiveSessions, sessionResponseAtByKey, projectHistory } = useMemo(() => {
     const tabs = Object.values(groups).flatMap((group) => group.tabs);
     const history = projectSessionHistory(serverProjects, recentSessions, tabs, sentRequests, catalogHostId);
     const grouped = groupProjectSessions(serverProjects, history, effectiveVisibility, sessionLimit);
@@ -382,7 +377,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
     const seen = new Set<string>();
     const responseAtByKey = new Map<string, number>();
     const candidates: SessionSummary[] = [];
-    for (const sess of history) {
+    for (const sess of [...history].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a))) {
       const key = projectSessionKey(sess.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, sess.conversationId);
       if (sess.latestAssistantResponseAt && sess.latestAssistantResponseAt > (responseAtByKey.get(key) ?? 0)) {
         responseAtByKey.set(key, sess.latestAssistantResponseAt);
@@ -391,20 +386,17 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
       seen.add(key);
       candidates.push(sess);
     }
-    const activityScore = (s: SessionSummary) => {
-      const key = projectSessionKey(s.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, s.conversationId);
-      return Math.max(liveCompletedAtByKey.get(key) ?? 0, sessionCompletedAt(s), sessionActivityAt(s));
-    };
-    candidates.sort((a, b) => {
-      const aKey = projectSessionKey(a.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, a.conversationId);
-      const bKey = projectSessionKey(b.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, b.conversationId);
-      const aRun = runningSessionKeys.has(aKey) ? 1 : 0;
-      const bRun = runningSessionKeys.has(bKey) ? 1 : 0;
-      if (aRun !== bRun) return bRun - aRun;
-      return activityScore(b) - activityScore(a);
-    });
-    return { projectSessions: grouped, recentActiveSessions: candidates.slice(0, 5), sessionResponseAtByKey: responseAtByKey };
-  }, [serverProjects, recentSessions, groups, sentRequests, catalogHostId, effectiveVisibility, sessionLimit, runningSessionKeys, liveCompletedAtByKey]);
+    return { projectSessions: grouped, recentActiveSessions: candidates.slice(0, 5), sessionResponseAtByKey: responseAtByKey, projectHistory: history };
+  }, [serverProjects, recentSessions, groups, sentRequests, catalogHostId, effectiveVisibility, sessionLimit]);
+
+  const markProjectRead = (projectId: string) => {
+    const now = Date.now();
+    markManyRead(projectHistory.flatMap((session) => {
+      if (projectForSession(serverProjects, session)?.id !== projectId) return [];
+      const key = projectSessionKey(session.adapterId || BUILTIN_PLUGIN_IDS.AGENT_AGY, session.conversationId);
+      return [[key, Math.max(now, sessionResponseAtByKey.get(key) ?? 0, liveCompletedAtByKey.get(key) ?? 0)] as const];
+    }), { id: projectId, at: now });
+  };
 
   useEffect(() => {
     if (!foreground) return;
@@ -471,7 +463,11 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
     const isSelected = activeConvId === sess.conversationId && activeAdapterId === sessAdapter;
     const sessionKey = projectSessionKey(sessAdapter, sess.conversationId);
     const isRunning = runningSessionKeys.has(sessionKey);
-    const unread = !isRunning && sessionHasUnread(sess.latestAssistantResponseAt, readState.baseline, readState.read[sessionKey]);
+    const projectId = projectForSession(serverProjects, sess)?.id;
+    const unread = !isRunning && sessionHasUnread(
+      sess.latestAssistantResponseAt, readState.baseline, readState.read[sessionKey],
+      projectId === undefined ? undefined : readState.projectReadAllAt[projectId],
+    );
     const label = adapterLabel(sessAdapter);
     const hidden = effectiveVisibility[projectSessionKey(sessAdapter, sess.conversationId)] === 'hidden';
     const completedAt = Math.max(liveCompletedAtByKey.get(sessionKey) ?? 0, sessionCompletedAt(sess));
@@ -681,7 +677,7 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
                   })).path;
                 } catch (error) { ctx.ui.toast((error as Error).message, 'error'); return; }
                 const init = { cwd, projectLabel: pg.name, projectOwnerKey: hostId ? key : undefined };
-                ctx.workspace.openTab('chat', init, split ? { split } : undefined);
+                ctx.workspace.openTab('chat', init, split ? { split } : { groupId: mainWorkspaceGroupId(useLayoutStore.getState()) });
               };
               return (
                 <div key={key} className="space-y-0.5">
@@ -750,10 +746,10 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
                         { type: 'separator' },
                         { type: 'item', label: '프로젝트 이름 바꾸기', icon: <Pencil size={13} />,
                           onSelect: () => setRename({ id: pg.id, name: pg.name }) },
-                        { type: 'item', label: '프로젝트 위로 이동', icon: <ArrowUp size={13} />,
-                          onSelect: () => moveLocalProject(pg.id, -1) },
-                        { type: 'item', label: '프로젝트 아래로 이동', icon: <ArrowDown size={13} />,
-                          onSelect: () => moveLocalProject(pg.id, 1) },
+                        { type: 'item', label: '모두 읽음', icon: <CheckCheck size={13} />,
+                          onSelect: () => markProjectRead(pg.id) },
+                        { type: 'item', label: '프로젝트 지침 설정', icon: <Pencil size={13} />,
+                          onSelect: () => { setCatalogError(''); setInstructionsDraft({ id: pg.id, instructions: pg.instructions ?? '' }); } },
                         { type: 'item', label: '프로젝트 파일 탐색기', icon: <Files size={13} />, onSelect: openProjectFiles },
                         { type: 'item', label: pg.showHidden ? '숨긴 세션 표시 끄기' : '숨긴 세션 표시', icon: <Eye size={13} />,
                           onSelect: () => void callProjects(PROJECT_RPC.update, { id: pg.id, showHidden: !pg.showHidden }) },
@@ -835,6 +831,37 @@ export const SidebarWorkspaceView: React.FC<SidebarWorkspaceViewProps> = ({ ctx 
             setPicker(null);
             if (!picker.browseOnly) void callProjects(PROJECT_RPC.create, { path });
           }} />
+      )}
+
+      {instructionsDraft && createPortal(
+        <div className="fixed inset-0 z-[200] grid place-items-center bg-black/45 p-4"
+          onClick={() => { if (!catalogBusy) setInstructionsDraft(null); }}>
+          <form role="dialog" aria-modal="true" aria-label="프로젝트 지침 설정"
+            className="w-full max-w-lg space-y-3 rounded-xl border p-4"
+            style={{ background: 'var(--card)', borderColor: 'var(--border)', color: 'var(--fg)' }}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); if (!catalogBusy) setInstructionsDraft(null); } }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!catalogBusy) void callProjects(PROJECT_RPC.update, instructionsDraft).then((ok) => {
+                if (ok) setInstructionsDraft((draft) => draft === instructionsDraft ? null : draft);
+              });
+            }}>
+            <label className="block text-sm">프로젝트 지침 (Markdown)
+              <textarea autoFocus rows={10} value={instructionsDraft.instructions} readOnly={catalogBusy}
+                onChange={(e) => setInstructionsDraft({ ...instructionsDraft, instructions: e.target.value })}
+                className="mt-1 block w-full rounded border px-2 py-1.5 text-xs"
+                style={{ borderColor: 'var(--border)' }} />
+            </label>
+            {catalogError && <p role="alert" className="text-xs text-red-500">{catalogError}</p>}
+            <div className="flex justify-end gap-2 text-xs">
+              <button type="button" disabled={catalogBusy} className="cursor-pointer rounded px-3 py-1.5"
+                onClick={() => setInstructionsDraft(null)}>취소</button>
+              <button type="submit" disabled={catalogBusy} className="cursor-pointer rounded px-3 py-1.5 disabled:opacity-50"
+                style={{ background: 'var(--surface-active)' }}>저장</button>
+            </div>
+          </form>
+        </div>, document.body,
       )}
 
       {rename && createPortal(

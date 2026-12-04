@@ -69,7 +69,7 @@ export function projectSessionHistory(
       projectId: pending.projectId,
       projectLabel: pending.projectLabel,
       cwd: pending.cwd,
-      latestUserRequestAt: Math.max(session.latestUserRequestAt ?? 0, pending.updatedAt),
+      latestUserRequestAt: Math.max(session.latestUserRequestAt ?? 0, sessionActivityAt(pending)),
     };
   });
   return [...joined, ...[...live].filter(([key]) => !recorded.has(key)).map(([, row]) => row)];

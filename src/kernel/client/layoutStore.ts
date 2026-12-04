@@ -256,6 +256,10 @@ function updateRatioInTree(node: LayoutNode, splitId: string, ratio: number): La
   };
 }
 
+export function mainWorkspaceGroupId({ layout, groups }: { layout: LayoutNode; groups: Record<string, unknown> }): string {
+  return groups['grp-main'] ? 'grp-main' : firstGroupId(layout);
+}
+
 function firstGroupId(node: LayoutNode): string {
   return node.type === 'leaf' ? node.groupId : firstGroupId(node.a);
 }
@@ -529,7 +533,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => {
       const mergedInit = inheritedCwd && !init?.cwd
         ? { ...init, cwd: inheritedCwd, ...(owner ? { projectOwnerKey: owner } : {}) } : init;
 
-      const newTab = createTabFromRegistry(targetType, mergedInit) || createFallbackTab();
+      const newTab = createTabFromRegistry(targetType, targetType === 'chat' ? init : mergedInit) || createFallbackTab();
       const newGroupId = uid('grp');
       const nextLayout = splitLeafInTree(s.layout, groupId, dir, newGroupId, side, ratio);
       set({
@@ -554,7 +558,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => {
       const mergedInit = inheritedCwd && !init?.cwd
         ? { ...init, cwd: inheritedCwd, ...(owner ? { projectOwnerKey: owner } : {}) } : init;
 
-      const newTab = createTabFromRegistry(paneType, mergedInit);
+      const newTab = createTabFromRegistry(paneType, paneType === 'chat' ? init : mergedInit);
       if (!newTab) return null;
 
       set({
@@ -580,7 +584,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => {
       if (!target) return;
       const inheritedCwd = typeof target.state?.cwd === 'string' ? target.state.cwd : undefined;
       const mergedInit = inheritedCwd && !init?.cwd ? { ...init, cwd: inheritedCwd } : init;
-      const created = createTabFromRegistry(paneType, mergedInit);
+      const created = createTabFromRegistry(paneType, paneType === 'chat' ? init : mergedInit);
       if (!created) return;
 
       const replaced: PaneTabRecord = {

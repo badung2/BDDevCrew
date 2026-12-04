@@ -16,6 +16,7 @@ export interface ProjectSessionSource {
   scan(roots: readonly string[]): Promise<SessionSummary[] | PartialProjectSessions | undefined> | SessionSummary[] | PartialProjectSessions | undefined;
 }
 
+const recentCutoff = () => Date.now() - 3 * 24 * 60 * 60 * 1000;
 const activity = (row: SessionSummary) => row.latestUserRequestAt ?? row.updatedAt;
 
 function scoped(rows: unknown, adapterId: string, projects: ProjectEntry[]) {
@@ -80,11 +81,12 @@ export function createProjectSessionCatalog(
       let result;
       try { result = await source.scan([project.path]); } catch { return; }
       if (!result) return;
+      const cutoff = recentCutoff();
       const sql = database();
       sql.exec('BEGIN IMMEDIATE');
       try {
         for (const row of scoped(Array.isArray(result) ? result : result.rows, adapterId, [project])) {
-          if (row.projectId === project.id) upsert(sql, scope, row);
+          if (row.projectId === project.id && activity(row) >= cutoff) upsert(sql, scope, row);
         }
         if (Array.isArray(result)) sql.prepare('INSERT OR IGNORE INTO session_imports VALUES (?, ?, ?)').run(adapterId, scope, project.id);
         sql.exec('COMMIT');
@@ -106,7 +108,8 @@ export function createProjectSessionCatalog(
     const visibility = readVisibility();
     const byId = new Map(projects.map((project) => [project.id, project]));
     const counts = new Map<string, number>();
-    return rows.sort((a, b) => activity(b) - activity(a)).flatMap((row) => {
+    const cutoff = recentCutoff();
+    return rows.filter(row => activity(row) >= cutoff).sort((a, b) => activity(b) - activity(a)).flatMap((row) => {
       const project = byId.get(row.projectId);
       if (!project || matchingServerProject(projects, row.cwd ?? '')?.id !== project.id) return [];
       const aid = row.adapterId || 'agent-agy';

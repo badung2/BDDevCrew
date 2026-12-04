@@ -27,7 +27,7 @@ const execGit = promisify(execFile);
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const xmlAttribute = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-const MAX_CONCURRENT = Math.max(1, Math.min(12, Number(process.env.BDDEVCREW_MAX_SUBAGENTS || 4) || 4));
+const ENV_CONCURRENCY_CAP = Number(process.env.BDDEVCREW_MAX_SUBAGENTS);
 const STALL_TIMEOUT_MS = Math.max(60_000, Number(process.env.BDDEVCREW_SUBAGENT_STALL_MS || 5 * 60_000) || 5 * 60_000);
 const WATCHDOG_INTERVAL_MS = 30_000;
 const RUN_NOT_SETTLED = '실행 또는 취소가 아직 완료되지 않았습니다';
@@ -53,6 +53,7 @@ interface LiveRun {
 interface LeadContext {
   parentSessionId: string;
   projectId: string;
+  projectInstructions?: string;
   workflowId: string;
   orchestrationMode: string;
   tabSessionId: string;
@@ -70,6 +71,7 @@ type LeadTurn = Omit<LeadContext, 'inTurn' | 'pendingNotifications'>;
 
 export interface OrchestratorDeps {
   store: WorkflowStore;
+  getProjectInstructions?: (id: string) => string | undefined;
   resolveCrewPlugins?: (agent: Pick<WorkflowAgent, 'allowedCrewMcps' | 'allowedCrewSkills'>) =>
     Pick<AgentSendPromptRequest, 'crewMcps' | 'crewSkills'>;
   publish: Publish;
@@ -376,12 +378,32 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     }
   }
 
+  function hasActiveSubagents(parentSessionId: string): boolean {
+    return [...liveRuns.values()].some(({ record }) => record.parentSessionId === parentSessionId && isActiveSubagentStatus(record.status));
+  }
+
+  function hasActiveSubagentsForTab(tabSessionId: string): boolean {
+    const parent = tabs.get(tabSessionId)?.parent;
+    return parent !== undefined && hasActiveSubagents(parent);
+  }
+
   function activeCount(): number {
     let n = 0;
     for (const live of liveRuns.values()) {
       if (isActiveSubagentStatus(live.record.status)) n++;
     }
     return n;
+  }
+
+  function concurrencyError(parentSessionId: string): string | undefined {
+    const limits = deps.store.getOrchestrationConcurrency();
+    const orchestrationMode = leads.get(parentSessionId)?.orchestrationMode ?? 'balanced';
+    const configured = Object.prototype.hasOwnProperty.call(limits, orchestrationMode) ? limits[orchestrationMode as keyof typeof limits] : limits.balanced;
+    const limit = Number.isInteger(ENV_CONCURRENCY_CAP) && ENV_CONCURRENCY_CAP >= 1
+      ? Math.min(configured, ENV_CONCURRENCY_CAP) : configured;
+    if (activeCount() >= limit) {
+      return `오류: 동시 실행 가능한 서브에이전트 상한(${limit}개)에 도달했습니다. 진행 중인 작업이 끝난 뒤 다시 요청하세요.`;
+    }
   }
 
   function worktreeFields(run: StoredSubagentRun) {
@@ -562,6 +584,13 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     ]);
   }
 
+  function subagentSystemPrompt(run: StoredSubagentRun, agent: WorkflowAgent | null): string | undefined {
+    const lead = leads.get(run.parentSessionId);
+    const instructions = lead ? lead.projectInstructions : run.projectId ? deps.getProjectInstructions?.(run.projectId) : undefined;
+    return [agent ? composeSubagentPrompt(agent) : undefined,
+      instructions?.trim() ? '[프로젝트 지침]\n' + instructions : undefined].filter(Boolean).join('\n\n') || undefined;
+  }
+
   async function dispatchSubagentTurn(live: LiveRun, prompt: string, origin: 'lead' | 'user-direct', userInstruction?: string): Promise<void> {
     const adapter = deps.getAdapter(live.record.harnessId);
     if (!adapter) {
@@ -569,7 +598,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       return;
     }
     const agentDef = deps.store.getAgent(live.record.agentId);
-    const systemPromptAppend = agentDef ? composeSubagentPrompt(agentDef) : undefined;
+    const systemPromptAppend = subagentSystemPrompt(live.record, agentDef);
     const parentLead = leads.get(live.record.parentSessionId);
     const leadMode = parentLead?.mode ?? fallbackLeadModeAfterRestart(live.record.permissionMode);
     const baseLeadMode = live.record.permissionMode === 'plan' && origin === 'lead' ? 'plan' : leadMode;
@@ -612,7 +641,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       allowedMcps: agentDef?.allowedMcps ?? [],
       allowedSkills: agentDef?.allowedSkills ?? [],
       allowedPlugins: agentDef?.allowedPlugins ?? [],
-      ...crewPromptOptions(agentDef),
+      ...crewPromptOptions(agentDef ?? undefined),
       systemPromptAppend,
     };
     const turnStartedAt = live.record.turnStartedAt;
@@ -703,6 +732,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         }
         if (permissionRank(refreshedPerm.mode) < permissionRank(prevMode) || policyChanged) {
           if (!(await cancelRun(existingLive.record.id)).ok) return JSON.stringify({ ok: false, error: RUN_NOT_SETTLED });
+          const capacityError = concurrencyError(ctx.parentSessionId);
+          if (capacityError) return JSON.stringify({ ok: false, error: capacityError });
           existingLive.record.permissionMode = refreshedPerm.mode;
           if (!isSend) assignGroup(existingLive, group);
           void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
@@ -723,11 +754,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             isSubagent: true,
             readOnlyGuard: refreshedPerm.readOnlyGuard,
             commandGuard: refreshedCommandGuard,
-            systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
+            systemPromptAppend: subagentSystemPrompt(existingLive.record, agentDef),
             allowedMcps: agentDef?.allowedMcps,
             allowedSkills: agentDef?.allowedSkills,
             allowedPlugins: agentDef?.allowedPlugins,
-            ...crewPromptOptions(agentDef),
+            ...crewPromptOptions(agentDef ?? undefined),
           }));
           if (!steerRes || steerRes.ok) {
             existingLive.record.permissionMode = refreshedPerm.mode;
@@ -735,6 +766,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered', ...isolationResult() });
           }
           if (!isActiveSubagentStatus(existingLive.record.status)) {
+            const capacityError = concurrencyError(ctx.parentSessionId);
+            if (capacityError) return JSON.stringify({ ok: false, error: capacityError });
             existingLive.record.permissionMode = refreshedPerm.mode;
             if (!isSend) assignGroup(existingLive, group);
             void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
@@ -744,6 +777,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         existingLive.pendingQueue.push({ message: fullPrompt, origin: 'lead', ...(!isSend ? { barrierGroup: group } : {}) });
         return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'queued', queueDepth: existingLive.pendingQueue.length, ...isolationResult() });
       }
+      const capacityError = concurrencyError(ctx.parentSessionId);
+      if (capacityError) return JSON.stringify({ ok: false, error: capacityError });
       const id = existingLive.record.id;
       worktreeBusy.add(id);
       try {
@@ -753,6 +788,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       } finally {
         worktreeBusy.delete(id);
       }
+      const resumeCapacityError = concurrencyError(ctx.parentSessionId);
+      if (resumeCapacityError) return JSON.stringify({ ok: false, error: resumeCapacityError });
       existingLive.record.permissionMode = refreshedPerm.mode;
       if (!isSend) assignGroup(existingLive, group);
       void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
@@ -769,9 +806,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     if (!agentDef.enabled || !agentDef.harnessId || !agentDef.model) {
       return `오류: '${agentDef.name}' 에이전트가 비활성화되었거나 하네스/모델이 지정되지 않았습니다. 좌측 워크플로우 메뉴에서 먼저 설정하세요.`;
     }
-    if (activeCount() >= MAX_CONCURRENT) {
-      return `오류: 동시 실행 가능한 서브에이전트 상한(${MAX_CONCURRENT}개)에 도달했습니다. 진행 중인 작업이 끝난 뒤 다시 요청하세요.`;
-    }
+    const capacityError = concurrencyError(ctx.parentSessionId);
+    if (capacityError) return capacityError;
 
     const now = Date.now();
     const effectiveCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : ctx.cwd;
@@ -823,6 +859,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       } finally {
         worktreeBusy.delete(id);
       }
+      const reuseCapacityError = concurrencyError(ctx.parentSessionId);
+      if (reuseCapacityError) return JSON.stringify({ ok: false, error: reuseCapacityError });
       reusableLive.record.briefSummary = rawPrompt.slice(0, 260);
       reusableLive.record.reuseCount = (reusableLive.record.reuseCount || 0) + 1;
       assignGroup(reusableLive, group);
@@ -1163,11 +1201,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           isSubagent: true,
           readOnlyGuard: directPerm.readOnlyGuard,
           commandGuard: directCommandGuard,
-          systemPromptAppend: agentDef ? composeSubagentPrompt(agentDef) : undefined,
+          systemPromptAppend: subagentSystemPrompt(live.record, agentDef),
           allowedMcps: agentDef?.allowedMcps,
           allowedSkills: agentDef?.allowedSkills,
           allowedPlugins: agentDef?.allowedPlugins,
-          ...crewPromptOptions(agentDef),
+          ...crewPromptOptions(agentDef ?? undefined),
         }));
         if (steerRes && !steerRes.ok) {
           if (!isActiveSubagentStatus(live.record.status)) {
@@ -1503,6 +1541,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   return {
     mcpHandler,
     registerLeadTurn,
+    hasActiveSubagents,
+    hasActiveSubagentsForTab,
     bindLeadTab,
     detachLeadTab,
     handleAdapterEvent,

@@ -248,6 +248,15 @@ async function run() {
     }
     legacyDb.close();
     let store = m.createWorkflowStore(dbPath);
+    assert.deepEqual(store.getOrchestrationConcurrency(), { balanced: 4, focused: 4, swarm: 10, conductor: 10, none: 4 });
+    const workflowRpc = new Map();
+    m.registerWorkflowRpc((name, fn) => workflowRpc.set(name, fn), () => {}, store);
+    const updatedConcurrency = await workflowRpc.get(m.WORKFLOW_RPC.ORCHESTRATION_SETTINGS_UPDATE)({ hostId: 'local', swarm: 17 });
+    assert.equal(updatedConcurrency.swarm, 17);
+    assert.equal(Object.hasOwn(updatedConcurrency, 'hostId'), false);
+    assert.throws(() => store.updateOrchestrationConcurrency({ swarm: 3, focused: 21 }), /1~20/);
+    assert.equal(store.deleteAgent('advisor').deleted, true);
+    assert.throws(() => store.deleteAgent('lead'), /리드/);
     const initial = store.getStateSnapshot();
     assert.ok(initial.workflows.some((w) => w.id === 'default' && !w.hidden));
     assert.ok(!initial.workflows.some((w) => w.id === 'headless'), 'headless should stay hidden from UI list');
@@ -283,6 +292,8 @@ async function run() {
 
     // Simulate daemon reboot
     store = m.createWorkflowStore(dbPath);
+    assert.equal(store.getAgent('advisor'), null);
+    assert.equal(store.getOrchestrationConcurrency().swarm, 17);
     store.markInterruptedRunsOnBoot();
     assert.equal(store.getSubagentRun(interruptedId).status, 'failed');
     assert.equal(store.getSubagentRun(doneId).status, 'done');
@@ -351,6 +362,7 @@ async function run() {
     orch.registerLeadTurn({
       parentSessionId: 'lead-smoke',
       projectId: 'proj-smoke',
+      projectInstructions: '# Project smoke instructions',
       workflowId: 'default',
       orchestrationMode: 'balanced',
       tabSessionId: 'lead-smoke',
@@ -417,6 +429,8 @@ async function run() {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dispatched.length, 2);
     assert.equal(dispatched[0].req.isSubagent, true);
+    assert.equal(orch.hasActiveSubagents('lead-smoke'), true);
+    assert.match(dispatched[0].req.systemPromptAppend, /Project smoke instructions/);
     assert.equal(dispatched[0].req.readOnlyGuard, false);
     assert.equal(dispatched[1].req.isSubagent, true);
     assert.equal(dispatched[1].req.readOnlyGuard, true);
@@ -509,6 +523,18 @@ async function run() {
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(dispatched.at(-1).req.mode, 'auto');
     orch.handleAdapterEvent({ type: 'done', tabSessionId: t1Out.task_id, adapterId: dispatched.at(-1).id, exitCode: 0 });
+    const capContext = { parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'auto' };
+    store.updateOrchestrationConcurrency({ balanced: 1 });
+    const blocker = JSON.parse(await orch.mcpHandler.handleAgentTool(capContext, { type: 'spawn', agent: 'worker', tag: 'cap-blocker', prompt: 'Occupy slot', reuse: false, isolation: 'shared' }));
+    assert.equal(blocker.ok, true);
+    assert.notEqual(blocker.task_id, t1Out.task_id);
+    const beforeResume = dispatched.length;
+    const refused = JSON.parse(await orch.mcpHandler.handleAgentTool(capContext, { type: 'send', task_id: t1Out.task_id, message: 'Resume at capacity' }));
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /상한\(1개\)/);
+    assert.equal(dispatched.length, beforeResume);
+    orch.handleAdapterEvent({ type: 'done', tabSessionId: blocker.task_id, adapterId: dispatched.at(-1).id, exitCode: 0 });
+    store.updateOrchestrationConcurrency({ balanced: 4 });
     orch.registerLeadTurn({ ...modeLead, mode: 'turbo' });
     await orch.mcpHandler.handleAgentTool({ parentSessionId: 'lead-mode-test', parentAdapterId: 'agent-claude', cwd: tmpRoot, permissionMode: 'turbo' }, { type: 'send', tag: 'mode-sync', message: 'Turn 2 after turbo' });
     await new Promise((r) => setTimeout(r, 20));

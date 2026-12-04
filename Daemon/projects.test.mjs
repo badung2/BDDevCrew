@@ -54,6 +54,12 @@ test('daemon project RPC persists empty projects, CRUD and order independently a
     assert.equal(rpcA(PROJECT_RPC.create, { path: external }).length, 2);
     assert.deepEqual(rpcA(PROJECT_RPC.move, { id: extra.id, direction: -1 }).map((row) => row.id), [extra.id, firstA.id]);
     assert.equal(rpcA(PROJECT_RPC.update, { id: firstA.id, name: '이름 변경' })[1].name, '이름 변경');
+    const instructions = '# 작업 규칙\n- Markdown 유지';
+    rpcA(PROJECT_RPC.update, { id: firstA.id, instructions });
+    assert.equal(rpcA(PROJECT_RPC.list).find(row => row.id === firstA.id).instructions, instructions);
+    assert.throws(() => rpcA(PROJECT_RPC.update, { id: firstA.id, instructions: 42 }), WorkspacePathError);
+    rpcA(PROJECT_RPC.update, { id: firstA.id, instructions: ' ' });
+    assert.equal(rpcA(PROJECT_RPC.list).find(row => row.id === firstA.id).instructions, undefined);
     assert.throws(() => rpcB(PROJECT_RPC.remove, { id: firstA.id }), WorkspacePathError);
 
     // A later daemon startup must not resurrect entries from the old local catalog.
@@ -61,7 +67,7 @@ test('daemon project RPC persists empty projects, CRUD and order independently a
     assert.deepEqual(rpcA(PROJECT_RPC.remove, { id: extra.id }).map((row) => row.id), [firstA.id]);
     assert.equal(fs.statSync(external).isDirectory(), true);
     assert.equal(rpcB(PROJECT_RPC.list)[0].name, 'common');
-    assert.equal(events.length, 4);
+    assert.equal(events.length, 6);
     assert.ok(events.every(({ topic }) => topic === PROJECTS_CHANGED));
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });

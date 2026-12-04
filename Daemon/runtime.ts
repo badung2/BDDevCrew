@@ -104,11 +104,12 @@ export async function createRuntime(publish: Publish) {
         latestAssistantResponseAt: completed ? Date.now() : undefined, currentContext: 0, model: '',
       });
     } catch (error) { console.warn('프로젝트 세션 색인 갱신 실패', error instanceof Error ? error.name : 'Error'); }
-  });
+  }, tabSessionId => orchestrator.hasActiveSubagentsForTab(tabSessionId));
   methods.set('daemon:work.turns', turns.list);
   registerFileExplorer((method, handler) => methods.set(method, handler));
   const orchestrator = createSubagentOrchestrator({
     store: workflowStore,
+    getProjectInstructions: projects.getInstructions,
     publish,
     getAdapter: (adapterId) => projectHistoryProviders.get(adapterId),
     resolveCrewPlugins: (agent) => resolveCrewPluginsForAgent(agent, crewPluginStore),
@@ -234,13 +235,14 @@ export async function createRuntime(publish: Publish) {
             const exploreAgent = allAgents.find((a) => a.id === 'explore');
             const exploreAvailable = Boolean(exploreAgent?.enabled && exploreAgent.harnessId && exploreAgent.model);
             const workflow = workflowStore.getWorkflow(wfId) || workflowStore.getWorkflow('default');
+            const projectInstructions = typeof p.projectId === 'string' ? projects.getInstructions(p.projectId) : undefined;
             const systemPromptAppend = [composeLeadWorkflowPrompt({
               workflow,
               leadAgent: allAgents.find((a) => a.kind === 'lead') || null,
               orchestrationMode: orchMode,
               availableSubagents,
               exploreAvailable,
-            }), botPrompt].filter(Boolean).join('\n\n');
+            }), botPrompt, projectInstructions?.trim() ? `[프로젝트 지침]\n${projectInstructions}` : undefined].filter(Boolean).join('\n\n');
             const nextSettings = { workflowId: wfId, orchestrationMode: orchMode };
             const previous = leadTurnSettings.get(parent);
             const changed = !p[completionNotification] && previous && (previous.workflowId !== wfId || previous.orchestrationMode !== orchMode);
@@ -259,6 +261,7 @@ export async function createRuntime(publish: Publish) {
               conversationId,
               parentSessionId: parent,
               projectId: prefKey,
+              projectInstructions,
               ...nextSettings,
               cwd: typeof p.cwd === 'string' ? p.cwd : process.cwd(),
               model: typeof p.model === 'string' ? p.model : 'default',

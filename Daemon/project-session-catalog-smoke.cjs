@@ -39,15 +39,18 @@ test('registered paths import native provider records before limits and retain m
     const catalogFile = path.join(sandbox, 'project-store', 'projects.json');
     for (const p of [nested, sibling, cli, claudeProject]) fs.mkdirSync(p, { recursive: true });
 
+    const staleId = randomUUID();
     const agyId = randomUUID(), nestedId = randomUUID(), outsideAgy = randomUUID();
     const agyDb = path.join(cli, 'conversation_summaries.db');
     const db = new DatabaseSync(agyDb);
     db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT,title TEXT,preview TEXT,workspace_uris TEXT,last_modified_time TEXT,last_user_input_time TEXT,parent_conversation_id TEXT,nesting_depth INTEGER,killed INTEGER,source TEXT,project_id TEXT)');
     const ins = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    const dated = (seconds) => new Date(1700000000000 + seconds * 1000).toISOString();
+    const fixtureEpoch = Date.now() - 60 * 60 * 1000;
+    const dated = (seconds) => new Date(fixtureEpoch + seconds * 1000).toISOString();
     for (const [id, title, dir, secs] of [[agyId, 'Native AGY', etc, 350], [nestedId, 'Nested AGY', nested, 250], [outsideAgy, 'Outside AGY', sibling, 400]]) {
       ins.run(id, title, title, JSON.stringify([pathToFileURL(dir).href]), dated(secs + 60), dated(secs), '', 0, 0, '', 'default-cli-project');
     }
+    ins.run(staleId, 'Recent response, old request', '', JSON.stringify([pathToFileURL(etc).href]), dated(500), dated(-4 * 86400), '', 0, 0, '', 'default-cli-project');
     db.close();
 
     const claudeId = randomUUID(), claudePath = path.join(claudeProject, claudeId + '.jsonl');
@@ -101,6 +104,9 @@ test('registered paths import native provider records before limits and retain m
     const [project] = call('create', { path: etc, name: 'ETC' });
     const rows = await call('sessions', { projectId: project.id });
     assert.deepEqual(rows.map((x) => x.conversationId), [agyId, claudeId, nestedId, codexId]);
+    const sessionDb = new DatabaseSync(catalogFile + '.sessions.sqlite');
+    assert.equal(sessionDb.prepare('SELECT 1 FROM session_index WHERE id = ?').get(staleId), undefined);
+    sessionDb.close();
     assert.equal(rows[1].title, '반갑');
     assert.ok(rows.every((r) => r.projectId === project.id));
     assert.equal(rows[3].latestAssistantResponseAt, Date.parse(dated(201)) + 321);

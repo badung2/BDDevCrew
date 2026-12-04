@@ -1,3 +1,4 @@
+import { TurnScrollRail } from './TurnScrollRail';
 import { ContextDetailModal } from './ContextDetailModal';
 import { ContextEfficiencyBanner } from './ContextEfficiencyBanner';
 import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
@@ -77,6 +78,7 @@ import {
   CHAT_REMOTE_FILES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_UPLOAD_BYTES, type MentionFileEntry,
 } from '../../shared/chatRemoteFiles';
 import { RemoteDirectoryPicker } from '../../remote/RemoteDirectoryPicker';
+import { PROJECT_RPC, projectOwnerKey, type ProjectEntry } from '../../shared/projectProtocol';
 import { PROJECT_FILES_PANE } from '../pane-project-files';
 import { uploadChatFile } from './remoteUploads';
 
@@ -218,7 +220,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   }, [draftStorageKey, input]);
   const [authCode, setAuthCode] = useState('');
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
-  const [remotePicker, setRemotePicker] = useState<'cwd' | 'dir' | 'file' | null>(null);
+  const [remotePicker, setRemotePicker] = useState<'dir' | 'file' | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [fileStatus, setFileStatus] = useState('');
   const uploadRef = useRef<AbortController | null>(null);
@@ -318,8 +320,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
-  const smoothScrollRafRef = useRef<number | null>(null);
-  const programmaticScrollUntilRef = useRef(0);
+  const bottomRafRef = useRef<number | null>(null);
+  const pendingTurnRef = useRef<{ sessionId: string; id: string } | null>(null);
+  const userTurns = useMemo(() => messages.flatMap((message) => message.role === 'user' ? [{ id: message.id, text: message.text }] : []), [messages]);
   const lastScrollTopRef = useRef(0);
   const scrollAnchorMsgCountRef = useRef(0);
   const [scrollAway, setScrollAway] = useState<{ active: boolean; newMessages: number; belowLines: number }>({ active: false, newMessages: 0, belowLines: 0 });
@@ -364,46 +367,26 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     };
   }, [ctx.bus, groupId, tab.id, updateState]);
 
-  const cancelSmoothScroll = useCallback(() => {
-    if (smoothScrollRafRef.current !== null) {
-      cancelAnimationFrame(smoothScrollRafRef.current);
-      smoothScrollRafRef.current = null;
+  const cancelBottomAlignment = useCallback(() => {
+    if (bottomRafRef.current !== null) {
+      cancelAnimationFrame(bottomRafRef.current);
+      bottomRafRef.current = null;
     }
   }, []);
 
-  const smoothScrollToBottom = useCallback((instant = false) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const target = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (instant || Math.abs(target - el.scrollTop) < 2) {
-      cancelSmoothScroll();
-      programmaticScrollUntilRef.current = performance.now() + 140;
-      el.scrollTop = target;
+  const scheduleBottomAlignment = useCallback(() => {
+    if (!stickToBottomRef.current || bottomRafRef.current !== null) return;
+    bottomRafRef.current = requestAnimationFrame(() => {
+      bottomRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el || !stickToBottomRef.current || !el.clientHeight) return;
+      const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
+      // A touch or scrollbar drag can move the viewport before its scroll event.
+      if (el.scrollTop < lastScrollTopRef.current - 0.5 && el.scrollTop < bottom - 1) return;
+      if (Math.abs(el.scrollTop - bottom) > 0.5) el.scrollTop = bottom;
       lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-    if (smoothScrollRafRef.current !== null) return;
-    const step = () => {
-      const cur = scrollRef.current;
-      if (!cur || !stickToBottomRef.current) {
-        smoothScrollRafRef.current = null;
-        return;
-      }
-      const goal = Math.max(0, cur.scrollHeight - cur.clientHeight);
-      const diff = goal - cur.scrollTop;
-      programmaticScrollUntilRef.current = performance.now() + 120;
-      if (diff <= 1.2) {
-        cur.scrollTop = goal;
-        lastScrollTopRef.current = cur.scrollTop;
-        smoothScrollRafRef.current = null;
-        return;
-      }
-      cur.scrollTop += Math.max(1.2, diff * 0.24);
-      lastScrollTopRef.current = cur.scrollTop;
-      smoothScrollRafRef.current = requestAnimationFrame(step);
-    };
-    smoothScrollRafRef.current = requestAnimationFrame(step);
-  }, [cancelSmoothScroll]);
+    });
+  }, []);
 
   const updateScrollAway = useCallback((msgCount: number) => {
     const el = scrollRef.current;
@@ -426,15 +409,17 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     const saved = transcriptPositions.get(sessionId);
     const el = scrollRef.current;
     pendingPrependRef.current = null;
+    pendingTurnRef.current = null;
+    lastScrollTopRef.current = el?.scrollTop ?? 0;
     currentWindowStartRef.current = messages[visibleStart]?.id ?? '';
-    cancelSmoothScroll();
+    cancelBottomAlignment();
     restoredSessionRef.current = saved && messages.length > 0 ? sessionId : null;
     stickToBottomRef.current = saved?.stick ?? true;
     initialBottomSettledRef.current = Boolean(restoredSessionRef.current);
     scrollAnchorMsgCountRef.current = saved?.anchorCount ?? 0;
     if (el && restoredSessionRef.current && saved) {
-      programmaticScrollUntilRef.current = performance.now() + 140;
-      el.scrollTop = saved.stick ? el.scrollHeight - el.clientHeight : saved.top;
+      if (saved.stick) scheduleBottomAlignment();
+      else el.scrollTop = saved.top;
       lastScrollTopRef.current = el.scrollTop;
       if (!saved.stick) updateScrollAway(messages.length);
     }
@@ -461,7 +446,6 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       pendingPrependRef.current = null;
       const el = scrollRef.current;
       if (el && pending.sessionId === sessionId) {
-        programmaticScrollUntilRef.current = performance.now() + 140;
         const anchor = pending.anchor;
         if (anchor && el.contains(anchor)) {
           el.scrollTop += anchor.getBoundingClientRect().top - pending.anchorTop;
@@ -476,7 +460,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const loadEarlierMessages = useCallback(() => {
     const el = scrollRef.current;
     if (!el || visibleStart <= 0 || pendingPrependRef.current) return;
-    cancelSmoothScroll();
+    cancelBottomAlignment();
     if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
     stickToBottomRef.current = false;
     const anchor = el.querySelector<HTMLElement>('[data-msg-anchor-id]');
@@ -485,44 +469,75 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       anchor, anchorTop: anchor?.getBoundingClientRect().top ?? 0,
     };
     setMessageWindow({ sessionId, startId: messages[Math.max(0, visibleStart - MESSAGE_PAGE_SIZE)].id });
-  }, [cancelSmoothScroll, messages, sessionId, visibleStart]);
+  }, [cancelBottomAlignment, messages, sessionId, visibleStart]);
+
+  const scrollToTurn = useCallback((id: string) => {
+    const el = scrollRef.current;
+    const anchor = el?.querySelector<HTMLElement>(`[data-msg-anchor-id="${CSS.escape(id)}"]`);
+    if (!el || !anchor) return;
+    el.scrollTop += anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+    lastScrollTopRef.current = el.scrollTop;
+    updateScrollAway(messages.length);
+  }, [messages.length, updateScrollAway]);
+
+  const jumpToTurn = useCallback((id: string) => {
+    const index = messages.findIndex((message) => message.id === id);
+    if (index < 0) return;
+    cancelBottomAlignment();
+    if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
+    stickToBottomRef.current = false;
+    pendingPrependRef.current = null;
+    if (index >= visibleStart) {
+      pendingTurnRef.current = null;
+      scrollToTurn(id);
+    } else {
+      pendingTurnRef.current = { sessionId, id };
+      setMessageWindow({ sessionId, startId: id });
+    }
+  }, [cancelBottomAlignment, messages, scrollToTurn, sessionId, visibleStart]);
+
+  useLayoutEffect(() => {
+    const pending = pendingTurnRef.current;
+    if (pending?.sessionId !== sessionId) return;
+    pendingTurnRef.current = null;
+    scrollToTurn(pending.id);
+  }, [sessionId, visibleStart, scrollToTurn]);
 
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || !el.clientHeight) return;
     const curTop = el.scrollTop;
     const dist = el.scrollHeight - curTop - el.clientHeight;
-    const isProgrammatic = smoothScrollRafRef.current !== null || performance.now() < programmaticScrollUntilRef.current;
-    if (dist < 48) {
+    const moved = curTop - lastScrollTopRef.current;
+    lastScrollTopRef.current = curTop;
+    if (moved < -0.5 && dist > 1) {
+      if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
+      stickToBottomRef.current = false;
+      cancelBottomAlignment();
+      if (curTop < 120) loadEarlierMessages();
+    } else if (moved > 0.5 && dist < 48) {
       stickToBottomRef.current = true;
       scrollAnchorMsgCountRef.current = messages.length;
-      setScrollAway((prev) => (prev.active ? { active: false, newMessages: 0, belowLines: 0 } : prev));
-    } else if (!isProgrammatic && curTop < lastScrollTopRef.current - 2) {
-      if (stickToBottomRef.current) {
-        scrollAnchorMsgCountRef.current = messages.length;
-      }
-      stickToBottomRef.current = false;
-      updateScrollAway(messages.length);
-    } else if (!stickToBottomRef.current) {
-      updateScrollAway(messages.length);
+      scheduleBottomAlignment();
     }
-    if (!isProgrammatic && curTop < lastScrollTopRef.current - 2 && curTop < 120) loadEarlierMessages();
-    lastScrollTopRef.current = curTop;
-  }, [messages.length, updateScrollAway, loadEarlierMessages]);
+    updateScrollAway(messages.length);
+  }, [cancelBottomAlignment, messages.length, updateScrollAway, loadEarlierMessages, scheduleBottomAlignment]);
 
   const handleTranscriptUserScrollIntent = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
     if (e.deltaY < 0) {
+      if (!el || el.scrollHeight <= el.clientHeight + 2) return;
       if (stickToBottomRef.current) {
         scrollAnchorMsgCountRef.current = messages.length;
       }
       stickToBottomRef.current = false;
-      cancelSmoothScroll();
+      cancelBottomAlignment();
       updateScrollAway(messages.length);
-      if (scrollRef.current && scrollRef.current.scrollTop < 120) loadEarlierMessages();
+      if (el.scrollTop < 120) loadEarlierMessages();
     }
-  }, [cancelSmoothScroll, messages.length, updateScrollAway, loadEarlierMessages]);
+  }, [cancelBottomAlignment, messages.length, updateScrollAway, loadEarlierMessages]);
 
-  useEffect(() => () => cancelSmoothScroll(), [cancelSmoothScroll]);
+  useEffect(() => () => cancelBottomAlignment(), [cancelBottomAlignment]);
 
   useEffect(() => {
     if (!restoredSessionRef.current) setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
@@ -559,17 +574,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     if (isInitialHydration || isBulkLoad) {
       initialBottomSettledRef.current = true;
       stickToBottomRef.current = true;
-      smoothScrollToBottom(true);
-      requestAnimationFrame(() => {
-        if (stickToBottomRef.current) smoothScrollToBottom(true);
-        requestAnimationFrame(() => {
-          if (stickToBottomRef.current) smoothScrollToBottom(true);
-        });
-      });
+      scheduleBottomAlignment();
       return;
     }
     if (stickToBottomRef.current) {
-      smoothScrollToBottom();
+      scheduleBottomAlignment();
     } else {
       updateScrollAway(nextCount);
     }
@@ -583,61 +592,28 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     permissionPrompt?.requestId,
     pinnedA2ui?.messageId,
     pinnedSteps?.messageId,
-    smoothScrollToBottom,
+    scheduleBottomAlignment,
     updateScrollAway,
   ]);
 
-  useEffect(() => {
-    const content = transcriptContentRef.current;
-    if (!content || typeof ResizeObserver === 'undefined') return;
-    let prevH = content.getBoundingClientRect().height;
-    const ro = new ResizeObserver((entries) => {
-      const nextH = entries[0]?.contentRect.height ?? prevH;
-      if (Math.abs(nextH - prevH) < 1) return;
-      const grew = nextH > prevH;
-      prevH = nextH;
-      if (grew && stickToBottomRef.current) {
-        smoothScrollToBottom();
-      }
-    });
-    ro.observe(content);
-    return () => ro.disconnect();
-  }, [smoothScrollToBottom]);
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(scheduleBottomAlignment);
+    for (const element of [transcriptContentRef.current, scrollRef.current, footerRef.current]) {
+      if (element) observer.observe(element);
+    }
+    return () => observer.disconnect();
+  }, [scheduleBottomAlignment]);
 
-  useEffect(() => {
-    const footer = footerRef.current;
-    if (!footer || typeof ResizeObserver === 'undefined') return;
-    let prevH = footer.getBoundingClientRect().height;
-    const ro = new ResizeObserver((entries) => {
-      const nextH = entries[0]?.contentRect.height ?? prevH;
-      const deltaH = nextH - prevH;
-      if (Math.abs(deltaH) < 1) return;
-      prevH = nextH;
-      const el = scrollRef.current;
-      if (!el) return;
-      // When bottom dock grows (pinnedSteps / pinnedA2ui / queue), shift scrollTop up by exact deltaH so content is never covered
-      if (stickToBottomRef.current) {
-        programmaticScrollUntilRef.current = performance.now() + 180;
-        el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-        lastScrollTopRef.current = el.scrollTop;
-        requestAnimationFrame(() => {
-          if (stickToBottomRef.current) smoothScrollToBottom(true);
-        });
-      } else if (deltaH > 0) {
-        programmaticScrollUntilRef.current = performance.now() + 140;
-        el.scrollTop = Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + deltaH);
-        lastScrollTopRef.current = el.scrollTop;
-      }
-    });
-    ro.observe(footer);
-    return () => ro.disconnect();
-  }, [smoothScrollToBottom]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Older browsers measure before paint; Chromium sizes the field natively.
+    if (CSS.supports('field-sizing', 'content')) return;
     const ta = textareaRef.current;
     if (!ta) return;
-    ta.style.height = 'auto';
+    const top = ta.scrollTop;
+    ta.style.height = '0px';
     ta.style.height = `${Math.min(160, Math.max(24, ta.scrollHeight))}px`;
+    ta.scrollTop = top;
   }, [input]);
 
   useEffect(() => {
@@ -1018,15 +994,37 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     void refreshModels(false, nextAdapterId);
   };
 
-  const handlePickCwd = async () => {
-    setPlusMenuOpen(false);
-    if (hostId) { setRemotePicker('cwd'); return; }
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [projects, setProjects] = useState<ProjectEntry[] | null>(null);
+  const [projectError, setProjectError] = useState('');
+  const [projectBusy, setProjectBusy] = useState(false);
+  const projectPickerRef = useRef<HTMLDivElement>(null);
+  const catalogHostId = hostId || 'local';
+  useEffect(() => {
+    if (!projectPickerOpen) return;
+    let alive = true;
+    setProjects(null);
+    void ctx.rpc.invoke<ProjectEntry[]>(PROJECT_RPC.list, { hostId: catalogHostId }).then((list) => {
+      if (alive && getDeskKernelBridge()?.env.workspaceHostId === hostId) setProjects(list);
+    }).catch((error: unknown) => { if (alive) setProjectError(error instanceof Error ? error.message : '프로젝트 목록을 불러오지 못했습니다'); });
+    const dismiss = (event: MouseEvent) => { if (!projectPickerRef.current?.contains(event.target as Node)) setProjectPickerOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setProjectPickerOpen(false); };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('keydown', escape);
+    return () => { alive = false; window.removeEventListener('mousedown', dismiss); window.removeEventListener('keydown', escape); };
+  }, [projectPickerOpen, catalogHostId, ctx.rpc, hostId]);
+  const handlePickCwd = () => { setPlusMenuOpen(false); setProjectPickerOpen(true); };
+  const selectProject = async (project: ProjectEntry) => {
+    setProjectBusy(true);
+    setProjectError('');
     try {
-      const dir = await ctx.rpc.invoke<string | null>('pane-chat:pickDirectory');
-      if (dir && dir !== state.cwd) updateState({ cwd: dir, projectLabel: undefined, projectOwnerKey: undefined });
-    } catch {
-      // ignore
-    }
+      const verified = await ctx.rpc.invoke<{ path: string }>(PROJECT_RPC.verify, { hostId: catalogHostId, path: project.path, projectId: project.id });
+      if (getDeskKernelBridge()?.env.workspaceHostId !== hostId) return;
+      updateState({ cwd: verified.path, projectLabel: project.name, projectOwnerKey: projectOwnerKey(catalogHostId, project.id) });
+      setProjectPickerOpen(false);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch (error) { setProjectError(error instanceof Error ? error.message : '프로젝트를 확인하지 못했습니다'); }
+    finally { setProjectBusy(false); }
   };
 
   const handlePickFiles = async () => {
@@ -1165,6 +1163,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     const ta = textareaRef.current;
     const raw = ta?.value ?? input;
     const text = raw.trim();
+    if (!(state.projectOwnerKey || state.projectLabel) && !state.externalSessionId && !state.agyConversationId) {
+      setProjectError('먼저 프로젝트를 설정해 주세요');
+      setProjectPickerOpen(true);
+      return;
+    }
     if (pendingContextAdvice?.fromQueue) {
       continuePendingContextAdvice();
       return;
@@ -1500,7 +1503,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         label: '이 창에 새 채팅 탭 추가',
         icon: <MessageSquare size={13} />,
         shortcut: '⌘N',
-        onSelect: () => addTabToGroup(groupId, 'chat', { cwd: state.cwd, projectLabel: state.projectLabel, projectOwnerKey: state.projectOwnerKey }),
+        onSelect: () => addTabToGroup(groupId, 'chat', { cwd: state.cwd }),
       },
       {
         type: 'item',
@@ -1536,9 +1539,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       return;
     }
     if (stickToBottomRef.current) {
-      smoothScrollToBottom(true);
+      scheduleBottomAlignment();
     }
-  }, [active, smoothScrollToBottom]);
+  }, [active, scheduleBottomAlignment]);
 
   return (
     <ChatPaneActiveContext.Provider value={active}>
@@ -1566,11 +1569,10 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       {active && hostId && remotePicker && (
         <RemoteDirectoryPicker hostId={hostId} invoke={(m, p) => ctx.rpc.invoke(m, p)}
           initialPath={state.cwd || undefined} kind={remotePicker === 'file' ? 'file' : 'directory'}
-          title={remotePicker === 'cwd' ? '서버 작업 폴더' : remotePicker === 'dir' ? '서버에 있는 추가 폴더' : '서버에 있는 첨부 파일'}
+          title={remotePicker === 'dir' ? '서버에 있는 추가 폴더' : '서버에 있는 첨부 파일'}
           onCancel={() => setRemotePicker(null)}
           onChoose={(picked) => {
             if (remotePicker === 'file') addAttachments([picked]);
-            if (remotePicker === 'cwd' && picked !== state.cwd) updateState({ cwd: picked, projectLabel: undefined, projectOwnerKey: undefined });
             if (remotePicker === 'dir' && picked !== state.cwd) {
               const dirs = new Set([...(state.addDirs || []), picked]);
               if (dirs.size <= 12) updateState({ addDirs: [...dirs] });
@@ -1604,6 +1606,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       )}
 
       {/* 중앙 채팅 스크롤 영역 */}
+      <div className="chat-transcript-layout">
+        {userTurns.length >= 2 && (
+          <TurnScrollRail key={sessionId} turns={userTurns} scrollRef={scrollRef}
+            contentRef={transcriptContentRef} visibleStart={visibleStart} onJump={jumpToTurn} />
+        )}
       <div
         ref={scrollRef}
         data-crew-transcript={sessionId}
@@ -1611,7 +1618,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         onScroll={handleTranscriptScroll}
         onWheel={handleTranscriptUserScrollIntent}
         style={{ overflowAnchor: 'none' }}
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scroll-thin"
+        className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden scroll-thin"
       >
         <div ref={transcriptContentRef} className={`${colMaxWidthClass} mx-auto w-full px-6 py-6 space-y-6 min-w-0`}>
           {!adapterAvailable && (
@@ -1704,7 +1711,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               if (m.role === 'user') {
                 const activeBefore = idx > 0 ? findActiveA2uiMessage(messages, idx) : null;
                 const prevAssistantText = activeBefore ? getAssistantA2uiText(activeBefore.message) : undefined;
-                return <div key={m.id} data-msg-anchor-id={m.id}><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
+                return <div key={m.id} data-msg-anchor-id={m.id} data-chat-user-turn><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
               }
               return (
                 <div key={sessionId + ":" + m.id} data-msg-anchor-id={m.id}>
@@ -1745,6 +1752,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             </div>
           )}
         </div>
+      </div>
+
       </div>
 
       {/* 하단 플로팅 영역: 배너 + 동적 위젯 슬롯(chat:above-composer) + 대기 중인 메시지 카드 + 컴포저 */}
@@ -2044,7 +2053,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   stickToBottomRef.current = true;
                   scrollAnchorMsgCountRef.current = messages.length;
                   setScrollAway({ active: false, newMessages: 0, belowLines: 0 });
-                  smoothScrollToBottom(true);
+                  scheduleBottomAlignment();
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer shadow-sm transition-colors hover:bg-[var(--surface)]"
                 style={{
@@ -2503,7 +2512,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   ? '무엇이든 물어보세요, @로 멘션, /로 작업 실행 · Cmd+Enter 전송'
                   : '무엇이든 물어보세요, @로 멘션, /로 작업 실행'
               }
-              className="w-full bg-transparent outline-none resize-none text-[14px] leading-relaxed scroll-thin"
+              className="chat-composer-textarea w-full bg-transparent outline-none resize-none text-[14px] leading-relaxed scroll-thin"
               style={{ color: 'var(--fg)' }}
             />
 
@@ -2672,17 +2681,21 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   />
                 </div>
 
-                {/* 작업 폴더 칩 (PC·모바일 공통 표시) */}
-                <button
-                  type="button"
-                  onClick={() => void handlePickCwd()}
-                  className="inline-flex items-center gap-1 px-1.5 @[430px]:px-2 py-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer text-[11.5px] font-mono truncate max-w-[96px] @[430px]:max-w-[130px] shrink-0"
-                  style={{ color: 'var(--muted)' }}
-                  title={state.cwd}
-                >
-                  <FolderOpen size={12} className="shrink-0" />
-                  <span className="truncate">{state.projectLabel || state.cwd.split(/[\\/]/).pop() || '/'}</span>
-                </button>
+                <div className="relative shrink-0" ref={projectPickerRef}>
+                  <button type="button" onClick={handlePickCwd} aria-expanded={projectPickerOpen} aria-haspopup="dialog"
+                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer text-[11.5px] max-w-[130px]"
+                    style={{ color: 'var(--muted)' }} title={state.projectLabel ? state.cwd : '프로젝트 미지정'}>
+                    <FolderOpen size={12} aria-hidden />
+                    <span className="truncate">{state.projectLabel || '미지정'}</span>
+                  </button>
+                  {active && projectPickerOpen && <div role="dialog" aria-label="프로젝트 선택" className="absolute bottom-full left-0 mb-2 z-50 w-72 max-w-[75vw] rounded-xl border p-2 shadow-xl" style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--fg)' }}>
+                    <div className="px-2 py-1 text-xs font-semibold">프로젝트 선택</div>
+                    {projectError && <p role="alert" className="px-2 py-1 text-xs" style={{ color: 'var(--danger)' }}>{projectError}</p>}
+                    {!projects ? <p className="px-2 py-2 text-xs">불러오는 중...</p> : projects.length === 0 ? <p className="px-2 py-2 text-xs">등록된 프로젝트가 없습니다</p> : <div className="max-h-60 overflow-y-auto">{projects.map(project => <button key={project.id} type="button" disabled={projectBusy} onClick={() => void selectProject(project)} className="w-full text-left px-2 py-2 rounded-lg hover:bg-[var(--surface)] disabled:opacity-50">
+                      <span className="block text-sm truncate">{project.name}</span><span className="block text-xs truncate" style={{ color: 'var(--muted)' }}>{project.path}</span>
+                    </button>)}</div>}
+                  </div>}
+                </div>
 
                 {/* 워크플로우 작업 규칙 · 위임 모드 선택 + ? 기본값 안내 */} 
                 <WorkflowRulePicker projectKey={state.projectOwnerKey || state.cwd || 'default'} />

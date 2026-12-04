@@ -254,7 +254,7 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
       showInOmnibox: true,
       order: 10,
       createDefaultState: (init) => {
-        const state = normalizeChatState(init || {}, ctx);
+        const state = normalizeChatState(init?.projectLabel ? (init || {}) : { ...init, projectOwnerKey: undefined }, ctx);
         const title = typeof init?.title === 'string' && init.title ? init.title : '새 채팅';
         return { title, state };
       },

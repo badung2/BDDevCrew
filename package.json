@@ -1,12 +1,14 @@
 {
   "name": "bddevcrew",
   "productName": "BDDevCrew",
-  "version": "0.1.83",
+  "version": "0.1.84",
   "private": true,
   "license": "MIT",
   "description": "BDDevCrew — Zero-telemetry Electron infinite-split multi-agent desktop workspace for Antigravity (agy), Claude Code, and OpenAI Codex CLI with embedded webviews, PTY terminal, live token HUD, and hot-reloadable Plugin Studio.",
   "main": "dist-electron/bootstrap.cjs",
   "scripts": {
+    "release:patch": "node scripts/release.mjs --patch",
+    "release:full": "node scripts/release.mjs --full",
     "build:electron": "node scripts/build-electron.mjs",
     "build:web": "vite build",
     "build": "npm run build:electron && npm run build:web",

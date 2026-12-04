@@ -1606,7 +1606,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       )}
 
       {/* 중앙 채팅 스크롤 영역 */}
-      <div className="chat-transcript-layout">
+      <div className={`chat-transcript-layout relative${userTurns.length >= 2 ? ' pl-8' : ''}`}>
         {userTurns.length >= 2 && (
           <TurnScrollRail key={sessionId} turns={userTurns} scrollRef={scrollRef}
             contentRef={transcriptContentRef} visibleStart={visibleStart} onJump={jumpToTurn} />

@@ -35,7 +35,7 @@ export const notifyFeedbackClient: ClientPluginModule = {
       if (Object.values(useSubagentStore.getState().runsById).some((run) => isActiveSubagentStatus(run.status) && (
         (tabSessionId && run.parentSessionId === tabSessionId) ||
         (leadConversationId && run.parentConversationId === leadConversationId &&
-          run.parentAdapterId === (leadState?.adapterId ?? hostAdapterId))
+          run.parentAdapterId === hostAdapterId)
       ))) return;
       const cfg = ctx.config.get();
       if (cfg.soundEnabled) {

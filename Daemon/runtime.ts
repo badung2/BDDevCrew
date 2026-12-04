@@ -104,7 +104,7 @@ export async function createRuntime(publish: Publish) {
         latestAssistantResponseAt: completed ? Date.now() : undefined, currentContext: 0, model: '',
       });
     } catch (error) { console.warn('프로젝트 세션 색인 갱신 실패', error instanceof Error ? error.name : 'Error'); }
-  }, tabSessionId => orchestrator.hasActiveSubagentsForTab(tabSessionId));
+  });
   methods.set('daemon:work.turns', turns.list);
   registerFileExplorer((method, handler) => methods.set(method, handler));
   const orchestrator = createSubagentOrchestrator({
@@ -347,6 +347,8 @@ export async function createRuntime(publish: Publish) {
             event = { ...event, tabSessionId: home.tabSessionId };
             payload = event;
           }
+          // Both the adapter-specific and shared completion events need the same guard.
+          if (event.type === 'done') payload = event = orchestrator.annotateDone(event);
           // Commit the accepted notification before replaying early reply events.
           if ('tabSessionId' in event && event.tabSessionId
             && event.type !== 'auth_required' && event.type !== 'auth_cleared'

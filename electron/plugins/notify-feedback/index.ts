@@ -6,6 +6,7 @@ interface AgentDoneEventPayload {
   type?: string;
   tabSessionId?: string;
   error?: string;
+  hasActiveSubagents?: true;
 }
 
 export const notifyFeedbackHost: HostPluginModule = {
@@ -13,7 +14,7 @@ export const notifyFeedbackHost: HostPluginModule = {
     const handleAgentEvent = (env: EventEnvelope<AgentDoneEventPayload>) => {
       const payload = env.payload;
       if (!payload || payload.type !== 'done') return;
-      if (payload.tabSessionId?.startsWith('sub-')) return;
+      if (payload.hasActiveSubagents === true || payload.tabSessionId?.startsWith('sub-')) return;
       if (!ctx.config.getKey('notificationsEnabled')) return;
 
       // Notify only when no app window currently has OS focus

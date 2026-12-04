@@ -359,6 +359,7 @@ async function run() {
       permissionMode: 'full',
       exploreAvailable: true,
     });
+    assert.equal(orch.bindLeadTab('lead-smoke', 'agent-agy', 'ext-lead-main', true), 'lead-smoke');
     orch.registerLeadTurn({
       parentSessionId: 'lead-smoke',
       projectId: 'proj-smoke',
@@ -430,6 +431,10 @@ async function run() {
     assert.equal(dispatched.length, 2);
     assert.equal(dispatched[0].req.isSubagent, true);
     assert.equal(orch.hasActiveSubagents('lead-smoke'), true);
+    const leadDone = { type: 'done', tabSessionId: 'lead-smoke', adapterId: 'agent-agy', exitCode: 0 };
+    assert.equal(orch.annotateDone(leadDone).hasActiveSubagents, true);
+    assert.equal(orch.annotateDone({ ...leadDone, tabSessionId: 'another-lead' }).hasActiveSubagents, undefined);
+    assert.equal(orch.annotateDone({ ...leadDone, adapterId: 'agent-claude' }).hasActiveSubagents, undefined);
     assert.match(dispatched[0].req.systemPromptAppend, /Project smoke instructions/);
     assert.equal(dispatched[0].req.readOnlyGuard, false);
     assert.equal(dispatched[1].req.isSubagent, true);

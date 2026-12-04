@@ -8,6 +8,15 @@ GitHub uses `badung2/BDDevCrew`. A private release requires a read-only, repo-sc
 
 The release must contain `bddevcrew-patch.json`, `bddevcrew-patch.sig`, and `BDDevCrew-app-<version>.zip` under `v<version>`. A newer valid manifest and ZIP are checked before version files are installed. The first portable ZIP is separate. If the Electron runtime or dependencies change, distribute a new portable base ZIP. Patches do not modify the launcher; no automatic rollback is included. Updates only restart portable Crew processes from this install that were running, in addition to opening the requested mode.
 
+## When the daemon stays on an older version
+
+The repository `start_serv.bat` runs `release/portable-current/BDDevCrew.exe`.
+The launcher selects the installed app via `app/current.txt`, not the checkout’s
+`package.json`. If the published patch targets a different baseline than
+`app/baseline.txt`, install the matching full portable ZIP as a unit. Stop the
+old server before replacing `release/portable-current` and keep the old folder
+as a backup. Do not edit `current.txt` or `baseline.txt` to force an update.
+
 ## Windows startup and launcher updates
 
 The portable EXE opens a native progress window when desktop startup takes

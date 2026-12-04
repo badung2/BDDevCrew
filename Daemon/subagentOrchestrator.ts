@@ -382,9 +382,12 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     return [...liveRuns.values()].some(({ record }) => record.parentSessionId === parentSessionId && isActiveSubagentStatus(record.status));
   }
 
-  function hasActiveSubagentsForTab(tabSessionId: string): boolean {
-    const parent = tabs.get(tabSessionId)?.parent;
-    return parent !== undefined && hasActiveSubagents(parent);
+  function annotateDone(event: Extract<AgentEvent, { type: 'done' }>): typeof event {
+    const tab = tabs.get(event.tabSessionId);
+    const departed = [...departingTurns].find(([parent, id]) =>
+      id === event.tabSessionId && leads.get(parent)?.adapterId === event.adapterId)?.[0];
+    const parent = departed ?? (tab?.adapterId === event.adapterId ? tab?.parent : undefined);
+    return parent && hasActiveSubagents(parent) ? { ...event, hasActiveSubagents: true } : event;
   }
 
   function activeCount(): number {
@@ -1542,7 +1545,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     mcpHandler,
     registerLeadTurn,
     hasActiveSubagents,
-    hasActiveSubagentsForTab,
+    annotateDone,
     bindLeadTab,
     detachLeadTab,
     handleAdapterEvent,

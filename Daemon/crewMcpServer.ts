@@ -22,7 +22,7 @@ export interface CrewMcpToolHandler {
 const AGENT_SPAWN_TOOL_DEF = {
   name: 'agent_spawn',
   description:
-    '워크플로우에 정의된 서브에이전트를 지정된 하네스·모델·추론으로 백그라운드 실행합니다. 즉시 task_id와 tag를 반환하며 완료 시 비동기 <task-notification>으로 자동 회신됩니다. 같은 스코프에는 동일 tag를 재사용하세요.',
+    '워크플로우에 정의된 서브에이전트를 지정된 하네스·모델·추론으로 백그라운드 실행합니다. 즉시 task_id와 tag를 반환하며 완료 시 비동기 <task-notification>으로 자동 회신됩니다. 같은 스코프에는 동일 tag를 재사용하세요. barrier_group으로 합류형 병렬 작업의 완료 알림을 묶을 수 있습니다.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -31,6 +31,7 @@ const AGENT_SPAWN_TOOL_DEF = {
       tag: { type: 'string', description: '안정적 작업 스코프 식별자 (생략 시 자동 생성, 같은 작업 재요청 시 동일 tag 재사용)' },
       cwd: { type: 'string', description: '작업 폴더 경로 (기본: 리드 세션 작업 폴더)' },
       context: { type: 'string', description: '추가 문맥' },
+      barrier_group: { type: 'string', description: '같은 리드에서 완료 알림을 모아 보낼 합류 그룹 (생략 시 즉시 알림)' },
       isolation: { type: 'string', enum: ['auto', 'shared', 'worktree'], default: 'auto', description: 'auto(기본): swarm/conductor 또는 병렬 쓰기 워커를 워크트리로 격리. 읽기 전용 및 auto의 releaser·integrator는 shared.' },
     },
     required: ['agent', 'prompt'],
@@ -81,10 +82,11 @@ const AGENT_MANAGE_TOOL_DEF = {
 
 const EXPLORE_TOOL_DEF = {
   name: 'explore',
-  description: '읽기 전용 고속 탐색 에이전트(Explore)를 병렬 호출해 코드베이스 위치와 path:line 근거를 조회합니다.',
+  description: '읽기 전용 고속 탐색 에이전트(Explore)를 병렬 호출해 코드베이스 위치와 path:line 근거를 조회합니다. barrier_group으로 합류형 병렬 탐색의 완료 알림을 묶을 수 있습니다.',
   inputSchema: {
     type: 'object',
     properties: {
+      barrier_group: { type: 'string', description: '같은 리드에서 완료 알림을 모아 보낼 합류 그룹 (생략 시 즉시 알림)' },
       query: { type: 'string', description: '탐색 질의 (어디에 무엇이 있는지 구체적으로 질문)' },
       cwd: { type: 'string', description: '탐색 기준 디렉터리 (기본: 현재 프로젝트)' },
     },

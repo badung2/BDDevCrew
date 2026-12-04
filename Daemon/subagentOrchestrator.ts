@@ -35,12 +35,15 @@ const RUN_NOT_SETTLED = '실행 또는 취소가 아직 완료되지 않았습�
 interface LiveRun {
   record: StoredSubagentRun;
   useSharedCwd?: boolean;
+  barrierGroup?: string;
+  preparingNotification?: boolean;
   lastProgressAt: number;
   currentText: string;
+  lastCompletedText?: string;
   currentThinking: string;
   pendingOrigin: 'lead' | 'user-direct';
   pendingUserInstruction?: string;
-  pendingQueue: Array<{ message: string; origin: 'lead' | 'user-direct' }>;
+  pendingQueue: Array<{ message: string; origin: 'lead' | 'user-direct'; barrierGroup?: string }>;
   pendingApproval: PermissionPrompt | null;
   pendingQuestion: QuestionPrompt | null;
   lastPolicyFingerprint?: string;
@@ -60,7 +63,7 @@ interface LeadContext {
   effort: string;
   mode: ChatMode;
   inTurn: boolean;
-  pendingNotifications: string[];
+  pendingNotifications: Array<{ envelope: string; group?: string }>;
 }
 
 type LeadTurn = Omit<LeadContext, 'inTurn' | 'pendingNotifications'>;
@@ -279,21 +282,39 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     if (runs.length) deps.publish(SUBAGENT_BUS.DELTA, { runs: runs.map((run) => presentRun(run)) });
   }
 
-  function queueLeadNotification(parentSessionId: string, envelope: string): void {
+    function assignGroup(live: LiveRun, group: string | undefined): void {
+      const previous = live.barrierGroup;
+      live.barrierGroup = group;
+      if (previous !== group) releaseBarrier(live.record.parentSessionId, previous);
+    }
+
+  function releaseBarrier(parentSessionId: string, group: string | undefined, force = false): void {
+    if (!group || (!force && [...liveRuns.values()].some((live) =>
+      live.record.parentSessionId === parentSessionId && (
+        (live.barrierGroup === group && (isActiveSubagentStatus(live.record.status) || live.preparingNotification))
+        || live.pendingQueue.some((item) => ('barrierGroup' in item ? item.barrierGroup : live.barrierGroup) === group)
+      )))) return;
+    for (const item of leads.get(parentSessionId)?.pendingNotifications ?? []) {
+      if (item.group === group) item.group = undefined;
+    }
+    void flushLeadNotifications(parentSessionId);
+  }
+
+  function queueLeadNotification(parentSessionId: string, envelope: string, group?: string, urgent = false): void {
     const lead = leads.get(parentSessionId);
     if (!lead) return;
-    lead.pendingNotifications.push(envelope);
-    if (!lead.inTurn) {
-      void flushLeadNotifications(parentSessionId);
-    }
+    lead.pendingNotifications.push({ envelope, group });
+    if (group) releaseBarrier(parentSessionId, group, urgent);
+    else void flushLeadNotifications(parentSessionId);
   }
 
   async function flushLeadNotifications(parentSessionId: string): Promise<void> {
     const lead = leads.get(parentSessionId);
     if (!lead || owners.get(parentSessionId) !== lead.tabSessionId || lead.inTurn
       || notificationSends.has(parentSessionId) || lead.pendingNotifications.length === 0) return;
-    const batchSize = lead.pendingNotifications.length;
-    const combined = lead.pendingNotifications.slice(0, batchSize).join('\n\n');
+    const batch = new Set(lead.pendingNotifications.filter((item) => !item.group));
+    if (!batch.size) return;
+    const combined = [...batch].map((item) => item.envelope).join('\n\n');
     const sentTab = lead.tabSessionId;
     const createdAt = Date.now();
     notificationSends.add(parentSessionId);
@@ -324,7 +345,9 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       return;
     }
     notificationSends.delete(parentSessionId);
-    lead.pendingNotifications.splice(0, batchSize);
+    for (let i = lead.pendingNotifications.length - 1; i >= 0; i--) {
+      if (batch.has(lead.pendingNotifications[i])) lead.pendingNotifications.splice(i, 1);
+    }
     const visibleTab = owners.get(parentSessionId);
     try {
       if (visibleTab) deps.publish(AGENT_BUS.EVENT, {
@@ -455,18 +478,25 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     return result;
   }
 
-  function notifyWorktreeCompletion(live: LiveRun, envelope: string, continueTurn?: () => void): void {
+  function notifyWorktreeCompletion(live: LiveRun, envelope: string, continueTurn?: () => void, urgent = false, alreadyNotified = false): void {
     const run = live.record;
+    const group = live.barrierGroup;
+    if (urgent && !alreadyNotified) queueLeadNotification(run.parentSessionId, envelope, group, true);
+    live.preparingNotification = Boolean(group) && !urgent;
+    const notify = (text: string) => {
+      live.preparingNotification = false;
+      if (!urgent) queueLeadNotification(run.parentSessionId, text, group);
+    };
     const pendingDiff = worktreeDiffs.get(run.id);
     if (pendingDiff) {
       const finish = () => {
-        if (liveRuns.get(run.id) === live) notifyWorktreeCompletion(live, envelope, continueTurn);
+        if (liveRuns.get(run.id) === live) notifyWorktreeCompletion(live, envelope, continueTurn, urgent, urgent);
       };
       void pendingDiff.then(finish, finish);
       return;
     }
     if (!run.worktreePath || !run.worktreeBranch || live.useSharedCwd || run.permissionMode === 'plan' || worktreeBusy.has(run.id) || isCancellationPending(run.id)) {
-      queueLeadNotification(run.parentSessionId, envelope);
+      notify(envelope);
       continueTurn?.();
       return;
     }
@@ -493,7 +523,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         worktreeBusy.delete(run.id);
       }
       if (liveRuns.get(run.id) !== live) return;
-      queueLeadNotification(run.parentSessionId, envelope.replace(/<\/task-notification>$/, () => detail + '\n</task-notification>'));
+      notify(envelope.replace(/<\/task-notification>$/, () => detail + '\n</task-notification>'));
       continueTurn?.();
     })();
   }
@@ -610,10 +640,11 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         '<status>failed</status>',
         `<summary>${live.record.failureReason}</summary>`,
         '</task-notification>',
-    ].join('\n'));
+    ].join('\n'), undefined, true);
   }
 
-  async function spawnOrSend(ctx: CrewMcpSessionContext, args: Record<string, unknown>, isSend: boolean): Promise<string> {
+  async function spawnOrSend(ctx: CrewMcpSessionContext, args: Record<string, unknown> & { barrier_group?: unknown }, isSend: boolean): Promise<string> {
+    const group = !isSend && typeof args.barrier_group === 'string' ? args.barrier_group.trim() || undefined : undefined;
     const rawPrompt = String(args.prompt || args.message || '').trim();
     const extraCtx = typeof args.context === 'string' && args.context.trim() ? `\n\n[추가 문맥]\n${args.context.trim()}` : '';
     const fullPrompt = rawPrompt + extraCtx;
@@ -673,6 +704,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         if (permissionRank(refreshedPerm.mode) < permissionRank(prevMode) || policyChanged) {
           if (!(await cancelRun(existingLive.record.id)).ok) return JSON.stringify({ ok: false, error: RUN_NOT_SETTLED });
           existingLive.record.permissionMode = refreshedPerm.mode;
+          if (!isSend) assignGroup(existingLive, group);
           void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
           return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'restarted', ...isolationResult() });
         }
@@ -699,15 +731,17 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           }));
           if (!steerRes || steerRes.ok) {
             existingLive.record.permissionMode = refreshedPerm.mode;
+            if (!isSend) assignGroup(existingLive, group);
             return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'steered', ...isolationResult() });
           }
           if (!isActiveSubagentStatus(existingLive.record.status)) {
             existingLive.record.permissionMode = refreshedPerm.mode;
+            if (!isSend) assignGroup(existingLive, group);
             void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
             return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'resumed', ...isolationResult() });
           }
         }
-        existingLive.pendingQueue.push({ message: fullPrompt, origin: 'lead' });
+        existingLive.pendingQueue.push({ message: fullPrompt, origin: 'lead', ...(!isSend ? { barrierGroup: group } : {}) });
         return JSON.stringify({ ok: true, task_id: existingLive.record.id, tag: existingLive.record.tag, status: 'queued', queueDepth: existingLive.pendingQueue.length, ...isolationResult() });
       }
       const id = existingLive.record.id;
@@ -720,6 +754,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
         worktreeBusy.delete(id);
       }
       existingLive.record.permissionMode = refreshedPerm.mode;
+      if (!isSend) assignGroup(existingLive, group);
       void dispatchSubagentTurn(existingLive, fullPrompt, 'lead');
       return JSON.stringify({ ok: true, task_id: id, tag: existingLive.record.tag, status: 'resumed', ...spawnIsolation(existingLive), warning });
     }
@@ -790,6 +825,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       }
       reusableLive.record.briefSummary = rawPrompt.slice(0, 260);
       reusableLive.record.reuseCount = (reusableLive.record.reuseCount || 0) + 1;
+      assignGroup(reusableLive, group);
       void dispatchSubagentTurn(reusableLive, REUSED_TASK_HEADER + fullPrompt, 'lead');
       return JSON.stringify({
         ok: true,
@@ -842,6 +878,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     };
     const live: LiveRun = {
       record,
+      barrierGroup: group,
       lastProgressAt: now,
       currentText: '',
       currentThinking: '',
@@ -858,6 +895,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       warning = await prepareSpawnWorktree(ctx, live, args.isolation, readOnlyGuard);
     } catch (error) {
       liveRuns.delete(runId);
+      releaseBarrier(ctx.parentSessionId, group);
       return JSON.stringify({ ok: false, error: errorText(error) });
     } finally {
       worktreeBusy.delete(runId);
@@ -979,11 +1017,14 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       if (action === 'read') {
         if (!target) return '대상을 찾지 못했습니다.';
         const live = liveRuns.get(target.id);
-        return live?.currentText || target.resultSummary || '(출력 결과 없음)';
+        const text = isActiveSubagentStatus(target.status)
+          ? live?.currentText || live?.lastCompletedText
+          : live?.lastCompletedText || live?.currentText;
+        return text || target.resultSummary || '(출력 결과 없음)';
       }
       if (action === 'cancel' || action === 'close') {
         if (!target) return '대상을 찾지 못했습니다.';
-        if (action === 'cancel') {
+        if (action === 'cancel' || (liveRuns.get(target.id)?.barrierGroup && isActiveSubagentStatus(target.status))) {
           const result = await cancelRun(target.id);
           if (!result.ok) return JSON.stringify({ ok: false, error: result.error ?? RUN_NOT_SETTLED });
         }
@@ -992,6 +1033,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           if (live && !isActiveSubagentStatus(live.record.status)) {
             live.record.status = 'done';
             persistAndPublish(live, true);
+            releaseBarrier(live.record.parentSessionId, live.barrierGroup);
           }
         }
         return JSON.stringify({ ok: true, task_id: target.id, tag: target.tag, action });
@@ -1011,7 +1053,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     async handleExploreTool(ctx, args) {
       const query = String(args.query || '').trim();
       if (!query) return '오류: 탐색 질의(query)를 입력해 주세요.';
-      return spawnOrSend(ctx, { type: 'spawn', agent: 'explore', prompt: query, cwd: args.cwd }, false);
+      return spawnOrSend(ctx, { type: 'spawn', agent: 'explore', prompt: query, cwd: args.cwd, barrier_group: args.barrier_group }, false);
     },
   };
 
@@ -1046,7 +1088,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const live = liveRuns.get(runId);
     if (!live) return { ok: false };
     if (worktreeBusy.has(runId)) return { ok: false };
-    live.pendingQueue.length = 0;
+    const queued = live.pendingQueue.splice(0);
+    for (const item of queued) releaseBarrier(live.record.parentSessionId, item.barrierGroup);
     live.pendingApproval = null;
     live.pendingQuestion = null;
     try { await cancelAdapterTurn(live); }
@@ -1056,6 +1099,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     live.record.stage = 'cancelled';
     live.record.endedAt = Date.now();
     persistAndPublish(live, true);
+    releaseBarrier(live.record.parentSessionId, live.barrierGroup);
     publishApproval({ runId, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
     return { ok: true };
   }
@@ -1340,12 +1384,16 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       if (ev.error) live.record.failureReason = ev.error;
       live.record.endedAt = Date.now();
       const summary = live.currentText.trim() || ev.error || '(완료)';
+      live.lastCompletedText = live.currentText || summary;
       live.record.resultSummary = summary.slice(0, 4000);
       persistAndPublish(live, true);
       publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
 
       // Build async <task-notification> for Lead (special user-direct attribution when user intervened!)
       const isUserDirect = live.pendingOrigin === 'user-direct';
+      const result = summary.length <= 1200
+        ? `<result>${summary}</result>`
+        : `<result truncated="true" total_chars="${summary.length}">${summary.slice(0, 500)}\n... [truncated: ${summary.length} chars total; 필요 시 agent_manage(action: "read", task_id: "${sid}")로 전문 조회]</result>`;
       const envelope = isUserDirect
         ? [
             '<task-notification origin="user-direct">',
@@ -1355,7 +1403,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             `<status>${live.record.status}</status>`,
             `<user-instruction>${(live.pendingUserInstruction || '').slice(0, 600)}</user-instruction>`,
             '<note>사용자가 이 서브에이전트에게 직접 추가 지시를 내려 반영 완료했습니다. 이는 사용자의 명시적 추가 요구사항이므로, 이후 판단과 Reviewer 검수 브리프의 정당한 기준(User Criteria)에 반드시 포함하세요.</note>',
-            `<result>${summary.slice(0, 3000)}</result>`,
+            result,
             '</task-notification>',
           ].join('\n')
         : [
@@ -1364,14 +1412,21 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
             `<tag>${live.record.tag}</tag>`,
             `<agent>${live.record.agentId}</agent>`,
             `<status>${live.record.status}</status>`,
-            `<result>${summary.slice(0, 3000)}</result>`,
+            result,
             '</task-notification>',
           ].join('\n');
       // Keep the checkout between queued turns; inspect again and clean after the final turn.
-      const next = wasCancelled ? undefined : live.pendingQueue.shift();
+      const next = wasCancelled ? undefined : live.pendingQueue[0];
+      if (wasCancelled) {
+        const queued = live.pendingQueue.splice(0);
+        for (const item of queued) releaseBarrier(live.record.parentSessionId, item.barrierGroup);
+      }
       notifyWorktreeCompletion(live, envelope, next && (() => {
+        if (live.pendingQueue[0] !== next) return;
+        live.pendingQueue.shift();
+        if ('barrierGroup' in next) assignGroup(live, next.barrierGroup);
         void dispatchSubagentTurn(live, next.message, next.origin, next.origin === 'user-direct' ? next.message : undefined);
-      }));
+      }), isUserDirect || Boolean(ev.error) || summary.startsWith('Status: blocked'));
       return true;
     }
     return true;
@@ -1396,7 +1451,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
           '<status>failed</status>',
           '<summary>stalled: 장시간 진행 응답이 없어 워치독이 서브에이전트 턴 취소를 요청했습니다.</summary>',
           '</task-notification>',
-        ].join('\n'));
+        ].join('\n'), live.barrierGroup, true);
       }
     }
   }, WATCHDOG_INTERVAL_MS);

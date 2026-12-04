@@ -206,18 +206,20 @@ async function worktreeFixture(t, orchestrationMode, cancelTurn = async () => {}
   mcp = m.createCrewMcpServer(orch.mcpHandler, sandbox);
   await mcp.start();
   const { url, token } = mcp.issueSessionToken(ctx);
-  async function tool(name, args) {
+  async function tool(name, args, raw = false) {
     const response = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
     const { result } = await response.json();
     assert.ok(!result.isError, result.content[0].text);
-    return JSON.parse(result.content[0].text);
+    return raw ? result.content[0].text : JSON.parse(result.content[0].text);
   }
   return {
     repo, sandbox, store, sent, notifications,
     spawn: (agent, tag, options) => tool('agent_spawn', { agent, tag, prompt: 'Test worktree', ...options }),
+    read: task_id => tool('agent_manage', { action: 'read', task_id }, true),
     manage: (action, task_id, options) => tool('agent_manage', { action, task_id, ...options }),
     done(run, error) { orch.handleAdapterEvent({ type: 'done', tabSessionId: run.task_id, adapterId: 'agent-codex', exitCode: error ? 1 : 0, error }); },
+    text(run, delta) { orch.handleAdapterEvent({ type: 'text_delta', tabSessionId: run.task_id, adapterId: 'agent-codex', delta }); },
     stall() {
       const future = Date.now() + 60 * 60_000;
       const clock = t.mock.method(Date, 'now', () => future);
@@ -449,4 +451,100 @@ test('merge conflicts preserve the worktree; cleanup can force discard or remove
   assert.equal((await f.manage('status', retained.task_id)).worktreeMerged, true);
   assert.equal((await f.manage('cleanup', retained.task_id)).cleaned, 1);
   assert.equal(fs.existsSync(retained.worktreePath), false);
+});
+
+
+test('lead notifications inline 1200 chars and preview only the first 500 of longer results', async t => {
+  const f = await worktreeFixture(t, 'swarm');
+  const short = await f.spawn('reviewer', 'short');
+  const inline = 's'.repeat(1200);
+  f.text(short, inline);
+  assert.ok((await f.complete(short)).includes('<result>' + inline + '</result>'));
+
+  const long = await f.spawn('reviewer', 'long');
+  const preview = 'p'.repeat(500);
+  const full = preview + 'x'.repeat(4000);
+  f.text(long, full);
+  const message = await f.complete(long);
+  assert.ok(message.includes('<result truncated="true" total_chars="4500">' + preview + '\n... [truncated: 4500 chars total; 필요 시 agent_manage(action: "read", task_id: "' + long.task_id + '")로 전문 조회]</result>'));
+  assert.equal(f.store.getSubagentRun(long.task_id).resultSummary, full.slice(0, 4000));
+});
+
+test('barrier holds its own completions while immediate tasks wake the lead separately', async t => {
+  const f = await worktreeFixture(t, 'swarm');
+  const a = await f.spawn('reviewer', 'a', { barrier_group: 'join' });
+  const b = await f.spawn('reviewer', 'b', { barrier_group: 'join' });
+  f.done(a);
+  assert.equal(f.notifications.length, 0);
+  const independent = await f.spawn('reviewer', 'independent');
+  assert.ok(!(await f.complete(independent)).includes(a.task_id));
+  const batch = await f.complete(b);
+  assert.ok(batch.includes(a.task_id) && batch.includes(b.task_id));
+  assert.equal(f.notifications.length, 2);
+});
+
+for (const terminal of ['cancel', 'close', 'error', 'blocked']) {
+  test('barrier releases held completions on ' + terminal, async t => {
+    const f = await worktreeFixture(t, 'swarm');
+    const a = await f.spawn('reviewer', 'a', { barrier_group: 'join' });
+    const b = await f.spawn('reviewer', 'b', { barrier_group: 'join' });
+    const urgent = terminal === 'error' || terminal === 'blocked';
+    if (urgent) await f.spawn('reviewer', 'still-running', { barrier_group: 'join' });
+    f.done(a);
+    assert.equal(f.notifications.length, 0);
+    if (terminal === 'error') f.done(b, 'failed');
+    else if (terminal === 'blocked') { f.text(b, 'Status: blocked'); f.done(b); }
+    else assert.equal((await f.manage(terminal, b.task_id)).ok, true);
+    assert.equal(f.notifications.length, 1);
+    assert.ok(f.notifications[0].includes(a.task_id));
+    if (urgent) assert.ok(f.notifications[0].includes(b.task_id));
+  });
+}
+
+
+test('same-tag queued spawn without a group clears it only when the next turn starts', async t => {
+  const f = await worktreeFixture(t, 'swarm');
+  const a = await f.spawn('reviewer', 'a', { barrier_group: 'join' });
+  const b = await f.spawn('reviewer', 'b', { barrier_group: 'join' });
+  const queued = await f.spawn('reviewer', 'a');
+  assert.equal(queued.task_id, a.task_id);
+  assert.equal(queued.status, 'queued');
+  f.text(a, 'first grouped turn');
+  f.done(a);
+  assert.equal(f.notifications.length, 0);
+  f.text(a, 'second immediate turn');
+  const notification = await f.complete(a, 'second immediate turn');
+  assert.ok(!notification.includes('first grouped turn'));
+  assert.ok((await f.complete(b)).includes('first grouped turn'));
+});
+
+test('read retains the full last completed result when the next turn has not streamed text', async t => {
+  const f = await worktreeFixture(t, 'swarm');
+  const run = await f.spawn('reviewer', 'read-full');
+  const full = 'r'.repeat(4500);
+  f.text(run, full);
+  assert.match(await f.complete(run), /truncated="true"/);
+  assert.equal(await f.read(run.task_id), full);
+  const resumed = await f.spawn('reviewer', 'read-full');
+  assert.equal(resumed.task_id, run.task_id);
+  assert.equal(resumed.status, 'resumed');
+  assert.equal(await f.read(run.task_id), full);
+  f.text(run, 'new output');
+  assert.equal(await f.read(run.task_id), 'new output');
+});
+
+
+test('a same-group queued turn keeps the barrier closed until both turns complete', async t => {
+  const f = await worktreeFixture(t, 'swarm');
+  const run = await f.spawn('reviewer', 'queued-join', { barrier_group: 'join' });
+  const queued = await f.spawn('reviewer', 'queued-join', { barrier_group: 'join' });
+  assert.equal(queued.task_id, run.task_id);
+  assert.equal(queued.status, 'queued');
+  f.text(run, 'first joined turn');
+  f.done(run);
+  assert.equal(f.notifications.length, 0);
+  f.text(run, 'second joined turn');
+  const batch = await f.complete(run, 'second joined turn');
+  assert.ok(batch.includes('first joined turn'));
+  assert.equal(f.notifications.length, 1);
 });

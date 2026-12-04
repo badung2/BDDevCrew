@@ -1,3 +1,4 @@
+import { agyTurnId } from '../../../src/shared/agyTurnKey';
 import { checkDangerousCommand, crewSkillPrompt, shellCommandText } from '../dangerousCommandGuard';
 import {
   DEFAULT_COMMAND_GUARD_CONFIG,
@@ -34,6 +35,7 @@ import { AgyQuotaService, buildAgySpawnEnv, resolveAgyBinary } from './quota';
 import { prepareAgySubagentConfig, type SubagentAssets } from '../subagentIsolation';
 import {
   analyzeSingleSession,
+  countAgyTranscriptTurns,
   readTailMetrics,
   registerOwnSession,
   resolveTranscriptPath,
@@ -233,6 +235,7 @@ interface TabSessionBinding {
   acpMode: string;
   inTurn: boolean;
   turnToken: number;
+  providerTurnId?: string;
   activePromptPromise: Promise<void> | null;
   verificationCandidate?: string;
   cancelledByUser: boolean;
@@ -265,6 +268,7 @@ export class AgyPluginBridge {
   private daemons = new Map<DaemonKey, AcpDaemon>();
   private tabBindings = new Map<string, TabSessionBinding>();
   private sessionToTab = new Map<string, string>();
+  private nextTurnOrdinal = new Map<string, number>();
   private pendingPermissions = new Map<string, PendingPermission>();
   private oneShotProcs = new Map<string, ChildProcess>();
   private sessionWatchers = new Map<string, () => void>();
@@ -601,10 +605,11 @@ export class AgyPluginBridge {
         binding.addDirsKey === addDirsKey && binding.guardKey === guardKey
     );
 
+    let newConversation = false;
     if (!canReuseBinding || !binding) {
       const previousTab = req.agyConversationId ? this.sessionToTab.get(req.agyConversationId) : undefined;
       const previousBinding = previousTab ? this.tabBindings.get(previousTab) : undefined;
-      if (previousBinding?.inTurn) return { ok: false, error: '이 Antigravity 대화에서 응답이 진행 중입니다.' };
+      if (previousBinding?.inTurn || previousBinding?.activePromptPromise) return { ok: false, error: '이 Antigravity 대화에서 응답이 진행 중입니다.' };
       let sessionId: string | null = null;
       let resumedModels: AgyModelOption[] | null = null;
       const orchestratorMcp = !req.isSubagent && req.crewMcpBridgePath && req.crewMcpUrl && crewMcpToken
@@ -698,6 +703,7 @@ export class AgyPluginBridge {
             })) as Record<string, unknown>;
           }
           sessionId = typeof res?.sessionId === 'string' ? res.sessionId : '';
+          newConversation = true;
           resumedModels = this.extractAvailableModels(res);
         } catch (err) {
           if (isAuthRequiredError(err)) {
@@ -724,8 +730,10 @@ export class AgyPluginBridge {
         this.cachedModels = { items: resumedModels, fetchedAt: Date.now() };
       }
 
-      if (binding && this.sessionToTab.get(binding.sessionId) === req.tabSessionId) this.sessionToTab.delete(binding.sessionId);
       const oldTab = this.sessionToTab.get(sessionId);
+      const incumbent = oldTab ? this.tabBindings.get(oldTab) : undefined;
+      if (incumbent?.inTurn || incumbent?.activePromptPromise) return { ok: false, error: '이 Antigravity 대화에서 응답이 진행 중입니다.' };
+      if (binding && this.sessionToTab.get(binding.sessionId) === req.tabSessionId) this.sessionToTab.delete(binding.sessionId);
       if (oldTab && oldTab !== req.tabSessionId) {
         this.tabBindings.delete(oldTab);
         this.cancelPendingPermissionsForTab(oldTab);
@@ -773,7 +781,7 @@ export class AgyPluginBridge {
       }
     }
 
-    // Wait briefly for any previously cancelled in-flight `session/prompt` to settle on ACP before starting the new turn
+    // ACP updates are scoped to the session, not the prompt. Never overlap two prompts.
     if (binding.activePromptPromise) {
       if (!binding.cancelledByUser) {
         binding.cancelledByUser = true;
@@ -785,6 +793,8 @@ export class AgyPluginBridge {
       ]);
     }
 
+    if (binding.activePromptPromise || binding.inTurn) return { ok: false, error: '이 Antigravity 대화에서 응답이 진행 중입니다.' };
+    binding.providerTurnId = undefined;
     const myTurnToken = binding.turnToken + 1;
     binding.turnToken = myTurnToken;
     binding.mode = effectiveMode;
@@ -815,19 +825,36 @@ export class AgyPluginBridge {
         });
         binding.acpMode = desiredAcpMode;
       } catch {
-        if (effectiveMode === 'turbo' || req.readOnlyGuard || hasGuardBlocks) {
+        if (daemon.closed || effectiveMode === 'turbo' || req.readOnlyGuard || hasGuardBlocks) {
           binding.inTurn = false;
           return { ok: false, error: 'Antigravity could not enable host-mediated approval.' };
         }
       }
     }
 
-    // Build native multimodal prompt content blocks
+    if (daemon.closed || !binding.inTurn) return { ok: false, error: 'Antigravity ACP 연결이 종료되었습니다.' };
+
     const contentBlocks = this.buildPromptBlocks(trimmed, req.images);
+    // Reserve the next input boundary even if the preceding prompt is not on disk yet.
+    const ordinal = newConversation ? 0 : Math.max(
+      countAgyTranscriptTurns(binding.sessionId), this.nextTurnOrdinal.get(binding.sessionId) ?? 0,
+    );
+    this.nextTurnOrdinal.set(binding.sessionId, ordinal + 1);
+    const providerTurnId = agyTurnId(ordinal);
+    binding.providerTurnId = providerTurnId;
+    this.emit({ type: 'turn_start', tabSessionId: binding.tabSessionId, providerTurnId });
 
     // Fire `session/prompt` asynchronously — return `{ ok: true }` right away so UI streams live!
     const activeBinding = binding;
     const requestedAt = Math.floor(Date.now() / 1000) * 1000;
+    const releaseUnrecordedTurn = () => {
+      if (activeBinding.turnToken !== myTurnToken || activeBinding.inTurn ||
+          this.nextTurnOrdinal.get(activeBinding.sessionId) !== ordinal + 1) return false;
+      const recorded = countAgyTranscriptTurns(activeBinding.sessionId);
+      if (recorded > ordinal) return false;
+      this.nextTurnOrdinal.set(activeBinding.sessionId, recorded);
+      return true;
+    };
     const promptPromise = this.sendRequest(daemon, 'session/prompt', {
       sessionId: activeBinding.sessionId,
       prompt: contentBlocks,
@@ -862,7 +889,9 @@ export class AgyPluginBridge {
         const safeStop = stopReason === 'end_turn' || ACP_FAILED_STOPS.has(stopReason)
           ? stopReason : stopReason ? 'other' : 'missing';
         console.info('[agent-agy] ACP prompt result', { stopReason: safeStop, outcome: isCancelled ? 'cancelled' : verificationRequired ? 'verification_required' : error ? 'failed' : 'completed' });
-        this.emit({ type: 'done', tabSessionId: activeBinding.tabSessionId, exitCode: error ? 1 : 0, error });
+        const unrecordedTurn = (error || isCancelled || ACP_FAILED_STOPS.has(stopReason)) && releaseUnrecordedTurn();
+        this.emit({ type: 'done', tabSessionId: activeBinding.tabSessionId, providerTurnId,
+          ...(unrecordedTurn ? { unrecordedTurn: true } : {}), exitCode: error ? 1 : 0, error });
       })
       .catch((err) => {
         if (activeBinding.turnToken !== myTurnToken || !activeBinding.inTurn) return;
@@ -887,6 +916,8 @@ export class AgyPluginBridge {
         this.emit({
           type: 'done',
           tabSessionId: activeBinding.tabSessionId,
+          providerTurnId,
+          ...(releaseUnrecordedTurn() ? { unrecordedTurn: true } : {}),
           exitCode: isCancelled ? 0 : 1,
           error: isCancelled ? undefined : verificationRequired ? VERIFICATION_REQUIRED_ERROR : needsAuth ? 'Antigravity에 로그인한 뒤 다시 보내세요.' : msg || 'Antigravity가 응답을 완료하지 못했습니다.',
         });
@@ -918,6 +949,7 @@ export class AgyPluginBridge {
     }
     this.tabBindings.clear();
     this.sessionToTab.clear();
+    this.nextTurnOrdinal.clear();
     this.pendingPermissions.clear();
   }
 
@@ -1030,6 +1062,7 @@ export class AgyPluginBridge {
           this.emit({
             type: 'done',
             tabSessionId: tabId,
+            providerTurnId: binding.providerTurnId,
             exitCode: 1,
             error: binding.cancelledByUser ? undefined : reason,
           });
@@ -1326,6 +1359,9 @@ export class AgyPluginBridge {
     if ((binding.cancelledByUser || !binding.inTurn) &&
         !(updateType === 'tool_call_update' && binding.delegationCalls.has(String(update.toolCallId)))) return;
 
+    const emitTurn = (ev: Exclude<Extract<AgyEvent, { providerTurnId?: string }>, { type: 'turn_start' }>) =>
+      this.emit({ ...ev, providerTurnId: binding.inTurn ? binding.providerTurnId : undefined });
+
     if (updateType === 'agent_thought_chunk') {
       const content =
         update.content && typeof update.content === 'object'
@@ -1333,7 +1369,7 @@ export class AgyPluginBridge {
           : null;
       const text = typeof content?.text === 'string' ? content.text : '';
       if (text) {
-        this.emit({ type: 'thinking_delta', tabSessionId, delta: text });
+        emitTurn({ type: 'thinking_delta', tabSessionId, delta: text });
       }
       return;
     }
@@ -1349,7 +1385,7 @@ export class AgyPluginBridge {
           const candidate = binding.verificationCandidate + text;
           binding.verificationCandidate = candidate.trimStart().slice(0, 64);
         }
-        this.emit({ type: 'text_delta', tabSessionId, delta: text });
+        emitTurn({ type: 'text_delta', tabSessionId, delta: text });
         return;
       }
       if (content?.type === 'image') {
@@ -1358,9 +1394,9 @@ export class AgyPluginBridge {
         const data = typeof content.data === 'string' ? content.data.trim() : '';
         const mimeType = typeof content.mimeType === 'string' ? content.mimeType.trim() : '';
         if (uri) {
-          this.emit({ type: 'text_delta', tabSessionId, delta: `\n\n![image](${uri})\n\n` });
+          emitTurn({ type: 'text_delta', tabSessionId, delta: `\n\n![image](${uri})\n\n` });
         } else if (data && /^image\/(png|jpeg|jpg|webp|gif|avif|bmp)$/i.test(mimeType)) {
-          this.emit({ type: 'text_delta', tabSessionId, delta: `\n\n![image](data:${mimeType};base64,${data})\n\n` });
+          emitTurn({ type: 'text_delta', tabSessionId, delta: `\n\n![image](data:${mimeType};base64,${data})\n\n` });
         }
       }
       return;
@@ -1381,7 +1417,7 @@ export class AgyPluginBridge {
             ? String((rawArgs as Record<string, unknown>).focus || '').trim()
             : '';
         if (focusText) {
-          this.emit({ type: 'focus_update', tabSessionId, focus: focusText });
+          emitTurn({ type: 'focus_update', tabSessionId, focus: focusText });
         }
         return;
       }
@@ -1389,7 +1425,7 @@ export class AgyPluginBridge {
       if (toolName === 'update_steps') {
         const steps = parseStepsPayload(rawArgs);
         if (steps) {
-          this.emit({ type: 'steps_update', tabSessionId, steps });
+          emitTurn({ type: 'steps_update', tabSessionId, steps });
         }
         return;
       }
@@ -1399,9 +1435,9 @@ export class AgyPluginBridge {
         const agent = delegationActivity(toolId, toolName, rawArgs);
         if (agent) {
           binding.delegationCalls.set(toolId, agent);
-          this.emit({ type: 'subagent_update', tabSessionId, agent: { ...agent, status: 'running', activity: '위임 호출 진행 중' } });
+          emitTurn({ type: 'subagent_update', tabSessionId, agent: { ...agent, status: 'running', activity: '위임 호출 진행 중' } });
         }
-        this.emit({
+        emitTurn({
           type: 'tool_use',
           tabSessionId,
           tool: {
@@ -1419,7 +1455,7 @@ export class AgyPluginBridge {
       if (status === 'completed' || status === 'failed') {
         const agent = binding.delegationCalls.get(toolId);
         binding.delegationCalls.delete(toolId);
-        if (agent) this.emit({ type: 'subagent_update', tabSessionId, agent: { ...agent, updatedAt: Date.now(),
+        if (agent) emitTurn({ type: 'subagent_update', tabSessionId, agent: { ...agent, updatedAt: Date.now(),
           status: status === 'failed' ? 'error' : 'unknown',
           activity: status === 'failed' ? '위임 호출 실패' : '호출 종료. 에이전트 종료 상태는 미제공',
         } });
@@ -1427,7 +1463,7 @@ export class AgyPluginBridge {
 
       if (status === 'completed' || status === 'failed' || update.rawOutput !== undefined) {
         const outStr = formatToolOutput(update.rawOutput, update.content);
-        this.emit({
+        emitTurn({
           type: 'tool_result',
           tabSessionId,
           toolId,

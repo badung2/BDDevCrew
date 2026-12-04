@@ -1,4 +1,5 @@
 import { parseA2uiActionPrompt, stripA2uiPromptPrefix } from '../../shared/a2ui';
+import { isAgyTurnId } from '../../shared/agyTurnKey';
 import type { ChatMessage } from '../../shared/types';
 
 const delegationNoticeStart = /^\[작업 규칙 · 위임 모드 변경 알림\]\r?\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요\.\r?\n\r?\n/;
@@ -162,8 +163,19 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   if (!local.length) return history;
   if (!history.length) return local;
   const localById = new Map(local.map((message) => [message.id, message]));
-  const localByTurn = new Map(local.flatMap((message) =>
-    message.role === 'assistant' && message.providerTurnId ? [[message.providerTurnId, message] as const] : []));
+  const localByTurn = new Map<string, ChatMessage>();
+  for (const message of local) {
+    if (message.role !== 'assistant' || !message.providerTurnId) continue;
+    const previous = localByTurn.get(message.providerTurnId);
+    if (!previous?.streaming || message.streaming) localByTurn.set(message.providerTurnId, message);
+  }
+  const localUsersByTurn = new Map(local.flatMap((message) =>
+    message.role === 'user' && message.providerTurnId ? [[message.providerTurnId, message] as const] : []));
+  const savedAgyTurns = new Set(history.flatMap((m) => isAgyTurnId(m.providerTurnId) ? [JSON.stringify([m.role, m.providerTurnId])] : []));
+  const savedAgyMessageIds = new Map(history.filter((m) => isAgyTurnId(m.providerTurnId)).map((m) => [m.id, m.role]));
+  const hasSavedAgyCopy = (m: ChatMessage) => m.providerTurnId
+    ? isAgyTurnId(m.providerTurnId) && savedAgyTurns.has(JSON.stringify([m.role, m.providerTurnId]))
+    : savedAgyMessageIds.get(m.id) === m.role;
   const represented = new Set<ChatMessage>();
   const recent = local.slice(-256).reverse().map((message) => ({ message, text: comparableText(message) }));
   const localBoundaries = userBoundaries(local);
@@ -176,12 +188,14 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   // Pair prompts before replies. Nearest time distinguishes repeats when the transcript lags.
   for (const saved of savedUsers.reverse()) {
     const exact = localById.get(saved.id);
-    let user = exact?.role === 'user' ? exact : undefined;
-    if (!user) {
+    let user = (saved.providerTurnId ? localUsersByTurn.get(saved.providerTurnId) : undefined) ??
+      (exact?.role === 'user' && (!saved.providerTurnId || !exact.providerTurnId || saved.providerTurnId === exact.providerTurnId) ? exact : undefined);
+    if (!user && !isAgyTurnId(saved.providerTurnId)) {
       let bestGap = historyMatchWindowMs;
       const savedText = comparableText(saved);
       for (const { message, text } of recent) {
         const index = localUserOrder.get(message);
+        if (message.providerTurnId && saved.providerTurnId && message.providerTurnId !== saved.providerTurnId) continue;
         if (index === undefined || index >= nextUserIndex || savedUserIds.has(message.id) || text !== savedText) continue;
         const gap = Math.abs(message.createdAt - saved.createdAt);
         if (gap <= bestGap) {
@@ -202,7 +216,8 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   for (const saved of history) {
     if (saved.role === 'user') continue;
     const exact = localById.get(saved.id);
-    if (exact?.role !== saved.role || reserved.has(exact)) continue;
+    if (exact?.role !== saved.role || reserved.has(exact) || isAgyTurnId(saved.providerTurnId) ||
+        (exact.providerTurnId && saved.providerTurnId && exact.providerTurnId !== saved.providerTurnId)) continue;
     exactMatches.set(saved, exact);
     reserved.add(exact);
   }
@@ -213,8 +228,18 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
     exactMatches.set(saved, exact);
     reserved.add(exact);
   }
+  // A previous SQLite snapshot can carry the same message ID without a key.
+  // Prefer the keyed live match, then allow that exact legacy ID as fallback.
+  for (const saved of history) {
+    if (saved.role !== 'assistant' || !isAgyTurnId(saved.providerTurnId) || exactMatches.has(saved)) continue;
+    const exact = localById.get(saved.id);
+    if (exact?.role !== 'assistant' || exact.providerTurnId || reserved.has(exact)) continue;
+    exactMatches.set(saved, exact);
+    reserved.add(exact);
+  }
   const available = (message: ChatMessage, saved: ChatMessage) =>
     !reserved.has(message) && !represented.has(message) && message.role === saved.role &&
+    (!isAgyTurnId(message.providerTurnId) || message.providerTurnId === saved.providerTurnId) &&
     (!message.providerTurnId || !saved.providerTurnId || message.providerTurnId === saved.providerTurnId);
 
   const localTail = local.at(-1);
@@ -224,12 +249,12 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
     const savedUser = savedBoundaries.get(saved);
     const localUser = savedUser && matchedUsers.get(savedUser);
     const exact = exactMatches.get(saved);
-    const liveStreamingMatch = !exact && saved.role === 'assistant' && saved.streaming
+    const liveStreamingMatch = !exact && !isAgyTurnId(saved.providerTurnId) && saved.role === 'assistant' && saved.streaming
       ? [...local].reverse().find((message) => available(message, saved) && message.streaming &&
           (localUser ? localBoundaries.get(message) === localUser : !savedUser && !localBoundaries.has(message)))
       : undefined;
     const existing = saved.role === 'user' ? matchedUsers.get(saved) :
-      exact ?? liveStreamingMatch ?? recent.find(({ message, text }) => {
+      exact ?? liveStreamingMatch ?? (isAgyTurnId(saved.providerTurnId) ? undefined : recent.find(({ message, text }) => {
         if (!available(message, saved)) return false;
         if (saved.role !== 'assistant') {
           return !message.streaming && text === savedText && Math.abs(message.createdAt - saved.createdAt) <= historyMatchWindowMs;
@@ -243,9 +268,18 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
         return message === localTail && saved === savedTail && !saved.streaming &&
           saved.endedAt !== undefined && !saved.providerTurnId && Boolean(liveText && savedReply) &&
           (savedReply.startsWith(liveText) || liveText.startsWith(savedReply));
-      })?.message;
+      })?.message);
     if (!existing) return saved;
     represented.add(existing);
+    if (saved.role === 'assistant' && isAgyTurnId(saved.providerTurnId) && saved.providerTurnId === existing.providerTurnId) {
+      // No finality marker in AGY history. Use the key for identity, not text.
+      // Keep the live stream or a reply whose saved snapshot is still partial.
+      if (running && existing.streaming && !existing.text && !existing.thinking && !existing.tools?.length) {
+        return { ...existing, ...saved, id: existing.id, streaming: true, endedAt: undefined };
+      }
+      if ((running && existing.streaming) || saved.text.trim().length < existing.text.trim().length ||
+          (saved.tools?.length ?? 0) < (existing.tools?.length ?? 0)) return existing;
+    }
     const matchesLiveStream = existing.role === 'assistant' && existing.streaming && !saved.streaming &&
       saved.endedAt !== undefined && !saved.providerTurnId;
     // While running, ACP still has to deliver the suffix; once stopped, only the snapshot can restore it.
@@ -308,7 +342,7 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   const turnExtras = new Map<number, ChatMessage[]>();
   const placed = new Set<ChatMessage>();
   for (const message of local) {
-    if (represented.has(message) || message.role !== 'assistant' || message.streaming || !message.providerTurnId) continue;
+    if (hasSavedAgyCopy(message) || represented.has(message) || message.role !== 'assistant' || message.streaming || !message.providerTurnId) continue;
     const localUser = localBoundaries.get(message);
     if (!localUser) continue;
     const index = turnEnds.get(localUser);
@@ -328,11 +362,14 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
     // A local reply can share its user's optimistic timestamp. Once the saved
     // history matches a local message, nothing after that anchor is prehistory.
     ...local.filter((message, index) => (firstLocalMatch === -1 || index < firstLocalMatch) &&
+      !represented.has(message) && !placed.has(message) && !hasSavedAgyCopy(message) &&
       !message.streaming && message.createdAt < firstSaved),
     ...combined.flatMap((message, index) => [message, ...(turnExtras.get(index) ?? [])]),
     ...local.filter((message, index) =>
       !represented.has(message) && !placed.has(message) &&
-      (message.streaming || (index > lastLocalMatch && message.createdAt > lastSaved))),
+      !hasSavedAgyCopy(message) &&
+      (message.streaming || isAgyTurnId(message.providerTurnId) ||
+        (index > lastLocalMatch && message.createdAt > lastSaved))),
   ];
 }
 

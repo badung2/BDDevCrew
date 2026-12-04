@@ -299,14 +299,20 @@ export async function createRuntime(publish: Publish) {
           const cacheKey = `${id}:${p.conversationId}`;
           const limit = typeof p?.limit === 'number' ? p.limit : undefined;
           const beforeIndex = typeof p?.beforeIndex === 'number' ? p.beforeIndex : undefined;
-          return transcriptCache.load(cacheKey, indexedPath, async () => {
+          const load = async () => {
             const result = await Promise.resolve(fn({ ...p, indexedPath }, caller));
             const title = getCrewTitle(id, p.conversationId);
             const loaded = result as AgentLoadedSession | undefined;
             if (!loaded || !Array.isArray(loaded.messages)) return result as AgentLoadedSession;
             const messages = title === undefined ? loaded.messages : hideCrewTitleInHistory(loaded.messages, title);
             return title === undefined && messages === loaded.messages ? loaded : { ...loaded, ...(title === undefined ? {} : { crewTitle: title }), messages };
-          }).then((loaded) => (loaded && Array.isArray(loaded.messages) ? applyTranscriptWindow(loaded, { limit, beforeIndex }) : loaded));
+          };
+          // AGY combines JSONL with the native SQLite tail. Neither input's stat
+          // alone can validate the cache (including on the first load after done).
+          const loaded = id === 'agent-agy'
+            ? new Promise<void>((resolve) => setImmediate(resolve)).then(load)
+            : transcriptCache.load(cacheKey, indexedPath, load);
+          return loaded.then((result) => (result && Array.isArray(result.messages) ? applyTranscriptWindow(result, { limit, beforeIndex }) : result));
         }
         if (typeof p?.tabSessionId === 'string') {
           if (name === id + ':sessions.unwatch') orchestrator.detachLeadTab(p.tabSessionId, id);

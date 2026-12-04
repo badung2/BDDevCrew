@@ -263,19 +263,20 @@ export interface QuestionPrompt {
 }
 
 export type AgyEvent =
+  | { type: 'turn_start'; adapterId?: string; tabSessionId: string; providerTurnId: string }
   | { type: 'session_init'; adapterId?: string; tabSessionId: string; agyConversationId: string; model?: string }
   | { type: 'session_title'; adapterId?: string; tabSessionId: string; title: string; crewGenerated?: true }
   | { type: 'commands_update'; adapterId?: string; commands: Array<{ name: string; description: string }> }
-  | { type: 'text_delta'; adapterId?: string; tabSessionId: string; delta: string }
-  | { type: 'thinking_delta'; adapterId?: string; tabSessionId: string; delta: string }
-  | { type: 'focus_update'; adapterId?: string; tabSessionId: string; focus: string }
-  | { type: 'subagent_update'; adapterId?: string; tabSessionId: string; agent: SubagentActivity }
+  | { type: 'text_delta'; adapterId?: string; tabSessionId: string; providerTurnId?: string; delta: string }
+  | { type: 'thinking_delta'; adapterId?: string; tabSessionId: string; providerTurnId?: string; delta: string }
+  | { type: 'focus_update'; adapterId?: string; tabSessionId: string; providerTurnId?: string; focus: string }
+  | { type: 'subagent_update'; adapterId?: string; tabSessionId: string; providerTurnId?: string; agent: SubagentActivity }
   | { type: 'task_notification'; adapterId?: string; tabSessionId: string; id: string; text: string; createdAt: number }
-  | { type: 'steps_update'; adapterId?: string; tabSessionId: string; steps: ChatStepItem[] }
+  | { type: 'steps_update'; adapterId?: string; tabSessionId: string; providerTurnId?: string; steps: ChatStepItem[] }
   | { type: 'plan_proposed'; adapterId?: string; tabSessionId: string; plan: string }
-  | { type: 'tool_use'; adapterId?: string; tabSessionId: string; tool: ToolCallItem }
+  | { type: 'tool_use'; adapterId?: string; tabSessionId: string; providerTurnId?: string; tool: ToolCallItem }
   | { type: 'tool_delta'; adapterId?: string; tabSessionId: string; toolId: string; delta: string }
-  | { type: 'tool_result'; adapterId?: string; tabSessionId: string; toolId: string; output: string; isError?: boolean }
+  | { type: 'tool_result'; adapterId?: string; tabSessionId: string; providerTurnId?: string; toolId: string; output: string; isError?: boolean }
   | { type: 'permission_request'; adapterId?: string; tabSessionId: string; request: PermissionPrompt }
   | { type: 'permission_cleared'; adapterId?: string; tabSessionId: string; requestId?: string }
   | { type: 'question_request'; adapterId?: string; tabSessionId: string; request: QuestionPrompt }
@@ -294,7 +295,7 @@ export type AgyEvent =
     }
   | { type: 'auth_cleared'; adapterId?: string; tabSessionId?: string }
   | { type: 'metrics'; adapterId?: string; tabSessionId: string; metrics: SessionMetrics }
-  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; exitCode: number; error?: string; hasActiveSubagents?: true };
+  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; unrecordedTurn?: true; exitCode: number; error?: string; hasActiveSubagents?: true };
 
 export type AgentEvent = AgyEvent;
 

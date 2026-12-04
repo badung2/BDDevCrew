@@ -1,3 +1,4 @@
+import { agyTurnId } from '../../../src/shared/agyTurnKey';
 import { projectPathContains } from '../../../src/shared/projectProtocol';
 import { canonicalSessionCwd } from '../sessionCwd';
 import { readNativeAgySteps } from './nativeTranscript';
@@ -505,7 +506,7 @@ export function analyzeSingleSession(
   };
 }
 
-export function loadTranscriptMessages(conversationId: string, indexedPath?: string): ChatMessage[] {
+function readTranscriptSteps(conversationId: string, indexedPath?: string): RawStep[] {
   let transcriptPath: string | null = null;
   if (indexedPath && UUID_RE.test(conversationId) && /^transcript(?:_full)?[.]jsonl$/.test(path.basename(indexedPath))) {
     try {
@@ -513,22 +514,54 @@ export function loadTranscriptMessages(conversationId: string, indexedPath?: str
       if (BRAIN_ROOTS.some(({ root }) => {
         try { return projectPathContains(path.join(fs.realpathSync.native(root), conversationId), candidate); }
         catch { return false; }
-      }) && fs.statSync(candidate).isFile()) transcriptPath = candidate;
+      }) && fs.statSync(candidate).isFile()) {
+        const full = path.join(path.dirname(candidate), 'transcript_full.jsonl');
+        transcriptPath = candidate;
+        if (fs.existsSync(full)) {
+          const resolved = fs.realpathSync.native(full);
+          if (path.dirname(resolved) === path.dirname(candidate) && fs.statSync(resolved).isFile()) transcriptPath = resolved;
+        }
+      }
     } catch { /* Fall back to the native lookup. */ }
   }
   transcriptPath ??= resolveTranscriptPath(conversationId);
-  const steps = transcriptPath ? safeReadSteps(transcriptPath) : [];
-  const lastLogged = steps.reduce((last, step) => Math.max(last, step.step_index ?? -1), -1);
-  if (steps.length === 0 || lastLogged >= 0) {
-    const nativeSteps = readNativeAgySteps(conversationId).filter((step) => step.step_index > lastLogged);
-    steps.push(...nativeSteps);
+  // Unindexed JSONL rows cannot be ordered or matched against SQLite.
+  const steps = transcriptPath ? safeReadSteps(transcriptPath).filter((step) =>
+    Number.isSafeInteger(step?.step_index) && step.step_index! >= 0) : [];
+  const lastLogged = steps.reduce((last, step) => Math.max(last, step.step_index!), -1);
+  const nativeUsers: number[] = [];
+  const nativeSteps = readNativeAgySteps(conversationId, HOME, nativeUsers);
+  const byIndex = new Map<number, RawStep>(steps.map((step) => [step.step_index!, step]));
+  for (const step of nativeSteps) {
+    if (step.step_index > lastLogged || (step.type === 'USER_INPUT' && !byIndex.has(step.step_index))) byIndex.set(step.step_index, step);
   }
+  for (const index of nativeUsers) {
+    if (!byIndex.has(index)) byIndex.set(index, { type: 'USER_INPUT', step_index: index });
+  }
+  return [...byIndex.values()].sort((a, b) => a.step_index! - b.step_index!);
+}
+
+export function countAgyTranscriptTurns(conversationId: string): number {
+  return readTranscriptSteps(conversationId).filter((step) => step.type === 'USER_INPUT').length;
+}
+
+export function loadTranscriptMessages(conversationId: string, indexedPath?: string): ChatMessage[] {
+  return parseAgyTranscriptSteps(readTranscriptSteps(conversationId, indexedPath)).slice(-80);
+}
+
+export function parseAgyTranscriptSteps(steps: RawStep[]): ChatMessage[] {
   const messages: ChatMessage[] = [];
+  let ordinal = 0;
+  let providerTurnId: string | undefined;
+  let assistant: ChatMessage | undefined;
 
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     const ts = s.created_at ? Date.parse(s.created_at) : Date.now();
-    if (s.type === 'USER_INPUT' && (s.content || (Array.isArray(s.media) && s.media.length > 0))) {
+    if (s.type === 'USER_INPUT') {
+      // A hidden input still separates two planner groups.
+      assistant = undefined;
+      providerTurnId = agyTurnId(ordinal++);
       const text = (s.content || '')
         .replace(/<USER_REQUEST>\s*/gi, '')
         .replace(/\s*<\/USER_REQUEST>/gi, '')
@@ -556,6 +589,7 @@ export function loadTranscriptMessages(conversationId: string, indexedPath?: str
       if (!text && images.length === 0) continue;
       messages.push({
         id: `u-${s.step_index ?? i}`,
+        providerTurnId,
         role: 'user',
         text,
         images: images.length > 0 ? images : undefined,
@@ -617,8 +651,8 @@ export function loadTranscriptMessages(conversationId: string, indexedPath?: str
 
       if (stepBlocks.length === 0) continue;
 
-      const prev = messages[messages.length - 1];
-      if (prev && prev.role === 'assistant') {
+      const prev = assistant;
+      if (prev) {
         if (tools.length > 0) prev.tools = [...(prev.tools || []), ...tools];
         if (text) prev.text = prev.text ? `${prev.text}\n\n${text}` : text;
         if (thinkingText) prev.thinking = prev.thinking ? `${prev.thinking}\n\n${thinkingText}` : thinkingText;
@@ -626,8 +660,9 @@ export function loadTranscriptMessages(conversationId: string, indexedPath?: str
         prev.blocks = [...baseBlocks, ...stepBlocks];
         prev.endedAt = stepTs;
       } else {
-        messages.push({
+        assistant = {
           id: `a-${s.step_index ?? i}`,
+          providerTurnId,
           role: 'assistant',
           text,
           thinking: thinkingText || undefined,
@@ -635,11 +670,12 @@ export function loadTranscriptMessages(conversationId: string, indexedPath?: str
           blocks: stepBlocks,
           createdAt: stepTs,
           endedAt: stepTs,
-        });
+        };
+        messages.push(assistant);
       }
     }
   }
-  return messages.slice(-80);
+  return messages;
 }
 
 export function readTailMetrics(transcriptPath: string): { currentContext: number; model: string; latestUserRequestAt?: number; latestAssistantResponseAt?: number } {

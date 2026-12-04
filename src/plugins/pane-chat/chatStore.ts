@@ -33,6 +33,12 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function assistantEventIndex(list: ChatMessage[], providerTurnId?: string): number {
+  if (!providerTurnId) return list.length - 1;
+  const index = list.findIndex((m) => m.role === 'assistant' && m.providerTurnId === providerTurnId);
+  return index < 0 ? list.length : index;
+}
+
 function closeOpenThinkingBlocks(blocks: ChatBlock[], now: number): ChatBlock[] {
   let changed = false;
   const next = blocks.map((b) => {
@@ -139,7 +145,7 @@ export interface ChatSessionStoreState {
 
   hydrateSession: (tabSessionId: string, messages: ChatMessage[], metrics?: SessionMetrics | null) => void;
   bindTurnAlias: (remoteTabSessionId: string, localTabSessionId: string) => void;
-  reconcileRemoteSession: (tabSessionId: string, messages: ChatMessage[] | undefined, metrics: SessionMetrics | null | undefined, running: boolean, liveTurn?: { steps?: ChatStepItem[]; focus?: string }) => void;
+  reconcileRemoteSession: (tabSessionId: string, messages: ChatMessage[] | undefined, metrics: SessionMetrics | null | undefined, running: boolean, liveTurn?: { providerTurnId?: string; steps?: ChatStepItem[]; focus?: string }) => void;
   setSessionMetrics: (tabSessionId: string, metrics: SessionMetrics) => void;
   applyLoadedCrewTitle: (tabSessionId: string, adapterId: string, conversationId: string, title: string | null | undefined) => void;
   sendPrompt: (
@@ -384,7 +390,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       let carriedFocus: string | undefined;
       if (Array.isArray(messages) && running && rawLocal.length > 0) {
         const tail = rawLocal[rawLocal.length - 1];
-        const isSyntheticShell = tail.role === 'assistant' && tail.streaming && !tail.text && !tail.thinking && !(tail.tools && tail.tools.length > 0);
+        const isSyntheticShell = tail.role === 'assistant' && !tail.providerTurnId && tail.streaming && !tail.text && !tail.thinking && !(tail.tools && tail.tools.length > 0);
         if (isSyntheticShell) {
           const stBlock = tail.blocks?.slice().reverse().find((b) => b.type === 'steps' && b.items.length > 0);
           if (stBlock && stBlock.type === 'steps') carriedSteps = stBlock.items;
@@ -398,13 +404,16 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         nextList = [...merged];
         const liveSteps = (liveTurn?.steps && liveTurn.steps.length > 0 ? liveTurn.steps : undefined) ?? carriedSteps;
         const liveFocus = liveTurn?.focus ?? carriedFocus;
-        const last = nextList[nextList.length - 1];
-        const canResumeAssistant = Boolean(last && last.role === 'assistant' && (last.streaming || last.endedAt == null));
+        const providerTurnId = liveTurn?.providerTurnId;
+        const index = assistantEventIndex(nextList, providerTurnId);
+        const last = nextList[index];
+        const canResumeAssistant = last?.role === 'assistant' && (providerTurnId || last.streaming || last.endedAt == null);
         if (last && canResumeAssistant) {
           const blocks = liveSteps ? upsertSingleStepsBlock(last.blocks, liveSteps) : last.blocks;
-          nextList[nextList.length - 1] = {
+          nextList[index] = {
             ...last,
             streaming: true,
+            endedAt: undefined,
             ...(blocks ? { blocks } : {}),
             ...(liveFocus ? { focus: liveFocus } : {}),
           };
@@ -414,6 +423,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             role: 'assistant',
             text: '',
             tools: [],
+            providerTurnId,
             blocks: liveSteps ? [{ id: uid('st'), type: 'steps', items: liveSteps }] : [],
             ...(liveFocus ? { focus: liveFocus } : {}),
             createdAt: Date.now(),
@@ -980,6 +990,28 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       return;
     }
 
+    if (ev.type === 'turn_start') {
+      set((prev) => {
+        const list = [...(prev.messagesBySession[sid] ?? [])];
+        const tail = list.at(-1);
+        if (tail?.role === 'assistant' && tail.streaming && !tail.providerTurnId) {
+          list[list.length - 1] = { ...tail, providerTurnId: ev.providerTurnId };
+        }
+        const userIndex = tail?.role === 'user' ? list.length - 1 : list.length - 2;
+        if (list[userIndex]?.role === 'user' && (tail?.role === 'user' || (tail?.streaming && !tail.providerTurnId)) && !list[userIndex].providerTurnId) {
+          list[userIndex] = { ...list[userIndex], providerTurnId: ev.providerTurnId };
+        }
+        if (assistantEventIndex(list, ev.providerTurnId) === list.length) {
+          list.push({ id: uid('a'), role: 'assistant', text: '', providerTurnId: ev.providerTurnId, createdAt: Date.now(), streaming: true });
+        }
+        return {
+          messagesBySession: { ...prev.messagesBySession, [sid]: list },
+          runningSessions: { ...prev.runningSessions, [sid]: true },
+        };
+      });
+      return;
+    }
+
     if (ev.type === 'subagent_update') {
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
@@ -987,9 +1019,10 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
         for (let i = list.length - 1; i >= 0; i--) {
           if (list[i].subagents?.some((a) => a.id === ev.agent.id)) { index = i; break; }
         }
-        if (index < 0 && list.at(-1)?.role === 'assistant') index = list.length - 1;
+        if (index < 0 && ev.providerTurnId) index = list.findIndex((m) => m.role === 'assistant' && m.providerTurnId === ev.providerTurnId);
+        if (index < 0 && !ev.providerTurnId && list.at(-1)?.role === 'assistant') index = list.length - 1;
         if (index < 0) {
-          list.push({ id: uid('a'), role: 'assistant', text: '', createdAt: ev.agent.updatedAt });
+          list.push({ id: uid('a'), role: 'assistant', text: '', providerTurnId: ev.providerTurnId, streaming: ev.providerTurnId ? true : undefined, createdAt: ev.agent.updatedAt });
           index = list.length - 1;
         }
         const message = list[index];
@@ -1148,11 +1181,13 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     if (ev.type === 'focus_update') {
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
-        let last = list[list.length - 1];
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        let last = list[index];
         if (!last || last.role !== 'assistant') {
           last = {
             id: uid('a'),
             role: 'assistant',
+            providerTurnId: ev.providerTurnId,
             text: '',
             tools: [],
             blocks: [],
@@ -1160,9 +1195,9 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             createdAt: Date.now(),
             streaming: true,
           };
-          list.push(last);
+          list[ev.providerTurnId ? index : list.length] = last;
         } else {
-          list[list.length - 1] = { ...last, focus: ev.focus, streaming: true };
+          list[index] = { ...last, focus: ev.focus, streaming: true, ...(ev.providerTurnId ? { endedAt: undefined } : {}) };
         }
         return {
           messagesBySession: { ...prev.messagesBySession, [sid]: list },
@@ -1175,21 +1210,23 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     if (ev.type === 'steps_update') {
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
-        let last = list[list.length - 1];
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        let last = list[index];
         if (!last || last.role !== 'assistant') {
           last = {
             id: uid('a'),
             role: 'assistant',
+            providerTurnId: ev.providerTurnId,
             text: '',
             tools: [],
             blocks: [{ id: uid('st'), type: 'steps', items: ev.steps }],
             createdAt: Date.now(),
             streaming: true,
           };
-          list.push(last);
+          list[ev.providerTurnId ? index : list.length] = last;
         } else {
           const blocks = upsertSingleStepsBlock(last.blocks, ev.steps);
-          list[list.length - 1] = { ...last, blocks, streaming: true };
+          list[index] = { ...last, blocks, streaming: true, ...(ev.providerTurnId ? { endedAt: undefined } : {}) };
         }
         return {
           messagesBySession: { ...prev.messagesBySession, [sid]: list },
@@ -1229,11 +1266,13 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       const now = Date.now();
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
-        let last = list[list.length - 1];
-        if (!last || last.role !== 'assistant' || (!last.streaming && last.endedAt != null)) {
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        let last = list[index];
+        if (!last || last.role !== 'assistant' || (!ev.providerTurnId && !last.streaming && last.endedAt != null)) {
           last = {
             id: uid('a'),
             role: 'assistant',
+            providerTurnId: ev.providerTurnId,
             text: '',
             thinking: ev.delta,
             tools: [],
@@ -1241,7 +1280,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             createdAt: now,
             streaming: true,
           };
-          list.push(last);
+          list[ev.providerTurnId ? index : list.length] = last;
         } else {
           const blocks = [...(last.blocks || [])];
           const tail = blocks[blocks.length - 1];
@@ -1250,11 +1289,12 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
           } else {
             blocks.push({ id: uid('th'), type: 'thinking', text: ev.delta, startedAt: now });
           }
-          list[list.length - 1] = {
+          list[index] = {
             ...last,
             thinking: (last.thinking || '') + ev.delta,
             blocks,
             streaming: true,
+            ...(ev.providerTurnId ? { endedAt: undefined } : {}),
           };
         }
         return {
@@ -1269,18 +1309,20 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       const now = Date.now();
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
-        let last = list[list.length - 1];
-        if (!last || last.role !== 'assistant' || (!last.streaming && last.endedAt != null)) {
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        let last = list[index];
+        if (!last || last.role !== 'assistant' || (!ev.providerTurnId && !last.streaming && last.endedAt != null)) {
           last = {
             id: uid('a'),
             role: 'assistant',
+            providerTurnId: ev.providerTurnId,
             text: ev.delta,
             tools: [],
             blocks: [{ id: uid('tx'), type: 'text', text: ev.delta }],
             createdAt: now,
             streaming: true,
           };
-          list.push(last);
+          list[ev.providerTurnId ? index : list.length] = last;
         } else {
           const blocks = closeOpenThinkingBlocks([...(last.blocks || [])], now);
           const tail = blocks[blocks.length - 1];
@@ -1292,17 +1334,18 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             blocks.push({ id: uid('tx'), type: 'text', text: ev.delta });
             nextFullText = last.text ? `${last.text}\n\n${ev.delta}` : ev.delta;
           }
-          list[list.length - 1] = {
+          list[index] = {
             ...last,
             text: nextFullText,
             blocks,
             streaming: true,
+            ...(ev.providerTurnId ? { endedAt: undefined } : {}),
           };
         }
         // Defensive client-side strip for first turn if a <title>...</title> tag still slipped through
         const tabState = cbs?.findTabBySessionId(sid)?.state;
         if (tabState?.crewTitleManaged && list.length <= 2) {
-          const cur = list[list.length - 1];
+          const cur = list[index];
           if (cur && cur.role === 'assistant' && cur.text.includes('</title>')) {
             const lead = readLeadingCrewTitle(cur.text, true);
             const hit = lead.kind === 'title' ? lead : extractStandaloneCrewTitle(cur.text);
@@ -1317,7 +1360,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
                 const nextB = b.text.slice(0, bh.start) + b.text.slice(bh.end);
                 return nextB ? [{ ...b, text: nextB }] : [];
               });
-              list[list.length - 1] = { ...cur, text: cleanedText, blocks: cleanedBlocks };
+              list[index] = { ...cur, text: cleanedText, blocks: cleanedBlocks };
             }
           }
         }
@@ -1330,24 +1373,30 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       const now = Date.now();
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
-        let last = list[list.length - 1];
-        if (!last || last.role !== 'assistant' || (!last.streaming && last.endedAt != null)) {
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        let last = list[index];
+        if (!last || last.role !== 'assistant' || (!ev.providerTurnId && !last.streaming && last.endedAt != null)) {
           last = {
             id: uid('a'),
             role: 'assistant',
+            providerTurnId: ev.providerTurnId,
             text: '',
             tools: [ev.tool],
             blocks: [{ id: `tb-${ev.tool.id}`, type: 'tool', tool: ev.tool }],
             createdAt: now,
             streaming: true,
           };
-          list.push(last);
+          list[ev.providerTurnId ? index : list.length] = last;
         } else {
           const blocks = closeOpenThinkingBlocks([...(last.blocks || [])], now);
-          blocks.push({ id: `tb-${ev.tool.id}`, type: 'tool', tool: ev.tool });
-          list[list.length - 1] = {
+          if (!ev.providerTurnId || !blocks.some((b) => b.type === 'tool' && b.tool.id === ev.tool.id)) {
+            blocks.push({ id: `tb-${ev.tool.id}`, type: 'tool', tool: ev.tool });
+          }
+          const tools = last.tools || [];
+          list[index] = {
             ...last,
-            tools: [...(last.tools || []), ev.tool],
+            ...(ev.providerTurnId ? { streaming: true, endedAt: undefined } : {}),
+            tools: ev.providerTurnId && tools.some((t) => t.id === ev.tool.id) ? tools : [...tools, ev.tool],
             blocks,
           };
         }
@@ -1380,7 +1429,8 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       const now = Date.now();
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
-        const last = list[list.length - 1];
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        const last = list[index];
         if (!last || last.role !== 'assistant') return prev;
         const nextStatus: 'done' | 'error' = ev.isError ? 'error' : 'done';
         const tools = (last.tools || []).map((t) =>
@@ -1393,7 +1443,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             ? { ...b, tool: { ...b.tool, outputPreview: ev.output || b.tool.outputPreview, status: nextStatus, endedAt: now } }
             : b
         );
-        list[list.length - 1] = { ...last, tools, blocks };
+        list[index] = { ...last, tools, blocks };
         if (ev.isError) {
           for (let i = 0; i < list.length; i++) {
             if (list[i].subagents?.some((a) => a.toolUseId === ev.toolId)) {
@@ -1419,7 +1469,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
 
       set((prev) => {
         const list = (prev.messagesBySession[sid] || []).map((m) =>
-          m.streaming
+          m.streaming && (!ev.providerTurnId || !m.providerTurnId || m.providerTurnId === ev.providerTurnId)
             ? {
                 ...m,
                 streaming: false,
@@ -1438,7 +1488,8 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
                   : m.blocks,
               }
             : m
-        );
+        ).map((m) => ev.unrecordedTurn && ev.providerTurnId && m.providerTurnId === ev.providerTurnId
+          ? { ...m, providerTurnId: undefined } : m);
         const nextAuth = { ...prev.authPrompts };
         delete nextAuth[sid];
         const nextPerms = { ...prev.permissionPrompts };

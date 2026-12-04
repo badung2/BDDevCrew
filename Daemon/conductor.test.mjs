@@ -22,7 +22,7 @@ const hooks = registerHooks({
       ), context);
     }
     if (context.parentURL?.endsWith('/agent-agy/bridge.ts') && specifier === './transcript') {
-      return next('data:text/javascript,' + encodeURIComponent('export const registerOwnSession=()=>{}, analyzeSingleSession=()=>null, readTailMetrics=()=>null, resolveTranscriptPath=()=>null, watchSingleSession=()=>()=>{};'), context);
+      return next('data:text/javascript,' + encodeURIComponent('export const registerOwnSession=()=>{}, countAgyTranscriptTurns=()=>0, analyzeSingleSession=()=>null, readTailMetrics=()=>null, resolveTranscriptPath=()=>null, watchSingleSession=()=>()=>{};'), context);
     }
     if (context.parentURL?.endsWith('.ts') && specifier.startsWith('.') && !path.extname(specifier)) {
       return next(specifier + '.ts', context);

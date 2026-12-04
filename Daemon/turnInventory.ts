@@ -14,6 +14,7 @@ type Turn = {
   crewTitle?: Probe;
   steps?: ChatStepItem[];
   focus?: string;
+  providerTurnId?: string;
 };
 
 export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRecord, recordSession?: (adapterId: string, conversationId: string, cwd: string, at: number, completed: boolean) => void) {
@@ -45,6 +46,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
       persist(running);
       if (running.cwd) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, false);
     }
+    if (e.type === 'turn_start') running.providerTurnId = e.providerTurnId;
     if (e.type === 'steps_update' && Array.isArray(e.steps) && e.steps.length > 0) {
       running.steps = e.steps;
     }
@@ -119,7 +121,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
       // Flush a malformed or incomplete leading prefix unchanged; neutral title stays durable.
       const leftover = (probe?.pending || '') + (probe?.tailBuf || '');
       if (leftover) publish(topic, {
-        type: 'text_delta', tabSessionId: running.tabSessionId, adapterId: running.adapterId, delta: leftover,
+        type: 'text_delta', tabSessionId: running.tabSessionId, adapterId: running.adapterId, providerTurnId: running.providerTurnId, delta: leftover,
       } satisfies AgentEvent, targetConnectionId);
       if (running.cwd && running.conversationId) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, !e.error);
       runs.delete(running.tabSessionId);

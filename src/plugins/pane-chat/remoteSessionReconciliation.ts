@@ -3,7 +3,7 @@ import { AGENT_BUS, agentRpc, type AgentLoadedSession } from '../../shared/agent
 import type { AgentEvent, ChatStepItem } from '../../shared/types';
 import { useChatSessionStore, type ChatTabState } from './chatStore';
 
-type TurnInventory = { tabSessionId: string; adapterId: string; conversationId?: string; steps?: ChatStepItem[]; focus?: string }[];
+type TurnInventory = { tabSessionId: string; adapterId: string; conversationId?: string; providerTurnId?: string; steps?: ChatStepItem[]; focus?: string }[];
 const adapters = new Set(['agent-agy', 'agent-claude', 'agent-codex']);
 
 export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'bus' | 'rpc' | 'scope'>) {
@@ -47,7 +47,7 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
           const unchanged = () => current() && useChatSessionStore.getState().messagesBySession[sid] === original;
           if (!unchanged()) return;
           const hasPriorHistory = Boolean(original?.some((m) => !m.streaming));
-          const liveTurn = turn ? { steps: turn.steps, focus: turn.focus } : undefined;
+          const liveTurn = turn ? { providerTurnId: turn.providerTurnId, steps: turn.steps, focus: turn.focus } : undefined;
           if (turn) {
             const store = useChatSessionStore.getState();
             if (turn.tabSessionId !== sid) store.bindTurnAlias(turn.tabSessionId, sid);
@@ -61,8 +61,8 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
             if (turn) {
               const chat = useChatSessionStore.getState();
               const cur = chat.messagesBySession[sid] ?? [];
-              if (!cur.some((m) => !m.streaming) && loaded?.messages?.length) {
-                chat.reconcileRemoteSession(sid, loaded.messages, loaded.metrics, Boolean(chat.runningSessions[sid] || turn), liveTurn);
+              if (chat.runningSessions[sid] && !cur.some((m) => !m.streaming) && loaded?.messages?.length) {
+                chat.reconcileRemoteSession(sid, loaded.messages, loaded.metrics, true, liveTurn);
                 if (external) chat.applyLoadedCrewTitle(sid, state.adapterId, external, loaded?.crewTitle);
               }
               return;
@@ -95,12 +95,23 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
   });
   const offGap = ctx.bus.subscribe('daemon:replay-gap', () => { void sync(); });
   const offConnected = ctx.bus.subscribe('daemon:reconnected', () => { void sync(); });
+  const agyRetries = new Set<ReturnType<typeof setTimeout>>();
   const offDone = ctx.bus.subscribe<AgentEvent>(AGENT_BUS.EVENT, ({ payload }) => {
-    if (payload?.type === 'done') queueMicrotask(() => { void sync(); });
+    if (payload?.type !== 'done') return;
+    queueMicrotask(() => { void sync(); });
+    if (payload.adapterId === 'agent-agy' && payload.providerTurnId && !payload.error) {
+      // The ACP promise can end before the provider publishes the last JSONL steps.
+      for (const delay of [250, 1500, 4000]) {
+        const timer = setTimeout(() => { agyRetries.delete(timer); void sync(); }, delay);
+        agyRetries.add(timer);
+      }
+    }
   });
   ctx.scope.onDispose(() => {
     disposed = true;
     epoch++;
+    for (const timer of agyRetries) clearTimeout(timer);
+    agyRetries.clear();
     offBoot();
     void offGap();
     void offConnected();

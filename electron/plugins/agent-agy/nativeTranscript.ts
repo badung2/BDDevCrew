@@ -122,7 +122,7 @@ function decodeStep(
   };
 }
 
-export function readNativeAgySteps(conversationId: string, home = os.homedir()): NativeAgyDisplayStep[] {
+export function readNativeAgySteps(conversationId: string, home = os.homedir(), userIndices?: number[]): NativeAgyDisplayStep[] {
   if (!UUID_RE.test(conversationId)) return [];
   let db: import('node:sqlite').DatabaseSync | undefined;
   try {
@@ -133,6 +133,12 @@ export function readNativeAgySteps(conversationId: string, home = os.homedir()):
     const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
     db = new DatabaseSync(entry, { readOnly: true });
     if (!db.prepare('SELECT 1 FROM trajectory_meta WHERE cascade_id = ? COLLATE NOCASE').get(conversationId)) return [];
+    // Count input boundaries independently of the bounded display payload reader.
+    if (userIndices) {
+      for (const row of db.prepare('SELECT idx FROM steps WHERE step_type = 14 ORDER BY idx').iterate()) {
+        userIndices.push(Number(row.idx));
+      }
+    }
     const select = db.prepare(
       'SELECT idx, step_type, ' +
       'CASE WHEN length(step_payload) <= ? THEN step_payload END AS payload, ' +

@@ -1,3 +1,4 @@
+import { ChatSearchBar } from './ChatSearchBar';
 import { TurnScrollRail } from './TurnScrollRail';
 import { ContextDetailModal } from './ContextDetailModal';
 import { ContextEfficiencyBanner } from './ContextEfficiencyBanner';
@@ -322,7 +323,10 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const savedPosition = transcriptPositions.get(sessionId);
   const windowStartId = messageWindow?.sessionId === sessionId ? messageWindow.startId : savedPosition?.startId;
   const windowIndex = windowStartId ? messages.findIndex((message) => message.id === windowStartId) : -1;
-  const visibleStart = windowIndex >= 0 ? windowIndex : Math.max(0, messages.length - INITIAL_MESSAGE_COUNT);
+  const [searchSession, setSearchSession] = useState<string | null>(null);
+  const searchHasQuery = searchSession === sessionId;
+  const historyStart = windowIndex >= 0 ? windowIndex : Math.max(0, messages.length - INITIAL_MESSAGE_COUNT);
+  const visibleStart = searchHasQuery ? 0 : historyStart;
   const pendingPrependRef = useRef<{ sessionId: string; height: number; top: number; anchor: HTMLElement | null; anchorTop: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
@@ -365,7 +369,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   const [scrollAway, setScrollAway] = useState<{ active: boolean; newMessages: number; belowLines: number }>({ active: false, newMessages: 0, belowLines: 0 });
   const initialBottomSettledRef = useRef(false);
   const currentWindowStartRef = useRef('');
-  if (messageWindow?.sessionId === sessionId || !currentWindowStartRef.current) currentWindowStartRef.current = messages[visibleStart]?.id ?? '';
+  if (messageWindow?.sessionId === sessionId || !currentWindowStartRef.current) currentWindowStartRef.current = messages[historyStart]?.id ?? '';
   const restoredSessionRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -452,7 +456,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     cancelJumpSettle();
     suppressScrollUntilRef.current = 0;
     lastScrollTopRef.current = el?.scrollTop ?? 0;
-    currentWindowStartRef.current = messages[visibleStart]?.id ?? '';
+    currentWindowStartRef.current = messages[historyStart]?.id ?? '';
     cancelBottomAlignment();
     restoredSessionRef.current = saved && messages.length > 0 ? sessionId : null;
     stickToBottomRef.current = saved?.stick ?? true;
@@ -479,7 +483,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
 
   // Keep the first visible message stable as new messages arrive or history is reconciled.
   useLayoutEffect(() => {
-    if (messages[visibleStart] && (messageWindow?.sessionId !== sessionId || windowIndex < 0)) {
+    if (!searchHasQuery && messages[visibleStart] && (messageWindow?.sessionId !== sessionId || windowIndex < 0)) {
       setMessageWindow({ sessionId, startId: messages[visibleStart].id });
     }
     const pending = pendingPrependRef.current;
@@ -496,7 +500,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         lastScrollTopRef.current = el.scrollTop;
       }
     }
-  }, [sessionId, messages, visibleStart, messageWindow, windowIndex]);
+  }, [sessionId, messages, visibleStart, messageWindow, windowIndex, searchHasQuery]);
 
   const loadEarlierMessages = useCallback(() => {
     const el = scrollRef.current;
@@ -1716,6 +1720,14 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                 </div>
   );
 
+  const prepareSearchScroll = () => {
+    cancelBottomAlignment();
+    cancelJumpSettle();
+    if (stickToBottomRef.current) scrollAnchorMsgCountRef.current = messages.length;
+    stickToBottomRef.current = false;
+    suppressScrollUntilRef.current = performance.now() + 500;
+  };
+
   return (
     <ChatPaneActiveContext.Provider value={active}>
     <div
@@ -1778,6 +1790,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
         </div>
       )}
 
+      <ChatSearchBar key={sessionId} active={active} groupId={groupId}
+        transcriptRef={transcriptContentRef} onQueryActive={(hasQuery) => setSearchSession(hasQuery ? sessionId : null)}
+        onNavigate={prepareSearchScroll} onClose={() => textareaRef.current?.focus()} />
       {/* 턴 레일은 메시지 스크롤 영역의 형제이며, 이 래퍼의 세로 중앙에 고정한다. */}
       <div className={`chat-transcript-layout relative${userTurns.length >= 2 ? ' pl-8' : ''}`}>
       <div
@@ -1888,6 +1903,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                 <div key={sessionId + ":" + m.id} data-msg-anchor-id={m.id}>
                 <AssistantTurnView
                   message={m}
+                  showSearchableWork={searchHasQuery}
                   isSessionRunning={isRunning && m.id === messages.at(-1)?.id}
                   transcriptView={cfg.transcriptView || 'normal'}
                   expandThinkingByDefault={typeof cfg.expandThinkingByDefault === 'boolean' ? cfg.expandThinkingByDefault : undefined}

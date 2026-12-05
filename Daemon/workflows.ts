@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { crewProfile } from './profile';
@@ -204,6 +205,11 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         config_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS lead_prompt_state (
+        parent_session_id TEXT PRIMARY KEY,
+        hashes_json TEXT NOT NULL,
+        turn_count INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS crew_lead_conversations (
         adapter_id TEXT NOT NULL,
@@ -695,6 +701,40 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
     ).run(now, now);
   }
 
+  function resetLeadPrompt(parent: string): void {
+    openDb().prepare('DELETE FROM lead_prompt_state WHERE parent_session_id = ?').run(parent);
+  }
+
+  function prepareLeadPrompt(parent: string, prompt: string, sections: Record<'workflowRules' | 'modeRules' | 'botPrompt' | 'projectInstructions', string>, mode: OrchestrationMode, notification: boolean) {
+    if (notification) return { prompt, accept: () => {} };
+    // Leave slash commands intact for the harness. Reinject on the next accepted turn.
+    if (/^\s*\/compact(?:\s|$)/.test(prompt)) return { prompt, accept: () => openDb().prepare("INSERT OR REPLACE INTO lead_prompt_state VALUES (?, '{}', 0)").run(parent) };
+    if (prompt.trimStart().startsWith('/')) return { prompt, accept: () => {} };
+    const sql = openDb();
+    const row = sql.prepare('SELECT hashes_json, turn_count FROM lead_prompt_state WHERE parent_session_id = ?').get(parent) as { hashes_json: string; turn_count: number } | undefined;
+    // No row means a fresh baseline; an empty hash map marks an accepted /compact.
+    const previous: Record<string, string> | undefined = row && JSON.parse(row.hashes_json);
+    const hashes: Record<string, string> = {};
+    const changes: string[] = [];
+    for (const [key, value] of Object.entries(sections)) {
+      const hash = hashes[key] = createHash('sha256').update(value).digest('hex');
+      if (previous && hash !== previous[key] && (value || previous[key])) changes.push('[' + key + ' 갱신]\n' + (value || '이전 지침 철회: 이 섹션은 비어 있음.'));
+    }
+    const turnCount = (row?.turn_count ?? 0) + 1;
+    if (turnCount % 4 === 0) {
+      changes.push(mode + ': ' + (mode === 'none'
+        ? '위임 없이 직접 실행·검수. 내장 서브에이전트 금지. 승인 없는 Git 커밋·푸시 금지.'
+        : (mode === 'conductor' ? '모든 실행·독립 검수 위임. 내장 도구·실행 MCP로 직접 탐색·검증 금지.' : '독립 스코프만 위임하고 신규 리뷰어에게 검수 요청. 하네스 내장 서브에이전트 사용 금지.')));
+    }
+    const prefix = changes.join('\n\n');
+    return {
+      prompt: prefix ? `[lead-instructions lines=${prefix.split(/\r\n|\r|\n/).length}]\n${prefix}\n\n---\n\n${prompt}` : prompt,
+      accept: () => {
+        sql.prepare('INSERT OR REPLACE INTO lead_prompt_state VALUES (?, ?, ?)').run(parent, JSON.stringify(hashes), turnCount);
+      },
+    };
+  }
+
   function close(): void {
     try { db?.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore */ }
     try { db?.close(); } catch { /* ignore */ }
@@ -703,6 +743,8 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
 
   return {
     openDb,
+    resetLeadPrompt,
+    prepareLeadPrompt,
     listWorkflows,
     getWorkflow,
     saveWorkflow,

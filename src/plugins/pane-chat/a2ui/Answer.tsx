@@ -108,6 +108,7 @@ const MemoMarkdownChunk = React.memo(function MemoMarkdownChunk({
     <div
       className={animate ? 'md-prose break-words md-stream-fade' : 'md-prose break-words'}
       onClick={onClick}
+      data-chat-search-text
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -217,7 +218,7 @@ export function AssistantAnswer({ text: rawText, canRenderA2ui, streaming = fals
   const markdown = (value: string, isStreamingBlock: boolean) => (
     <StreamingMarkdown value={value} streaming={isStreamingBlock} cwd={cwd} remote={remote} browser={browser} onClick={onClick} />
   );
-  const verbatim = (value: string) => <pre className="md-prose max-w-full overflow-auto whitespace-pre-wrap break-words"><code
+  const verbatim = (value: string) => <pre data-chat-search-text className="md-prose max-w-full overflow-auto whitespace-pre-wrap break-words"><code
     className="language-a2ui">{value}</code></pre>;
   return <>{orderedSegments.map((segment, index) => {
     if (segment.type === 'text') return <React.Fragment key={index}>{

@@ -561,6 +561,20 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => {
       const newTab = createTabFromRegistry(paneType, paneType === 'chat' ? init : mergedInit);
       if (!newTab) return null;
 
+      // Restore the workspace to the left of a lone monitor without replacing its tab.
+      if (s.layout.type === 'leaf' && s.layout.groupId === groupId &&
+          paneType !== 'subagent-activity' && grp.tabs.length > 0 &&
+          grp.tabs.every((tab) => tab.paneType === 'subagent-activity')) {
+        const workspaceId = uid('grp');
+        set({
+          layout: splitLeafInTree(s.layout, groupId, 'h', workspaceId, 'before', 0.7),
+          groups: { ...s.groups, [workspaceId]: { id: workspaceId, activeTabId: newTab.id, tabs: [newTab] } },
+          focusedGroupId: workspaceId,
+        });
+        persist();
+        return newTab.id;
+      }
+
       set({
         groups: {
           ...s.groups,

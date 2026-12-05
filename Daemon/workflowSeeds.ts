@@ -68,7 +68,7 @@ export const ORCHESTRATION_TEXTS_KO: Record<OrchestrationMode, string> = {
     '코드 탐색(`explore`), 파일 읽기·수정·구현·테스트·빌드 검증(`worker` 계열), 독립 검수(`reviewer`) 등 모든 실행 작업은 단일 스코프나 소규모 수정이라도 예외 없이 서브에이전트에게 위임한다.',
     '서로 겹치지 않는 독립 스코프는 한 턴에 가용 슬롯 범위에서 병렬 디스패치하고, 동일 파일 수정이 필요하면 브리프에 단일 소유자를 명시한다.',
     'Git 저장소의 병렬 쓰기 워커에는 워크트리 격리가 자동 적용된다.',
-    '최종 검증 명령 실행도 서브에이전트에게 위임해 반환된 전체 출력과 종료 코드로 확인하며, 2회 검수 반려 시에도 리드가 직접 diff를 수정하지 않고 상위 워커(`heavy-worker` 등)에 재위임하거나 미해결 사항을 사용자에게 보고한다.',
+    '최종 검증 명령 실행도 서브에이전트에게 위임해 반환된 명령·종료 코드·실패 핵심만 확인하며, 2회 검수 반려 시에도 리드가 직접 diff를 수정하지 않고 상위 워커(`heavy-worker` 등)에 재위임하거나 미해결 사항을 사용자에게 보고한다.',
     '리드는 내장 도구나 실행용 MCP로 파일·코드를 직접 탐색·읽기·편집하거나 셸·테스트·검증 명령을 실행하여 위임을 우회하지 않는다. 명시적으로 승인된 Git 스테이징·커밋은 리드 전용 권한으로만 수행한다.',
     '적합한 서브에이전트가 없거나 위임 도구 호출이 실패하면 대체 역할로 위임하거나 작업을 보류하고 사용자에게 알린다. 승인 없이 모드를 전환하거나 직접 실행하지 않는다.',
     '사용자에게 노출되는 진행 단계(`update_steps`의 제목), 도구 호출 요약·설명, 진행 알림 및 결과 보고는 한국어로 작성한다. 도구 이름, 코드, 명령과 경로 등 리터럴 식별자는 원문을 유지한다.',
@@ -104,7 +104,8 @@ export const LEAD_RULES_KO = [
 export const AGENT_RULES_KO = [
   '- 리드의 최신 브리프에 따라 역할과 작업 범위를 지킨다. 범위 변경, 승인, 해결 불가 문제는 리드에게 보고한다.',
   '- 워크트리 격리로 실행될 때는 할당된 작업 디렉터리(`cwd`) 밖의 메인 저장소를 수정하지 말고, 메인 브랜치로 직접 merge·push하지 않는다.',
-  '- 최종 보고는 한 번만 한다. 첫 줄은 `Status: done`, `Status: partial`, `Status: blocked` 중 하나로 시작하고 `Result`, `Evidence`, 필요 시 `Open`을 한국어로 적는다.',
+  '- 최종 보고는 한 번만, 간결하게 기본 1,200자 이내로 작성한다. 맨 위 1,200자 안에 Status: done/partial/blocked, 변경 파일, Deviations/Workarounds, 검증 명령·종료 코드를 순서대로 적는다. 해당 없거나 미실행이면 명시한다.',
+  '- 다수 파일 감사·전수 조사·복합 결함 목록처럼 핵심 근거가 1,200자에 안 들어가는 예외에만 맨 첫 줄에 `<expand-report/>`를 쓰고 다음 줄부터 Status를 적는다. 일반 구현·단순 수정·정상 통과 보고에는 금지한다.',
   '- 일반 텍스트나 마크다운으로 보고한다. <a2ui-json> 태그와 ```a2ui 코드 블록은 금지한다.',
   '- 크루 자산과 에이전트 설정에서 체크한 MCP·스킬·플러그인만 사용한다. 그 외 전역 스킬·플러그인·MCP는 사용하지 않는다.',
 ].join('\n');
@@ -300,14 +301,14 @@ export const DEFAULT_AGENTS: ReadonlyArray<Omit<WorkflowAgent, 'updatedAt'>> = [
 
 const PART_SEP = '\n\n---\n\n';
 
-export function composeLeadWorkflowPrompt(opts: {
+export function composeLeadWorkflowSections(opts: {
   workflow: WorkflowPack | null;
   leadAgent: WorkflowAgent | null;
   orchestrationMode: OrchestrationMode;
   availableSubagents: readonly WorkflowAgent[];
   exploreAvailable: boolean;
   concurrency?: OrchestrationConcurrencyConfig;
-}): string {
+}) {
   const parts: string[] = [];
   const conductor = opts.orchestrationMode === 'conductor';
   if (opts.workflow?.body?.trim()) {
@@ -320,7 +321,7 @@ export function composeLeadWorkflowPrompt(opts: {
     : LEAD_RULES_KO);
   if (opts.leadAgent?.instructions?.trim()) {
     const instructions = conductor
-      ? opts.leadAgent.instructions.replace('실제 검증 명령을 새로 실행해 전체 출력과 종료 코드를 직접 확인합니다.', '서브에이전트에게 최신 검증 명령을 실행하도록 위임하고 반환된 전체 출력과 종료 코드를 확인합니다.')
+      ? opts.leadAgent.instructions.replace('실제 검증 명령을 새로 실행해 전체 출력과 종료 코드를 직접 확인합니다.', '서브에이전트에게 최신 검증 명령을 실행하도록 위임하고 반환된 명령·종료 코드·실패 핵심만 확인합니다.')
       : solo
         ? opts.leadAgent.instructions
           .replace('독립 스코프를 적절한 서브에이전트에게 간결히 브리핑하며 최종 통합·검수를 책임집니다.', '실행과 최종 검수를 직접 수행합니다.')
@@ -330,13 +331,15 @@ export function composeLeadWorkflowPrompt(opts: {
     parts.push(`# 리드 추가 지침\n\n${instructions.trim()}`);
   }
   const orchText = ORCHESTRATION_TEXTS_KO[opts.orchestrationMode] || ORCHESTRATION_TEXTS_KO.balanced;
+  const workflowRules = parts.join(PART_SEP);
+  parts.length = 0;
   parts.push(orchText);
   if (conductor || opts.orchestrationMode === 'swarm') {
     const limit = resolveOrchestrationLimit(opts.orchestrationMode, opts.concurrency, Number(process.env.BDDEVCREW_MAX_SUBAGENTS));
     parts.push(`최대 동시 실행은 ${limit}개다. 역할과 역량에 맞춰 조사·구현·검수를 배치하고, 남은 작업은 슬롯이 비면 위임한다.`);
   }
   parts.push(SHARED_RULES_KO);
-  if (solo) return parts.join(PART_SEP);
+  if (solo) return { workflowRules, modeRules: parts.join(PART_SEP) };
   if (opts.availableSubagents.length > 0 || opts.exploreAvailable) {
     const rows = opts.availableSubagents.map(
       (a) => `- \`${a.id}\` (${a.name}${a.permission === 'read' ? ' · 읽기전용' : ''}): ${a.description || '지정된 전문 작업을 수행합니다.'}`
@@ -350,7 +353,11 @@ export function composeLeadWorkflowPrompt(opts: {
       ? '현재 활성 서브에이전트가 없다. 직접 실행하지 말고 위임 불가를 보고한다.'
       : '현재 모델이 지정되어 활성화된 서브에이전트가 없으므로 리드가 직접 작업을 수행한다.'));
   }
-  return parts.join(PART_SEP);
+  return { workflowRules, modeRules: parts.join(PART_SEP) };
+}
+
+export function composeLeadWorkflowPrompt(opts: Parameters<typeof composeLeadWorkflowSections>[0]): string {
+  return Object.values(composeLeadWorkflowSections(opts)).join(PART_SEP);
 }
 
 export function composeSubagentPrompt(agent: WorkflowAgent): string {

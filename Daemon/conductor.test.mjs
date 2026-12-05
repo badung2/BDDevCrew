@@ -16,6 +16,16 @@ process.once('exit', () => fs.rmSync(profile, { recursive: true, force: true }))
 
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (specifier.endsWith('/package.json')) return next('data:text/javascript,' + encodeURIComponent('export default ' + fs.readFileSync(new URL(specifier, context.parentURL), 'utf8')), context);
+    if (context.parentURL?.endsWith('/Daemon/runtime.ts')) {
+      const plugin = /agent-(agy|claude|codex)\/host$/.exec(specifier)?.[1];
+      if (plugin) {
+        const name = 'agent' + plugin[0].toUpperCase() + plugin.slice(1) + 'HostPlugin';
+        return next('data:text/javascript,' + encodeURIComponent(
+          'export const ' + name + ' = { activate(ctx) { ctx.rpc.handle("agent-' + plugin + ':prompt.send", (req) => { globalThis.__captureLead(req); return { ok: true }; }); } };'
+        ), context);
+      }
+    }
     if (context.parentURL?.endsWith('/agent-agy/bridge.ts') && specifier === 'node:child_process') {
       return next('data:text/javascript,' + encodeURIComponent(
         "export { ChildProcess, execFile, execFileSync } from 'node:child_process'; export const spawn = (...args) => globalThis.__crewTestSpawn(...args);"
@@ -25,17 +35,21 @@ const hooks = registerHooks({
       return next('data:text/javascript,' + encodeURIComponent('export const registerOwnSession=()=>{}, countAgyTranscriptTurns=()=>0, analyzeSingleSession=()=>null, readTailMetrics=()=>null, resolveTranscriptPath=()=>null, watchSingleSession=()=>()=>{};'), context);
     }
     if (context.parentURL?.endsWith('.ts') && specifier.startsWith('.') && !path.extname(specifier)) {
-      return next(specifier + '.ts', context);
+      try { return next(specifier + '.ts', context); } catch (error) {
+        if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+        return next(specifier + '/index.ts', context);
+      }
     }
     return next(specifier, context);
   },
 });
 const { createWorkflowStore } = await import('./workflows.ts');
-const { createLeadNotificationRoutes, createSubagentOrchestrator } = await import('./subagentOrchestrator.ts');
+const { createLeadNotificationRoutes, createSubagentOrchestrator, parseCompletionReport, renderCompletionResult, MAX_NOTIFICATION_BATCH_CHARS } = await import('./subagentOrchestrator.ts');
 const { createCrewMcpServer } = await import('./crewMcpServer.ts');
 const { composeLeadWorkflowPrompt } = await import('./workflowSeeds.ts');
 const { SUBAGENT_RPC } = await import('../src/shared/workflowProtocol.ts');
 const { AgyPluginBridge } = await import('../electron/plugins/agent-agy/bridge.ts');
+const { createRuntime } = await import('./runtime.ts');
 hooks.deregister();
 
 const adapterId = 'agent-agy';
@@ -64,7 +78,7 @@ function lead(orch, tabSessionId, parentSessionId, settings = {}) {
   });
 }
 async function spawn(orch, parent, tag) {
-  const result = JSON.parse(await orch.mcpHandler.handleAgentTool(ctx(parent), { type: 'spawn', agent: 'worker', tag, prompt: 'fixture' }));
+  const result = JSON.parse(await orch.mcpHandler.handleAgentTool(ctx(parent), { type: 'spawn', agent: 'worker', tag, prompt: 'fixture', isolation: 'shared' }));
   assert.equal(result.ok, true);
   return result.task_id;
 }
@@ -365,7 +379,7 @@ test('Antigravity resumes with one current MCP binding and keeps it for resident
   const requests = [];
   const bridge = Object.create(AgyPluginBridge.prototype);
   Object.assign(bridge, {
-    daemons: new Map(), tabBindings: new Map(), sessionToTab: new Map(), cachedCommands: [],
+    nextTurnOrdinal: new Map(), daemons: new Map(), tabBindings: new Map(), sessionToTab: new Map(), cachedCommands: [],
     getConfig: () => ({}), killOneShot() {}, ensureDaemon: async () => ({}),
     emit() {}, cancelPendingPermissionsForTab() {}, ensureWatcher() {}, buildPromptBlocks: () => [],
     quota: { getCachedSnapshot: () => null },
@@ -394,4 +408,147 @@ test('Antigravity resumes with one current MCP binding and keeps it for resident
   assert.equal((await bridge.sendPrompt(resumed)).ok, true);
   await bridge.tabBindings.get('reopened').activePromptPromise;
   assert.equal(requests.filter((r) => r.method === 'session/resume').length, 1);
+});
+
+const sections = { workflowRules: 'workflow', modeRules: 'mode', botPrompt: 'bot', projectInstructions: 'project' };
+function prepare(store, parent, prompt = 'request', rules = sections, notification = false) {
+  return store.prepareLeadPrompt(parent, prompt, rules, 'conductor', notification);
+}
+
+test('lead prompt stores section hashes durably; only changed or removed sections are injected', (t) => {
+  const { store, dbPath } = fixture(t);
+  const first = prepare(store, 'lead');
+  assert.equal(first.prompt, 'request');
+  first.accept();
+  store.close();
+  const reopened = createWorkflowStore(dbPath);
+  try {
+    assert.equal(prepare(reopened, 'lead').prompt, 'request');
+    const delta = prepare(reopened, 'lead', 'request', { ...sections, botPrompt: '', projectInstructions: 'new project' });
+    assert.match(delta.prompt, /botPrompt.*철회.*projectInstructions.*new project/s);
+    assert.doesNotMatch(delta.prompt, /workflowRules|modeRules/);
+  } finally { reopened.close(); }
+});
+
+test('compact passes through unchanged and a new session resets hashes and reminder count', (t) => {
+  const { store, orch } = fixture(t);
+  const parent = orch.bindLeadTab('new-chat', adapterId);
+  for (let i = 0; i < 3; i++) prepare(store, parent).accept();
+  const compact = prepare(store, parent, '/compact');
+  assert.equal(compact.prompt, '/compact');
+  assert.match(prepare(store, parent).prompt, /독립 검수/);
+  compact.accept();
+  const reinject = prepare(store, parent);
+  assert.match(reinject.prompt, /workflowRules/);
+  assert.doesNotMatch(reinject.prompt, /독립 검수/);
+  reinject.accept();
+  orch.detachLeadTab('new-chat', adapterId);
+  assert.equal(orch.bindLeadTab('new-chat', adapterId), parent);
+  assert.equal(prepare(store, parent).prompt, 'request');
+});
+
+test('every fourth accepted user turn carries a short anchor; notifications do not count', (t) => {
+  const { store } = fixture(t);
+  for (const mode of ['none', 'balanced', 'focused', 'swarm', 'conductor']) for (let i = 1; i <= 8; i++) {
+    const turn = store.prepareLeadPrompt(mode, 'request', sections, mode, false);
+    const anchor = turn.prompt.split('\n').find((line) => line.startsWith(mode + ': '));
+    assert.equal(Boolean(anchor), i % 4 === 0);
+    if (anchor) assert.ok(anchor.length >= 50 && anchor.length <= 80);
+    turn.accept();
+    const notification = store.prepareLeadPrompt(mode, 'notice', sections, mode, true);
+    assert.equal(notification.prompt, 'notice');
+    notification.accept();
+  }
+});
+
+test('completion notification leaves pending instruction changes for the next user turn', (t) => {
+  const { store } = fixture(t);
+  for (let i = 0; i < 3; i++) prepare(store, 'lead').accept();
+  const changed = { ...sections, projectInstructions: 'updated project' };
+  const notice = '<task-notification>report</task-notification>';
+  const notification = prepare(store, 'lead', notice, changed, true);
+  assert.equal(notification.prompt, notice);
+  notification.accept();
+  const next = prepare(store, 'lead', 'request', changed);
+  assert.match(next.prompt, /projectInstructions.*updated project.*conductor:.*request/s);
+  next.accept();
+  assert.equal(prepare(store, 'lead', 'request', changed).prompt, 'request');
+});
+
+test('completion report respects default and opt-in hard caps, stripping only a leading marker line', () => {
+  const x = (n) => 'x'.repeat(n);
+  for (const [marker, limit] of [['', 1500], ['  <expand-report/> \r\n', 4000]]) {
+    assert.deepEqual(parseCompletionReport(marker + x(limit)), { summary: x(limit), limit });
+    assert.equal(renderCompletionResult(x(limit), limit, 'id'), '<result>' + x(limit) + '</result>');
+    const report = parseCompletionReport(marker + x(limit + 1));
+    const result = renderCompletionResult(report.summary, report.limit, 'id');
+    assert.ok(result.startsWith('<result truncated="true" total_chars="' + (limit + 1) + '">' + x(limit) + '\n'));
+    assert.match(result, /agent_manage.*read.*id/);
+  }
+  assert.equal(parseCompletionReport('Status: done\n<expand-report/>').limit, 1500);
+});
+
+test('parallel notifications respect aggregate cap and send remaining envelopes on next lead turn', async (t) => {
+  const batches = [];
+  const { store, orch } = fixture(t, async ({ prompt }) => { batches.push(prompt); });
+  store.updateOrchestrationConcurrency({ conductor: 5 });
+  const parent = orch.bindLeadTab('parallel', adapterId);
+  lead(orch, 'parallel', parent)(true);
+  const ids = [];
+  for (let i = 0; i < 3; i++) {
+    const id = await spawn(orch, parent, 'parallel-' + i);
+    ids.push(id);
+    orch.handleAdapterEvent({ type: 'text_delta', tabSessionId: id, delta: '<expand-report/>\n' + 'x'.repeat(4000) });
+    done(orch, id);
+  }
+  done(orch, 'parallel');
+  for (let i = 1; i <= 2; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(batches.length, i);
+    assert.ok(batches[i - 1].length <= MAX_NOTIFICATION_BATCH_CHARS);
+    done(orch, 'parallel');
+  }
+  for (const id of ids) assert.equal(batches.filter((batch) => batch.includes('<task-id>' + id + '</task-id>')).length, 1);
+});
+
+test('expanded report is available by read after reopening the daemon store', async (t) => {
+  const { store, orch, make, dbPath } = fixture(t);
+  const parent = orch.bindLeadTab('report-restart', adapterId);
+  const id = await spawn(orch, parent, 'expanded-report');
+  const report = 'Status: done\n' + 'x'.repeat(5000) + 'last line';
+  orch.handleAdapterEvent({ type: 'text_delta', tabSessionId: id, delta: '<expand-report/>\n' + report });
+  done(orch, id);
+  orch.dispose();
+  store.close();
+  const reopened = createWorkflowStore(dbPath);
+  const restarted = make(reopened);
+  try {
+    assert.equal(await restarted.mcpHandler.handleAgentTool(ctx(parent), { type: 'read', task_id: id }), report);
+  } finally { restarted.dispose(); reopened.close(); }
+});
+
+test('runtime delivers baseline, delta and one post-compact reinjection to adapter', async (t) => {
+  const received = [];
+  globalThis.__captureLead = (req) => received.push(req);
+  t.after(() => { delete globalThis.__captureLead; });
+  const runtime = await createRuntime(() => {});
+  t.after(() => runtime.dispose());
+  const send = async (prompt, orchestrationMode = 'balanced') => {
+    assert.deepEqual(await runtime.invoke('agent-agy:prompt.send', { tabSessionId: 'lead-runtime', cwd: process.cwd(), prompt, orchestrationMode }), { ok: true });
+    return received.at(-1);
+  };
+  const first = await send('first');
+  assert.equal(first.prompt, 'first');
+  assert.match(first.systemPromptAppend, /작업 규칙.*위임 모드: Balanced/s);
+  const changed = await send('second', 'swarm');
+  assert.match(changed.systemPromptAppend, /작업 규칙.*위임 모드: Swarm/s);
+  assert.match(changed.prompt, /modeRules.*위임 모드: Swarm.*second/s);
+  assert.doesNotMatch(changed.prompt, /workflowRules|botPrompt|projectInstructions/);
+  const compact = await send('/compact', 'swarm');
+  assert.equal(compact.prompt, '/compact');
+  const next = await send('third', 'swarm');
+  assert.match(next.prompt, /workflowRules.*modeRules.*third/s);
+  assert.equal((await send('fourth', 'swarm')).prompt, 'fourth');
+  assert.equal(compact.systemPromptAppend, changed.systemPromptAppend);
+  assert.equal(next.systemPromptAppend, changed.systemPromptAppend);
 });

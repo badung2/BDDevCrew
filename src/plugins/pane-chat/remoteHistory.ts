@@ -38,6 +38,18 @@ export function stripInternalUserPrefixes(raw: string): string {
   // Some providers prepend attachment references outside the daemon's notice.
   const attachments = leadingAttachmentRefs.exec(plain)?.[0] ?? '';
   const prompt = plain.slice(attachments.length);
+  const framed = /^\[lead-instructions lines=([1-9]\d*)\]\r?\n/.exec(prompt);
+  if (framed) {
+    const lines = /[^\r\n]*(?:\r\n|\r|\n)/y;
+    lines.lastIndex = framed[0].length;
+    for (let i = 0; i < Number(framed[1]); i++) {
+      if (!lines.test(prompt)) return plain;
+    }
+    const body = /^\r?\n---\r?\n\r?\n/.exec(prompt.slice(lines.lastIndex));
+    if (!body) return plain;
+    const visible = stripA2uiPromptPrefix(prompt.slice(lines.lastIndex + body[0].length));
+    return visible ? attachments + visible : attachments.trimEnd();
+  }
   const start = delegationNoticeStart.exec(prompt);
   if (!start) return plain;
 
@@ -70,7 +82,7 @@ export function parseTaskNotifications(text: string): ParsedTaskNotification[] |
   let cursor = 0;
   let match: RegExpExecArray | null;
   const readTag = (body: string, name: string): string | undefined => {
-    const m = body.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`));
+    const m = body.match(new RegExp(`<${name}${name === 'result' ? '(?:\\s+[\\w-]+="[^"<>]*")*\\s*' : ''}>([\\s\\S]*?)<\\/${name}>`));
     return m ? m[1].trim() : undefined;
   };
   while ((match = blockRe.exec(text)) !== null) {

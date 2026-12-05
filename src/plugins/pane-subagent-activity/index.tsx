@@ -75,7 +75,7 @@ function ChatBubble({ label, text, thinking, tools, streaming, user }: { label: 
 
 let selectionCleanupTimer: ReturnType<typeof setTimeout> | undefined;
 
-const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
+const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab, active }) => {
   const groups = useLayoutStore((s) => s.groups);
   const focusedGroupId = useLayoutStore((s) => s.focusedGroupId);
   const lastFocusedChatIdRef = useRef<string | null>(null);
@@ -233,7 +233,7 @@ const SubagentActivityPane: React.FC<PaneComponentProps> = ({ tab }) => {
   };
 
   return (
-    <div className="h-full w-full flex flex-col min-h-0" style={{ background: 'var(--bg)', color: 'var(--fg)' }}>
+    <div className="h-full w-full flex flex-col min-h-0" aria-hidden={!active} style={{ display: active ? undefined : 'none', background: 'var(--bg)', color: 'var(--fg)' }}>
       {/* Header */}
       <div className="shrink-0 px-3 py-2 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
         <div className="flex items-center gap-1.5 min-w-0">

@@ -68,6 +68,24 @@ interface LeadContext {
   pendingNotifications: Array<{ envelope: string; group?: string }>;
 }
 
+const DEFAULT_REPORT_CHARS = 1_500;
+const EXPANDED_REPORT_CHARS = 4_000;
+const MAX_STORED_RESULT_CHARS = 64_000;
+export const MAX_NOTIFICATION_BATCH_CHARS = 12_000;
+
+export function parseCompletionReport(text: string) {
+  const trimmed = text.trim();
+  const marker = /^<expand-report\/>[^\S\r\n]*(?:\r?\n|$)/;
+  const expanded = marker.test(trimmed);
+  return { summary: trimmed.replace(marker, '').trimStart(), limit: expanded ? EXPANDED_REPORT_CHARS : DEFAULT_REPORT_CHARS };
+}
+
+export function renderCompletionResult(summary: string, limit: number, sid: string): string {
+  return summary.length <= limit
+    ? `<result>${summary}</result>`
+    : `<result truncated="true" total_chars="${summary.length}">${summary.slice(0, limit)}\n... [필요 시 agent_manage(action: "read", task_id: "${sid}")로 전문 조회]</result>`;
+}
+
 type LeadTurn = Omit<LeadContext, 'inTurn' | 'pendingNotifications'>;
 
 export interface OrchestratorDeps {
@@ -210,6 +228,7 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       }
     }
     if (previous && previous.parent !== parent) detachLeadTab(tab, previous.adapterId);
+    if (!external && !reusable) deps.store.resetLeadPrompt(parent);
     tabs.set(tab, { adapterId, parent, conversationId: external, watched: !forTurn || Boolean(reusable && previous.watched) });
     if (owner !== tab && (forTurn || !owner || !leads.get(parent)?.inTurn)) {
       owners.set(parent, tab);
@@ -315,9 +334,19 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
     const lead = leads.get(parentSessionId);
     if (!lead || owners.get(parentSessionId) !== lead.tabSessionId || lead.inTurn
       || notificationSends.has(parentSessionId) || lead.pendingNotifications.length === 0) return;
-    const batch = new Set(lead.pendingNotifications.filter((item) => !item.group));
+    const batch = new Set<LeadContext['pendingNotifications'][number]>();
+    let combined = '';
+    for (const item of lead.pendingNotifications) {
+      if (item.group) continue;
+      const envelope = item.envelope.length <= MAX_NOTIFICATION_BATCH_CHARS ? item.envelope
+        : item.envelope.split('\n').slice(0, 5).join('\n').slice(0, MAX_NOTIFICATION_BATCH_CHARS - 200)
+          + '\n<result truncated="true">알림 상한 초과: 위 작업 ID로 agent_manage(action: "read") 조회</result>\n</task-notification>';
+      const next = combined ? combined + '\n\n' + envelope : envelope;
+      if (next.length > MAX_NOTIFICATION_BATCH_CHARS) break;
+      batch.add(item);
+      combined = next;
+    }
     if (!batch.size) return;
-    const combined = [...batch].map((item) => item.envelope).join('\n\n');
     const sentTab = lead.tabSessionId;
     const createdAt = Date.now();
     notificationSends.add(parentSessionId);
@@ -1424,17 +1453,17 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
       live.record.stage = live.record.status;
       if (ev.error) live.record.failureReason = ev.error;
       live.record.endedAt = Date.now();
-      const summary = live.currentText.trim() || ev.error || '(완료)';
-      live.lastCompletedText = live.currentText || summary;
-      live.record.resultSummary = summary.slice(0, 4000);
+      const report = parseCompletionReport(live.currentText || '');
+      const summary = report.summary || ev.error || '(완료)';
+      live.lastCompletedText = summary;
+      live.record.resultSummary = summary.length <= MAX_STORED_RESULT_CHARS ? summary
+        : summary.slice(0, MAX_STORED_RESULT_CHARS) + '\n[데몬 저장 상한 초과: 이후 내용 생략]';
       persistAndPublish(live, true);
       publishApproval({ runId: sid, parentSessionId: live.record.parentSessionId, pendingApproval: null, pendingQuestion: null });
 
       // Build async <task-notification> for Lead (special user-direct attribution when user intervened!)
       const isUserDirect = live.pendingOrigin === 'user-direct';
-      const result = summary.length <= 1200
-        ? `<result>${summary}</result>`
-        : `<result truncated="true" total_chars="${summary.length}">${summary.slice(0, 500)}\n... [truncated: ${summary.length} chars total; 필요 시 agent_manage(action: "read", task_id: "${sid}")로 전문 조회]</result>`;
+      const result = renderCompletionResult(summary, report.limit, sid);
       const envelope = isUserDirect
         ? [
             '<task-notification origin="user-direct">',

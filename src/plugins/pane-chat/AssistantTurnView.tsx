@@ -600,6 +600,7 @@ export interface AssistantTurnViewProps {
   hideInlineSteps?: boolean;
   hideInlineA2ui?: boolean;
   isSessionRunning?: boolean;
+  showSearchableWork?: boolean;
   cwd?: string;
   groupId?: string;
   onA2uiPin?: () => void;
@@ -616,6 +617,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
   hideInlineSteps = false,
   hideInlineA2ui = false,
   isSessionRunning = false,
+  showSearchableWork = false,
   cwd,
   groupId,
   onA2uiPin,
@@ -873,7 +875,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
               {workExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               <span>{workSummaryLabel}</span>
             </button>
-            {workExpanded && (
+            {(workExpanded || (showSearchableWork && workBlocks.some((block) => block.type === 'text'))) && (
               <div
                 className="mt-1.5 pl-3 border-l-2 space-y-2"
                 style={{ borderColor: 'var(--border)' }}
@@ -1232,7 +1234,7 @@ export const UserMessageBubble: React.FC<{
         {message.images && message.images.length > 0 && (
           <MessageAttachmentGrid images={message.images} chipBackground="var(--card)" />
         )}
-        {visibleText}
+        <span data-chat-search-text>{visibleText}</span>
       </div>
     </div>
   );

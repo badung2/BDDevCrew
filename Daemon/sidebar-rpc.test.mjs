@@ -143,6 +143,6 @@ test('built daemon IPC preserves project-fold and reorder; hidden and deleted se
     assert.equal(existsSync(transcript), true);
   } finally {
     await Promise.all([a?.close(), b?.close()]);
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
   }
 });

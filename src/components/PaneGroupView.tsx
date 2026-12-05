@@ -369,7 +369,9 @@ export const PaneGroupView: React.FC<PaneGroupViewProps> = ({ group, focused }) 
 
   return (
     <div
+      data-pane-group-id={group.id}
       onMouseDown={() => setFocusedGroup(group.id)}
+      onFocusCapture={() => setFocusedGroup(group.id)}
       className="flex-1 min-w-0 min-h-0 flex flex-col relative overflow-hidden"
       style={{
         background: 'var(--bg)',

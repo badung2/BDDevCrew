@@ -21,7 +21,7 @@ import { BOT_BUS, botIdFromHomeSession } from '../src/shared/botProtocol';
 import { applyTranscriptWindow, createTranscriptLoadCache } from './transcriptWindow';
 import { createWorkflowStore, registerWorkflowRpc } from './workflows';
 import { createCrewPluginStore, registerCrewPluginRpc, resolveCrewPluginsForAgent, resolveCrewPluginsForLead } from './crewPlugins';
-import { composeLeadWorkflowPrompt } from './workflowSeeds';
+import { composeLeadWorkflowSections } from './workflowSeeds';
 import { resolveActiveCommandGuard } from '../src/shared/commandGuard';
 import { createCrewMcpServer } from './crewMcpServer';
 import { createLeadNotificationRoutes, createSubagentOrchestrator } from './subagentOrchestrator';
@@ -73,7 +73,6 @@ export async function createRuntime(publish: Publish) {
   disposers.push(() => botStore.close());
   let botScheduler: BotScheduler | undefined;
   const publishBotState = () => publish(BOT_BUS.CHANGED, botStore.getStateSnapshot());
-  const leadTurnSettings = new Map<string, { workflowId: string; orchestrationMode: string }>();
   type BotHomeBinding = {
     botId: string; tabSessionId: string; adapterId: string; bridgeTabId: string; startedAt: number; active: boolean;
   };
@@ -158,7 +157,7 @@ export async function createRuntime(publish: Publish) {
   deleteSubagentParent = (adapterId, conversationId) => {
     const parent = workflowStore.getLeadParent(adapterId, conversationId) ?? conversationId;
     orchestrator.deleteRunsForParent(parent);
-    leadTurnSettings.delete(parent);
+    workflowStore.resetLeadPrompt(parent);
     crewMcp.revokeSession(parent);
   };
   orchestrator.registerRpc((method, handler) => methods.set(method, handler));
@@ -251,17 +250,18 @@ export async function createRuntime(publish: Publish) {
             const exploreAvailable = Boolean(exploreAgent?.enabled && exploreAgent.harnessId && exploreAgent.model);
             const workflow = workflowStore.getWorkflow(wfId) || workflowStore.getWorkflow('default');
             const projectInstructions = typeof p.projectId === 'string' ? projects.getInstructions(p.projectId) : undefined;
-            const systemPromptAppend = [composeLeadWorkflowPrompt({
+            const { workflowRules, modeRules } = composeLeadWorkflowSections({
               workflow,
               leadAgent: allAgents.find((a) => a.kind === 'lead') || null,
               orchestrationMode: orchMode,
               concurrency: workflowStore.getOrchestrationConcurrency(),
               availableSubagents,
               exploreAvailable,
-            }), botPrompt, projectInstructions?.trim() ? `[프로젝트 지침]\n${projectInstructions}` : undefined].filter(Boolean).join('\n\n');
+            });
+            const projectRules = projectInstructions?.trim() ? `[프로젝트 지침]\n${projectInstructions}` : '';
+            const systemPromptAppend = [workflowRules + '\n\n---\n\n' + modeRules, botPrompt, projectRules].filter(Boolean).join('\n\n');
+            const leadPrompt = typeof p.prompt === 'string' ? workflowStore.prepareLeadPrompt(parent, p.prompt, { workflowRules, modeRules, botPrompt, projectInstructions: projectRules }, orchMode, Boolean(p[completionNotification])) : undefined;
             const nextSettings = { workflowId: wfId, orchestrationMode: orchMode };
-            const previous = leadTurnSettings.get(parent);
-            const changed = !p[completionNotification] && previous && (previous.workflowId !== wfId || previous.orchestrationMode !== orchMode);
             const mcpContext = {
               parentSessionId: parent,
               parentAdapterId: id,
@@ -291,16 +291,13 @@ export async function createRuntime(publish: Publish) {
               ...(id === AGENT_AGY_MANIFEST.id && conversationId ? { agyConversationId: conversationId } : {}),
               commandGuard,
               systemPromptAppend,
-              ...(changed && typeof p.prompt === 'string' ? {
-                prompt: '[작업 규칙 · 위임 모드 변경 알림]\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요.\n\n'
-                  + systemPromptAppend + '\n\n---\n\n' + p.prompt,
-              } : {}),
+              ...(leadPrompt ? { prompt: leadPrompt.prompt } : {}),
               ...(mcpCred ? { crewMcpUrl: mcpCred.url, crewMcpToken: mcpCred.token, crewMcpBridgePath: mcpCred.bridgePath } : {}),
             };
             return Promise.resolve(turns.invoke(send, id, enriched, caller)).then((result) => {
               const accepted = (result as { ok?: boolean } | undefined)?.ok === true;
+              if (accepted) leadPrompt?.accept();
               settleLeadTurn(accepted);
-              if (accepted) leadTurnSettings.set(parent, nextSettings);
               return result;
             }, (error) => {
               settleLeadTurn(false);

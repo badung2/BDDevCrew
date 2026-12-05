@@ -1,0 +1,22 @@
+.chat-search-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 10px 0 auto;
+  max-width: calc(100% - 20px);
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-search-bar input { width: 12rem; min-width: 0; padding: 4px; color: var(--fg); }
+.chat-search-bar output { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chat-search-bar button { padding: 4px; border-radius: 4px; cursor: pointer; }
+.chat-search-bar button:disabled { opacity: .4; cursor: default; }
+.chat-search-bar button:not(:disabled):hover { background: var(--surface-active); color: var(--fg); }
+.chat-search-bar :focus-visible { outline: 2px solid var(--accent-fg); outline-offset: -1px; }
+::highlight(chat-search-match) { background-color: color-mix(in srgb, var(--accent) 36%, var(--bg)); color: var(--fg); }
+::highlight(chat-search-current) { background-color: var(--fg); color: var(--bg); }

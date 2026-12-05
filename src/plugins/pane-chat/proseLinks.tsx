@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FolderOpen, X } from 'lucide-react';
 import { getDeskKernelBridge } from '../../kernel/client';
@@ -93,7 +93,7 @@ export const InlineImageLightbox: React.FC<{
 export function useProseLinks(remoteWorkspace: boolean, groupId?: string) {
   const [lightbox, setLightbox] = useState<{ src: string; alt?: string; localPath?: string } | null>(null);
 
-  const handleProseClick = (e: React.MouseEvent<HTMLElement>) => {
+  const handleProseClick = useCallback((e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
@@ -147,7 +147,8 @@ export function useProseLinks(remoteWorkspace: boolean, groupId?: string) {
       e.stopPropagation();
       void getDeskKernelBridge()?.rpc.invoke('kernel:shell:open-external', { url: href });
     }
-  };
+  }, [remoteWorkspace, groupId]);
 
-  return { handleProseClick, lightbox, closeLightbox: () => setLightbox(null) };
+  const closeLightbox = useCallback(() => setLightbox(null), []);
+  return { handleProseClick, lightbox, closeLightbox };
 }

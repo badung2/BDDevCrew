@@ -242,7 +242,7 @@ function Node({ node, controls, inRow = false, isRoot = false }: { node: A2uiNod
   }
 }
 
-export default function InteractiveSurface({ surface, onAction, onPin, onClick }: {
+const InteractiveSurface = React.memo(function InteractiveSurface({ surface, onAction, onPin, onClick }: {
   onClick: React.MouseEventHandler<HTMLElement>;
   surface: Surface;
   onPin?: () => void;
@@ -267,4 +267,6 @@ export default function InteractiveSurface({ surface, onAction, onPin, onClick }
     <Node node={surface.root} controls={{ data, setValue, send }} isRoot />
     {failed && <p role="status" className="text-xs">카드에 보낼 입력이 너무 길어.</p>}
   </section>;
-}
+});
+
+export default InteractiveSurface;

@@ -524,7 +524,12 @@ export interface AssistantTurnViewProps {
   browser?: boolean;
 }
 
-export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
+const PlanMarkdown = React.memo(function PlanMarkdown({ text, cwd, remote, browser, onClick }: { text: string; cwd?: string; remote: boolean; browser: boolean; onClick: React.MouseEventHandler<HTMLElement> }) {
+  const html = useMemo(() => renderSanitizedMarkdown(text, cwd, remote, browser), [text, cwd, remote, browser]);
+  return <div className="md-prose text-[12.5px] leading-relaxed" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+export const AssistantTurnView: React.FC<AssistantTurnViewProps> = React.memo(({
   message,
   transcriptView,
   expandThinkingByDefault,
@@ -668,11 +673,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
           <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-fg)' }}>
             제안된 구현 계획
           </div>
-          <div
-            className="md-prose text-[12.5px] leading-relaxed"
-            onClick={handleProseClick}
-            dangerouslySetInnerHTML={{ __html: renderSanitizedMarkdown(block.text, cwd, remoteWorkspace, browser) }}
-          />
+          <PlanMarkdown text={block.text} cwd={cwd} remote={remoteWorkspace} browser={browser} onClick={handleProseClick} />
         </div>
       );
     }
@@ -786,7 +787,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
       )}
     </div>
   );
-};
+});
 
 export const QueuedUserBubble: React.FC<{
   prompt: string;
@@ -936,7 +937,7 @@ const TaskNotificationItemCard: React.FC<{ item: ParsedTaskNotification }> = ({ 
 export const UserMessageBubble: React.FC<{
   message: ChatMessage;
   previousAssistantText?: string;
-}> = ({ message, previousAssistantText }) => {
+}> = React.memo(({ message, previousAssistantText }) => {
   const [copied, setCopied] = useState(false);
   const [showRawAction, setShowRawAction] = useState(false);
 
@@ -1098,4 +1099,4 @@ export const UserMessageBubble: React.FC<{
       </div>
     </div>
   );
-};
+});

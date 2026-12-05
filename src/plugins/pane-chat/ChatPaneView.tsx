@@ -60,7 +60,7 @@ import { fmtKo } from '../../utils/formatKo';
 import { AssistantTurnView, StepsChecklistView, UserMessageBubble } from './AssistantTurnView';
 import { SubagentPanel } from './SubagentPanel';
 import { PinnedA2uiDock } from './a2ui/Answer';
-import { findActiveA2uiMessage, getAssistantA2uiText } from './a2ui/activeMessage';
+import { extractMessageA2uiSurfaces, getAssistantA2uiText, type ActiveA2uiMessage } from './a2ui/activeMessage';
 import { ChatPaneActiveContext, ComposerAttachmentStrip } from './AttachmentThumbnail';
 import { ModelPickerPopover } from './ModelPickerPopover';
 import { canValidateModelDefaults, rememberModel, resolveNewChatModel } from './modelDefaults';
@@ -84,7 +84,7 @@ import { RemoteDirectoryPicker } from '../../remote/RemoteDirectoryPicker';
 import { PROJECT_RPC, projectOwnerKey, type ProjectEntry } from '../../shared/projectProtocol';
 import { PROJECT_FILES_PANE } from '../pane-project-files';
 import { uploadChatFile } from './remoteUploads';
-import { getUserTurnEntry } from './remoteHistory';
+import { getUserTurnEntry, isTaskNotificationMessage } from './remoteHistory';
 
 const INITIAL_MESSAGE_COUNT = 40;
 const MESSAGE_PAGE_SIZE = 30;
@@ -221,12 +221,29 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       return '';
     }
   });
-  useEffect(() => {
+  const draftRef = useRef({ key: draftStorageKey, value: input });
+  const flushDraft = useCallback((key: string, value: string) => {
     try {
-      if (input) localStorage.setItem(draftStorageKey, input);
-      else localStorage.removeItem(draftStorageKey);
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
     } catch { /* ignore storage quota */ }
-  }, [draftStorageKey, input]);
+  }, []);
+  useLayoutEffect(() => () => {
+    const draft = draftRef.current;
+    if (draft.key === draftStorageKey) flushDraft(draft.key, draft.value);
+  }, [draftStorageKey, flushDraft]);
+  useLayoutEffect(() => {
+    if (draftRef.current.key !== draftStorageKey) {
+      let value = '';
+      try { value = localStorage.getItem(draftStorageKey) || ''; } catch { /* ignore storage errors */ }
+      draftRef.current = { key: draftStorageKey, value };
+      setInput(value);
+      return;
+    }
+    draftRef.current = { key: draftStorageKey, value: input };
+    const timer = window.setTimeout(() => flushDraft(draftStorageKey, input), 300);
+    return () => window.clearTimeout(timer);
+  }, [draftStorageKey, input, flushDraft]);
   const [authCode, setAuthCode] = useState('');
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [remotePicker, setRemotePicker] = useState<'dir' | 'file' | null>(null);
@@ -306,10 +323,25 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     return { messageId: last.id, items: block.items };
   }, [messages, isRunning, unpinnedStepsMsgId]);
 
-  const activeA2ui = useMemo(
-    () => (isRunning ? null : findActiveA2uiMessage(messages)),
-    [messages, isRunning],
-  );
+  const a2uiHistory = useMemo(() => {
+    let active: ActiveA2uiMessage | null = null;
+    const before: Array<string | undefined> = [];
+    for (const message of messages) {
+      if (message.role === 'user') {
+        before.push(active ? getAssistantA2uiText(active.message) : undefined);
+        if (!isTaskNotificationMessage(message)) active = null;
+      } else {
+        before.push(undefined);
+        if (message.streaming) active = null;
+        else {
+          const surfaces = extractMessageA2uiSurfaces(message);
+          if (surfaces.length) active = { message, surfaces };
+        }
+      }
+    }
+    return { before, active };
+  }, [messages]);
+  const activeA2ui = isRunning ? null : a2uiHistory.active;
 
   const pinnedA2ui = useMemo(() => {
     if (!activeA2ui) return null;
@@ -1266,6 +1298,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     setPendingContextAdvice(null);
     if (!liveText && liveAttachments.length === 0) return;
     if (!pending.fromQueue) {
+      draftRef.current = { key: draftStorageKey, value: '' };
+      flushDraft(draftStorageKey, '');
       postSubmitGuardUntilRef.current = Date.now() + 80;
       isComposingRef.current = false;
       compositionDataRef.current = '';
@@ -1335,6 +1369,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       }
     }
     setPendingContextAdvice(null);
+    draftRef.current = { key: draftStorageKey, value: '' };
+    flushDraft(draftStorageKey, '');
 
     // Force macOS Korean IME to terminate any in-flight composition cleanly so no ghost syllable leaks back
     postSubmitGuardUntilRef.current = Date.now() + 80;
@@ -1728,6 +1764,51 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     suppressScrollUntilRef.current = performance.now() + 500;
   };
 
+  const activeA2uiMessageId = activeA2ui?.message.id;
+  const handleA2uiPin = useCallback(() => {
+    if (activeA2uiMessageId) setA2uiPin({ sessionId, messageId: activeA2uiMessageId, pinned: true });
+  }, [sessionId, activeA2uiMessageId]);
+  const handleA2uiAction = useCallback<NonNullable<React.ComponentProps<typeof AssistantTurnView>['onA2uiAction']>>((action) => {
+    if (activeA2uiMessageId && externalSessionId) void useChatSessionStore.getState().sendA2uiAction({
+      sessionId, messageId: activeA2uiMessageId, adapterId, externalSessionId, hostId,
+    }, action);
+  }, [sessionId, activeA2uiMessageId, adapterId, externalSessionId, hostId]);
+  const messageList = useMemo(() => messages.slice(visibleStart).map((m, visibleIndex) => {
+              const idx = visibleStart + visibleIndex;
+              if (m.role === 'user') {
+                const prevAssistantText = a2uiHistory.before[idx];
+                const isUserTurn = getUserTurnEntry(m) !== null;
+                return <div key={m.id} data-msg-anchor-id={m.id} data-chat-user-turn={isUserTurn ? '' : undefined}><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
+              }
+              return (
+                <div key={sessionId + ":" + m.id} data-msg-anchor-id={m.id}>
+                <AssistantTurnView
+                  message={m}
+                  showSearchableWork={searchHasQuery}
+                  isSessionRunning={isRunning && m.id === messages.at(-1)?.id}
+                  transcriptView={cfg.transcriptView || 'normal'}
+                  expandThinkingByDefault={typeof cfg.expandThinkingByDefault === 'boolean' ? cfg.expandThinkingByDefault : undefined}
+                  expandToolsByDefault={typeof cfg.expandToolsByDefault === 'boolean' ? cfg.expandToolsByDefault : undefined}
+                  translateThinking={Boolean(cfg.translateThinking)}
+                  hideInlineSteps={pinnedSteps?.messageId === m.id}
+                  hideInlineA2ui={pinnedA2ui?.messageId === m.id}
+                  onA2uiPin={!isRunning && m.id === activeA2uiMessageId
+                    ? handleA2uiPin : undefined}
+                  cwd={state.cwd}
+                  groupId={groupId}
+                  onA2uiAction={m.id === activeA2uiMessageId && externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt
+                    ? handleA2uiAction
+                    : undefined}
+                />
+                </div>
+              );
+            }), [
+    messages, visibleStart, a2uiHistory, sessionId, searchHasQuery, isRunning,
+    cfg.transcriptView, cfg.expandThinkingByDefault, cfg.expandToolsByDefault, cfg.translateThinking,
+    pinnedSteps?.messageId, pinnedA2ui?.messageId, activeA2uiMessageId, handleA2uiPin,
+    state.cwd, groupId, externalSessionId, adapterAvailable, authPrompt, permissionPrompt, questionPrompt, handleA2uiAction,
+  ]);
+
   return (
     <ChatPaneActiveContext.Provider value={active}>
     <div
@@ -1891,39 +1972,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               </div>
             </div>
           ) : (
-            messages.slice(visibleStart).map((m, visibleIndex) => {
-              const idx = visibleStart + visibleIndex;
-              if (m.role === 'user') {
-                const activeBefore = idx > 0 ? findActiveA2uiMessage(messages, idx) : null;
-                const prevAssistantText = activeBefore ? getAssistantA2uiText(activeBefore.message) : undefined;
-                const isUserTurn = getUserTurnEntry(m) !== null;
-                return <div key={m.id} data-msg-anchor-id={m.id} data-chat-user-turn={isUserTurn ? '' : undefined}><UserMessageBubble message={m} previousAssistantText={prevAssistantText} /></div>;
-              }
-              return (
-                <div key={sessionId + ":" + m.id} data-msg-anchor-id={m.id}>
-                <AssistantTurnView
-                  message={m}
-                  showSearchableWork={searchHasQuery}
-                  isSessionRunning={isRunning && m.id === messages.at(-1)?.id}
-                  transcriptView={cfg.transcriptView || 'normal'}
-                  expandThinkingByDefault={typeof cfg.expandThinkingByDefault === 'boolean' ? cfg.expandThinkingByDefault : undefined}
-                  expandToolsByDefault={typeof cfg.expandToolsByDefault === 'boolean' ? cfg.expandToolsByDefault : undefined}
-                  translateThinking={Boolean(cfg.translateThinking)}
-                  hideInlineSteps={pinnedSteps?.messageId === m.id}
-                  hideInlineA2ui={pinnedA2ui?.messageId === m.id}
-                  onA2uiPin={!isRunning && m.id === activeA2ui?.message.id
-                    ? () => setA2uiPin({ sessionId, messageId: m.id, pinned: true }) : undefined}
-                  cwd={state.cwd}
-                  groupId={groupId}
-                  onA2uiAction={m.id === activeA2ui?.message.id && externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt
-                    ? (action) => void useChatSessionStore.getState().sendA2uiAction({
-                      sessionId, messageId: m.id, adapterId, externalSessionId, hostId,
-                    }, action)
-                    : undefined}
-                />
-                </div>
-              );
-            })
+            messageList
           )}
 
           {errorText && (
@@ -2292,6 +2341,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               const newTab = useLayoutStore.getState().groups[groupId]?.tabs.find(t => t.id === newTabId);
               if (!newTab) return;
               if (!pending.fromQueue) {
+                draftRef.current = { key: draftStorageKey, value: '' };
+                flushDraft(draftStorageKey, '');
                 postSubmitGuardUntilRef.current = Date.now() + 80;
                 isComposingRef.current = false;
                 compositionDataRef.current = '';

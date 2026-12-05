@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2, X } from 'lucide-react';
 import { isA2uiBinding, parseA2uiFences, resolveA2uiValue, type A2uiAction, type A2uiNode, type A2uiSegment } from '../../../shared/a2ui';
 import { renderSanitizedMarkdown } from '../sanitizeMarkdown';
@@ -95,56 +95,135 @@ function splitMarkdownBlocks(markdown: string): string[] {
   return blocks;
 }
 
-const MemoMarkdownChunk = React.memo(function MemoMarkdownChunk({
-  value, cwd, remote, browser, animate, onClick,
-}: {
+const REVEAL_MS = 280; // Keep in sync with .md-stream-reveal.
+type RevealRange = { start: number; end: number; addedAt: number };
+type RevealFrame = { text: string; ranges: RevealRange[] };
+
+function advanceReveal(previous: RevealFrame, text: string, now: number): RevealFrame {
+  const old = previous.text;
+  const active = previous.ranges.filter(({ addedAt }) => now - addedAt < REVEAL_MS);
+  const ranges: RevealRange[] = [];
+  const add = (start: number, end: number, addedAt: number) => {
+    if (start === end) return;
+    const last = ranges.at(-1);
+    if (last?.end === start && last.addedAt === addedAt) last.end = end;
+    else ranges.push({ start, end, addedAt });
+  };
+  let rangeIndex = 0;
+  const keep = (from: number, to: number, offset: number) => {
+    while (rangeIndex < active.length && active[rangeIndex].end <= from) rangeIndex++;
+    while (rangeIndex < active.length) {
+      const range = active[rangeIndex];
+      if (range.start >= to) break;
+      add(Math.max(from, range.start) + offset, Math.min(to, range.end) + offset, range.addedAt);
+      if (range.end > to) break;
+      rangeIndex++;
+    }
+  };
+
+  let prefix = 0;
+  while (prefix < old.length && prefix < text.length && old[prefix] === text[prefix]) prefix++;
+  let oldEnd = old.length;
+  let newEnd = text.length;
+  // Marked can append its own newline (e.g. inside <pre>); don't age it again.
+  while (oldEnd > prefix && newEnd > prefix && old[oldEnd - 1] === text[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  keep(0, prefix, 0);
+  // Closing inline Markdown can remove visible delimiters. Carry the surviving
+  // text's age across that reparse rather than fading the formatted text again.
+  let fresh = prefix;
+  for (let from = prefix; fresh < newEnd && from < oldEnd;) {
+    const char = String.fromCodePoint(text.codePointAt(fresh)!);
+    const match = old.indexOf(char, from);
+    if (match < 0 || match + char.length > oldEnd) break;
+    keep(match, match + char.length, fresh - match);
+    fresh += char.length;
+    from = match + char.length;
+  }
+  add(fresh, newEnd, now);
+  keep(oldEnd, old.length, newEnd - oldEnd);
+  return { text, ranges };
+}
+
+type MarkdownChunkProps = {
   value: string;
   cwd?: string;
   remote: boolean;
   browser: boolean;
-  animate: boolean;
   onClick: React.MouseEventHandler<HTMLDivElement>;
-}) {
+};
+
+const MemoMarkdownChunk = React.memo(function MemoMarkdownChunk({
+  value, cwd, remote, browser, onClick,
+}: MarkdownChunkProps) {
   const html = useMemo(() => renderSanitizedMarkdown(value, cwd, remote, browser), [value, cwd, remote, browser]);
-  return (
-    <div
-      className={animate ? 'md-prose break-words md-stream-fade' : 'md-prose break-words'}
-      onClick={onClick}
-      data-chat-search-text
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
+  return <div className="md-prose break-words" onClick={onClick} data-chat-search-text dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-function StreamingMarkdown({
-  value, streaming, cwd, remote, browser, onClick,
-}: {
-  value: string;
-  streaming: boolean;
-  cwd?: string;
-  remote: boolean;
-  browser: boolean;
-  onClick: React.MouseEventHandler<HTMLDivElement>;
-}) {
-  const displayed = useSmoothStreamingText(value, streaming);
-  const blocks = useMemo(() => (streaming ? splitMarkdownBlocks(displayed) : [displayed]), [displayed, streaming]);
+const StreamingMarkdownChunk = React.memo(function StreamingMarkdownChunk({
+  value, cwd, remote, browser, onClick,
+}: MarkdownChunkProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const previous = useRef<RevealFrame>({ text: '', ranges: [] });
+  const html = useMemo(() => renderSanitizedMarkdown(value, cwd, remote, browser), [value, cwd, remote, browser]);
 
-  if (!streaming) {
-    return <MemoMarkdownChunk value={displayed} cwd={cwd} remote={remote} browser={browser} animate={false} onClick={onClick} />;
-  }
+  useLayoutEffect(() => {
+    const host = hostRef.current!;
+    const doc = host.ownerDocument;
+    const template = doc.createElement('template');
+    template.innerHTML = html; // Already sanitized; decorate text nodes only.
+    const content = template.content;
+    const now = performance.now();
+    const frame = advanceReveal(previous.current, content.textContent ?? '', now);
+    previous.current = frame;
+    const walker = doc.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+    let offset = 0;
+    let i = 0;
+    for (const node of nodes) {
+      const end = offset + node.length;
+      let tail = node;
+      let cursor = offset;
+      while (i < frame.ranges.length && frame.ranges[i].start < end) {
+        const { start, end: rangeEnd, addedAt } = frame.ranges[i];
+        if (rangeEnd <= cursor) { i++; continue; }
+        if (start > cursor) {
+          tail = tail.splitText(start - cursor);
+          cursor = start;
+        }
+        const cut = Math.min(end, rangeEnd);
+        const rest = cut < end ? tail.splitText(cut - cursor) : null;
+        const span = doc.createElement('span');
+        span.className = 'md-stream-reveal';
+        span.style.animationDelay = `-${now - addedAt}ms`;
+        tail.replaceWith(span);
+        span.append(tail);
+        if (rangeEnd === cut) i++;
+        if (!rest) break;
+        tail = rest;
+        cursor = cut;
+      }
+      offset = end;
+    }
+    host.replaceChildren(content);
+  }, [html]);
+
+  return <div ref={hostRef} className="md-prose break-words" onClick={onClick} data-chat-search-text />;
+});
+
+function StreamingMarkdown({ value, streaming, ...props }: MarkdownChunkProps & { streaming: boolean }) {
+  const displayed = useSmoothStreamingText(value, streaming);
+  const blocks = useMemo(() => streaming ? splitMarkdownBlocks(displayed) : [], [displayed, streaming]);
+
+  if (!streaming) return <MemoMarkdownChunk {...props} value={displayed} />;
   return (
     <div className="md-stream-blocks">
-      {blocks.map((chunk, i) => (
-        <MemoMarkdownChunk
-          key={i}
-          value={chunk}
-          cwd={cwd}
-          remote={remote}
-          browser={browser}
-          animate={i === blocks.length - 1}
-          onClick={onClick}
-        />
-      ))}
+      {blocks.map((chunk, i) => i === blocks.length - 1
+        ? <StreamingMarkdownChunk key={i} {...props} value={chunk} />
+        : <MemoMarkdownChunk key={i} {...props} value={chunk} />)}
     </div>
   );
 }

@@ -31,6 +31,8 @@ export type StoredSubagentRun = SubagentRunRecord & { worktreeMerged?: boolean }
 
 const DEFAULT_DB_FILE = path.join(crewProfile, 'workflows.sqlite');
 const VALID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const isDelegationLimit = (limit: unknown): limit is number =>
+  typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 && limit <= 20;
 const VALID_MODES = new Set<OrchestrationMode>(['balanced', 'focused', 'swarm', 'conductor', 'none']);
 const VALID_KINDS = new Set<WorkflowAgentKind>(['lead', 'builtin', 'subagent']);
 const VALID_PERMS = new Set<WorkflowAgentPermission>(['inherit', 'read', 'read-write']);
@@ -514,15 +516,26 @@ export function createWorkflowStore(dbPath = DEFAULT_DB_FILE) {
 
   function getOrchestrationConcurrency(): OrchestrationConcurrencyConfig {
     const row = openDb().prepare('SELECT config_json FROM orchestration_settings WHERE id = 1').get();
-    return { ...DEFAULT_ORCHESTRATION_CONCURRENCY, ...(row ? JSON.parse(String(row.config_json)) : {}) };
+    const config = { ...DEFAULT_ORCHESTRATION_CONCURRENCY };
+    let stored: unknown;
+    try { stored = row ? JSON.parse(String(row.config_json)) : null; } catch { return config; }
+    if (stored && typeof stored === 'object') {
+      for (const [mode, limit] of Object.entries(stored)) {
+        if (mode !== 'none' && VALID_MODES.has(mode as OrchestrationMode) && isDelegationLimit(limit)) {
+          config[mode as OrchestrationMode] = limit;
+        }
+      }
+    }
+    return config;
   }
 
   function updateOrchestrationConcurrency(input: unknown): OrchestrationConcurrencyConfig {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('동시 실행 설정이 올바르지 않습니다.');
     const config = getOrchestrationConcurrency();
     for (const [mode, limit] of Object.entries(input)) {
-      if (mode === 'hostId') continue;
-      if (!VALID_MODES.has(mode as OrchestrationMode) || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20) {
+      if (mode === 'hostId' || (mode === 'none' && limit === 0)) continue;
+      if (mode === 'none') throw new Error('솔로 모드의 동시 실행 상한은 0으로 고정됩니다.');
+      if (!VALID_MODES.has(mode as OrchestrationMode) || !isDelegationLimit(limit)) {
         throw new Error('모드별 동시 실행 상한은 1~20 사이의 정수여야 합니다.');
       }
       config[mode as OrchestrationMode] = limit;

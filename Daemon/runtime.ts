@@ -1,4 +1,19 @@
 import os from 'node:os';
+
+const userErrors = {
+  HARNESS_DISABLED: '하네스가 비활성화되어 있습니다.',
+  METHOD_NOT_REGISTERED: 'Unsupported daemon method',
+  BOT_HOME_UNAVAILABLE: 'Bot is missing or disabled',
+  BOT_HOME_HARNESS_MISMATCH: 'Bot is assigned to another harness',
+  BOT_HOME_ACTIVE: 'Cancel the active bot turn before starting a new session',
+} as const;
+
+export class DaemonUserError extends Error {
+  constructor(readonly code: keyof typeof userErrors) {
+    super(userErrors[code]);
+    this.name = 'DaemonUserError';
+  }
+}
 import { randomUUID } from 'node:crypto';
 import { composeBotSystemPrompt, createBotStore, registerBotRpc } from './bots';
 import { createBotScheduler, type BotScheduler } from './botScheduler';
@@ -168,7 +183,7 @@ export async function createRuntime(publish: Publish) {
     const get = () => config.getPluginConfig(id);
     const allow = (name: string, fn: Handler) => {
       methods.set(name, (p, caller) => {
-        if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new Error('하네스가 비활성화되어 있습니다.');
+        if (!config.isPluginEnabled(id, manifest.defaultEnabled)) throw new DaemonUserError('HARNESS_DISABLED');
         if (name === id + ':prompt.send') {
           // Adapter RPCs are lead turns; subagents dispatch through getAdapter above.
           p = { ...p, isSubagent: false, ...resolveCrewPluginsForLead(crewPluginStore) };
@@ -182,8 +197,8 @@ export async function createRuntime(publish: Publish) {
             let botPrompt = '';
             if (botId) {
               const bot = botStore.getBot(botId);
-              if (!bot?.enabled || bot.homeSessionId !== tabSessionId) throw new Error('Bot is missing or disabled');
-              if (bot.harnessId && bot.harnessId !== id) throw new Error('Bot is assigned to another harness');
+              if (!bot?.enabled || bot.homeSessionId !== tabSessionId) throw new DaemonUserError('BOT_HOME_UNAVAILABLE');
+              if (bot.harnessId && bot.harnessId !== id) throw new DaemonUserError('BOT_HOME_HARNESS_MISMATCH');
               const now = Date.now();
               const binding = botHomes.get(tabSessionId);
               const cleared = !binding?.active && botStore.checkAndAutoClear(botId, now);
@@ -191,7 +206,7 @@ export async function createRuntime(publish: Publish) {
               const externalSessionId = cleared || (homeAdapterId && homeAdapterId !== id) ? null : bot.homeExternalSessionId;
               const rotate = !binding || binding.adapterId !== id || cleared
                 || (!externalSessionId && (!binding.active || bot.lastActiveAt === null));
-              if (binding?.active && rotate) throw new Error('Cancel the active bot turn before starting a new session');
+              if (binding?.active && rotate) throw new DaemonUserError('BOT_HOME_ACTIVE');
               // Null provider IDs alone do not invalidate a resident worker/thread.
               // Rotate only the internal binding; keep chat RPCs and events on the same public tab ID.
               const home = rotate ? {
@@ -240,6 +255,7 @@ export async function createRuntime(publish: Publish) {
               workflow,
               leadAgent: allAgents.find((a) => a.kind === 'lead') || null,
               orchestrationMode: orchMode,
+              concurrency: workflowStore.getOrchestrationConcurrency(),
               availableSubagents,
               exploreAvailable,
             }), botPrompt, projectInstructions?.trim() ? `[프로젝트 지침]\n${projectInstructions}` : undefined].filter(Boolean).join('\n\n');
@@ -509,13 +525,16 @@ export async function createRuntime(publish: Publish) {
   methods.set('daemon:status', () => ({ pid: process.pid, protocol: 1, agentSettings: true, agentState: true, management: true, projectSessions: true, platform: process.platform, home: os.homedir() }));
 
   return {
+    hasMethod: (method: string) => methods.has(method),
     closeCaller(id: string) {
       for (const close of connectionDisposers) { try { close(id); } catch {} }
     },
-    async invoke(method: string, payload: unknown, caller: RuntimeCaller = localIpcCaller) {
+    async invoke(method: string, payload: unknown, caller: RuntimeCaller = localIpcCaller, onExecute?: () => void) {
       const handler = methods.get(method);
-      if (!handler) throw new Error('Unsupported daemon method');
-      return handler(caller.trustedLocal ? payload : validateWorkspaceRequest(method, payload), caller);
+      if (!handler) throw new DaemonUserError('METHOD_NOT_REGISTERED');
+      const params = caller.trustedLocal ? payload : validateWorkspaceRequest(method, payload);
+      onExecute?.();
+      return handler(params, caller);
     },
     async dispose() {
       for (const entry of shells.values()) { try { entry.pty.kill(); } catch {} }

@@ -11,6 +11,7 @@ import {
   SUBAGENT_BUS,
   SUBAGENT_RPC,
   isActiveSubagentStatus,
+  resolveOrchestrationLimit,
   type SubagentRunRecord,
   type WorkflowAgent,
 } from '../src/shared/workflowProtocol';
@@ -401,9 +402,8 @@ export function createSubagentOrchestrator(deps: OrchestratorDeps) {
   function concurrencyError(parentSessionId: string): string | undefined {
     const limits = deps.store.getOrchestrationConcurrency();
     const orchestrationMode = leads.get(parentSessionId)?.orchestrationMode ?? 'balanced';
-    const configured = Object.prototype.hasOwnProperty.call(limits, orchestrationMode) ? limits[orchestrationMode as keyof typeof limits] : limits.balanced;
-    const limit = Number.isInteger(ENV_CONCURRENCY_CAP) && ENV_CONCURRENCY_CAP >= 1
-      ? Math.min(configured, ENV_CONCURRENCY_CAP) : configured;
+    const limit = resolveOrchestrationLimit(orchestrationMode, limits, ENV_CONCURRENCY_CAP);
+    if (limit === 0) return '오류: 솔로 모드에서는 서브에이전트를 실행할 수 없습니다.';
     if (activeCount() >= limit) {
       return `오류: 동시 실행 가능한 서브에이전트 상한(${limit}개)에 도달했습니다. 진행 중인 작업이 끝난 뒤 다시 요청하세요.`;
     }

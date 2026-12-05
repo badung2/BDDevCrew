@@ -1,14 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import type { Handler, Publish } from './runtime';
 import type { AgentEvent, ChatStepItem } from '../src/shared/types';
 import { extractStandaloneCrewTitle, hasRecordedCrewQuestion, readLeadingCrewTitle } from '../src/shared/crewTitle';
 
 type TitleRecord = (adapterId: string, conversationId: string, title: string | null) => void;
-type Probe = { pending: string; settled: boolean; title: string | null; tailBuf: string };
+type Probe = { textEvent?: Extract<AgentEvent, { type: 'text_delta' }>; pending: string; settled: boolean; title: string | null; tailBuf: string };
 type Turn = {
   tabSessionId: string;
   adapterId: string;
   conversationId?: string;
-  ticket: symbol;
+  runId: string;
   cwd?: string;
   requestedAt: number;
   crewTitle?: Probe;
@@ -21,7 +22,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
   const runs = new Map<string, Turn>();
   const reserved = new Set<string>();
   const keyFor = (adapterId: string, conversationId: string) => JSON.stringify([adapterId, conversationId]);
-  const list = () => [...runs.values()].map(({ ticket: _ticket, crewTitle: _crewTitle, cwd: _cwd, requestedAt: _requestedAt, ...turn }) => turn);
+  const list = () => [...runs.values()].map(({ crewTitle: _crewTitle, cwd: _cwd, requestedAt: _requestedAt, ...turn }) => turn);
 
   function persist(run: Turn) {
     if (run.crewTitle && run.conversationId) {
@@ -56,6 +57,27 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
 
     const probe = running.crewTitle;
     if (probe && e.type === 'session_title') return; // Provider-generated raw prompt names are not Crew titles.
+    if (probe && e.type === 'text_delta') {
+      const previous = probe.textEvent;
+      if (previous?.blockId && previous.blockId !== e.blockId) {
+        const pending = probe.pending + probe.tailBuf;
+        if (pending) publish(topic, { ...previous, delta: pending }, targetConnectionId);
+        probe.pending = probe.tailBuf = '';
+      }
+      probe.textEvent = e;
+    }
+    // Tx offsets refer to the raw SDK block. Do not shift bytes before a removed title.
+    function publishWithoutTitle(event: Extract<AgentEvent, { type: 'text_delta' }>, raw: string, start: number, end: number) {
+      const before = raw.slice(0, start);
+      const after = raw.slice(end);
+      if (before && after && event.endOffset !== undefined) {
+        publish(topic, { ...event, delta: before, endOffset: event.endOffset - raw.length + start }, targetConnectionId);
+        publish(topic, { ...event, delta: after }, targetConnectionId);
+      } else if (before || after) {
+        const endOffset = before && event.endOffset !== undefined ? event.endOffset - (raw.length - start) : event.endOffset;
+        publish(topic, { ...event, delta: before + after, endOffset }, targetConnectionId);
+      }
+    }
     if (probe && e.type === 'text_delta' && !probe.settled) {
       probe.pending += e.delta;
       const leading = readLeadingCrewTitle(probe.pending, false);
@@ -71,8 +93,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
           type: 'session_title', tabSessionId: running.tabSessionId, adapterId: running.adapterId,
           title: leading.title, crewGenerated: true,
         } satisfies AgentEvent, targetConnectionId);
-        const body = raw.slice(0, leading.start) + raw.slice(leading.end);
-        if (body) publish(topic, { ...e, delta: body }, targetConnectionId);
+        publishWithoutTitle(e, raw, leading.start, leading.end);
       } else {
         const late = extractStandaloneCrewTitle(raw);
         if (late) {
@@ -82,8 +103,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
             type: 'session_title', tabSessionId: running.tabSessionId, adapterId: running.adapterId,
             title: late.title, crewGenerated: true,
           } satisfies AgentEvent, targetConnectionId);
-          const body = raw.slice(0, late.start) + raw.slice(late.end);
-          if (body) publish(topic, { ...e, delta: body }, targetConnectionId);
+          publishWithoutTitle(e, raw, late.start, late.end);
         } else {
           publish(topic, { ...e, delta: raw }, targetConnectionId);
         }
@@ -107,8 +127,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
           type: 'session_title', tabSessionId: running.tabSessionId, adapterId: running.adapterId,
           title: late.title, crewGenerated: true,
         } satisfies AgentEvent, targetConnectionId);
-        const body = combined.slice(0, late.start) + combined.slice(late.end);
-        if (body) publish(topic, { ...e, delta: body }, targetConnectionId);
+        publishWithoutTitle(e, combined, late.start, late.end);
         return;
       }
       if (combined !== e.delta) {
@@ -120,12 +139,11 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
     if (e.type === 'done') {
       // Flush a malformed or incomplete leading prefix unchanged; neutral title stays durable.
       const leftover = (probe?.pending || '') + (probe?.tailBuf || '');
-      if (leftover) publish(topic, {
-        type: 'text_delta', tabSessionId: running.tabSessionId, adapterId: running.adapterId, providerTurnId: running.providerTurnId, delta: leftover,
-      } satisfies AgentEvent, targetConnectionId);
+      if (leftover && probe?.textEvent) publish(topic, { ...probe.textEvent, delta: leftover }, targetConnectionId);
       if (running.cwd && running.conversationId) recordSession?.(running.adapterId, running.conversationId, running.cwd, running.requestedAt, !e.error);
       runs.delete(running.tabSessionId);
-
+      publish(topic, { ...e, runId: running.runId }, targetConnectionId);
+      return;
     }
     publish(topic, p, targetConnectionId);
   };
@@ -133,7 +151,7 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
   async function invoke(handler: Handler, adapterId: string, request: any, caller: Parameters<Handler>[1]) {
     const id = request?.tabSessionId;
     if (typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id)) throw new Error('채팅 작업 ID가 올바르지 않아.');
-    const ticket = Symbol();
+    const runId = randomUUID();
     const previous = runs.get(id);
     if (!previous && runs.size >= 64) throw new Error('진행 중인 채팅이 너무 많아.');
     if (previous && previous.adapterId !== adapterId) throw new Error('현재 작업이 끝난 뒤 하네스를 바꿔 줘.');
@@ -142,9 +160,9 @@ export function createTurnInventory(publish: Publish, recordCrewTitle?: TitleRec
     const probe: Probe | undefined = request?.requestCrewTitle === true && !saved && !previous &&
       typeof request.prompt === 'string' && hasRecordedCrewQuestion(request.prompt)
       ? { pending: '', settled: false, title: null, tailBuf: '' } : undefined;
-    runs.set(id, { tabSessionId: id, adapterId, conversationId: typeof saved === 'string' ? saved.slice(0, 160) : previous?.conversationId, ticket, crewTitle: probe, cwd: typeof request.cwd === 'string' ? request.cwd : undefined, requestedAt: Date.now() });
+    runs.set(id, { tabSessionId: id, adapterId, conversationId: typeof saved === 'string' ? saved.slice(0, 160) : previous?.conversationId, runId, crewTitle: probe, cwd: typeof request.cwd === 'string' ? request.cwd : undefined, requestedAt: Date.now() });
     const rollback = () => {
-      if (runs.get(id)?.ticket !== ticket) return;
+      if (runs.get(id)?.runId !== runId) return;
       if (previous) runs.set(id, previous); else runs.delete(id);
     };
     try {

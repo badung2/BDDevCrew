@@ -1,0 +1,42 @@
+.bdcrew-sidebar-resize { display: none; }
+
+@media (width > 600px) {
+  .mixdog-session-panel.bdcrew-resizable-sidebar {
+    width: var(--bdcrew-sidebar-width);
+    flex-basis: var(--bdcrew-sidebar-width);
+    max-width: max(200px, calc(100vw - 340px));
+  }
+
+  .bdcrew-sidebar-resize {
+    display: block;
+    position: relative;
+    flex: 0 0 8px;
+    align-self: stretch;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .bdcrew-sidebar-resize::after {
+    content: '';
+    position: absolute;
+    inset: 0 3px;
+    pointer-events: none;
+  }
+
+  .bdcrew-sidebar-resize:is(:hover, :focus-visible, [data-dragging])::after {
+    background: var(--accent-fg);
+  }
+
+  body:has(.bdcrew-sidebar-resize[data-dragging]) * {
+    user-select: none !important;
+    cursor: col-resize !important;
+  }
+
+  /* Keep embedded webviews from intercepting the drag across the workspace. */
+  body:has(.bdcrew-sidebar-resize[data-dragging]) .mixdog-workspace-pane::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+  }
+}

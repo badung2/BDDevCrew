@@ -3,7 +3,7 @@ import { AGENT_BUS, agentRpc, type AgentLoadedSession } from '../../shared/agent
 import type { AgentEvent, ChatStepItem } from '../../shared/types';
 import { useChatSessionStore, type ChatTabState } from './chatStore';
 
-type TurnInventory = { tabSessionId: string; adapterId: string; conversationId?: string; providerTurnId?: string; steps?: ChatStepItem[]; focus?: string }[];
+type TurnInventory = { tabSessionId: string; adapterId: string; conversationId?: string; providerTurnId?: string; runId?: string; steps?: ChatStepItem[]; focus?: string }[];
 const adapters = new Set(['agent-agy', 'agent-claude', 'agent-codex']);
 
 export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'bus' | 'rpc' | 'scope'>) {
@@ -21,7 +21,9 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
     const ticket = ++epoch;
     const current = () => !disposed && ticket === epoch;
     try {
-      const previousMessages = useChatSessionStore.getState().messagesBySession;
+      const initial = useChatSessionStore.getState();
+      const previousMessages = initial.messagesBySession;
+      const completionCursor = initial.claudeCompletionCursor();
       const running = await ctx.rpc.invoke<TurnInventory>('daemon:work.turns', { hostId: env?.workspaceHostId });
       if (!current() || !Array.isArray(running)) return;
       const active = new Map(running.map((turn) => [turn.tabSessionId, turn]));
@@ -42,6 +44,14 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
           const convTurn = knownExternal ? activeByConv.get(`${state.adapterId}:${knownExternal}`) : undefined;
           const turn = active.get(sid) ?? (convTurn && !openSids.has(convTurn.tabSessionId) ? convTurn : undefined);
           const external = knownExternal ?? turn?.conversationId;
+          if (turn?.adapterId === 'agent-claude') {
+            const chat = useChatSessionStore.getState();
+            const completed = chat.completedClaudeInventoryTurn(turn.tabSessionId, turn.providerTurnId, turn.runId, completionCursor);
+            if (completed) {
+              chat.bindTurnAlias(turn.tabSessionId, sid, completed, true);
+              return; // The done-triggered sync can load history without reviving this turn.
+            }
+          }
           const original = previousMessages[sid];
           // Do not update on top of a newer event or still-streaming turn.
           const unchanged = () => current() && useChatSessionStore.getState().messagesBySession[sid] === original;
@@ -50,7 +60,7 @@ export function startRemoteSessionReconciliation(ctx: Pick<DeskClientContext, 'b
           const liveTurn = turn ? { providerTurnId: turn.providerTurnId, steps: turn.steps, focus: turn.focus } : undefined;
           if (turn) {
             const store = useChatSessionStore.getState();
-            if (turn.tabSessionId !== sid) store.bindTurnAlias(turn.tabSessionId, sid);
+            if (turn.tabSessionId !== sid) store.bindTurnAlias(turn.tabSessionId, sid, turn.providerTurnId);
             store.reconcileRemoteSession(sid, undefined, undefined, true, liveTurn);
             if (hasPriorHistory || !external) return;
           }

@@ -1,3 +1,4 @@
+import { resolveOrchestrationLimit, type OrchestrationConcurrencyConfig } from '../src/shared/workflowProtocol';
 import type {
   OrchestrationMode,
   WorkflowAgent,
@@ -55,7 +56,7 @@ export const ORCHESTRATION_TEXTS_KO: Record<OrchestrationMode, string> = {
     '',
     '독립된 모든 스코프를 각각의 전담 에이전트에게 병렬 위임한다. 서로 겹치지 않는 파일·모듈 집합은 독립 스코프로 간주하고, 실제 출력 의존성이 있을 때만 병합한다.',
     '단, 구현 스코프가 1개뿐이거나 이미 위치가 확정된 소규모 수정이라면 리드가 직접 처리한다.',
-    '준비된 독립 스코프는 한 턴에 모두 동시에 디스패치하고, 동일 파일 수정이 필요하면 브리프에 단일 소유자를 명시한다.',
+    '준비된 독립 스코프는 한 턴에 가용 슬롯 범위에서 동시에 디스패치하고, 동일 파일 수정이 필요하면 브리프에 단일 소유자를 명시한다.',
     'Git 저장소의 병렬 쓰기 워커에는 워크트리 격리가 자동 적용된다.',
     '사용 가능한 에이전트 목록에 있는 역할만 호출하며, 맞는 역할이 없으면 리드가 직접 수행한다.',
   ].join('\n'),
@@ -65,7 +66,7 @@ export const ORCHESTRATION_TEXTS_KO: Record<OrchestrationMode, string> = {
     '작업 규칙·리드 추가 지침에서 실행을 요구하더라도 이 모드에서는 서브에이전트에게 위임하여 수행한다.',
     '리드는 요구 분석, 설계(플랜), 작업 분할, 브리핑, 결과 통합·보고만 수행하며 리드 컨텍스트와 토큰 소모를 최소화한다.',
     '코드 탐색(`explore`), 파일 읽기·수정·구현·테스트·빌드 검증(`worker` 계열), 독립 검수(`reviewer`) 등 모든 실행 작업은 단일 스코프나 소규모 수정이라도 예외 없이 서브에이전트에게 위임한다.',
-    '서로 겹치지 않는 독립 스코프는 한 턴에 모두 동시에 병렬 디스패치하고, 동일 파일 수정이 필요하면 브리프에 단일 소유자를 명시한다.',
+    '서로 겹치지 않는 독립 스코프는 한 턴에 가용 슬롯 범위에서 병렬 디스패치하고, 동일 파일 수정이 필요하면 브리프에 단일 소유자를 명시한다.',
     'Git 저장소의 병렬 쓰기 워커에는 워크트리 격리가 자동 적용된다.',
     '최종 검증 명령 실행도 서브에이전트에게 위임해 반환된 전체 출력과 종료 코드로 확인하며, 2회 검수 반려 시에도 리드가 직접 diff를 수정하지 않고 상위 워커(`heavy-worker` 등)에 재위임하거나 미해결 사항을 사용자에게 보고한다.',
     '리드는 내장 도구나 실행용 MCP로 파일·코드를 직접 탐색·읽기·편집하거나 셸·테스트·검증 명령을 실행하여 위임을 우회하지 않는다. 명시적으로 승인된 Git 스테이징·커밋은 리드 전용 권한으로만 수행한다.',
@@ -76,8 +77,7 @@ export const ORCHESTRATION_TEXTS_KO: Record<OrchestrationMode, string> = {
   none: [
     '# 위임 모드: Solo (단독)',
     '',
-    '리드가 모든 작업을 직접 수행하며 자체 판단으로 서브에이전트를 위임하지 않는다.',
-    '사용자가 명시적으로 서브에이전트 위임을 요청한 경우에만 `agent_spawn` 도구를 사용해 각 에이전트에게 간결히 브리핑한다.',
+    '리드가 모든 작업을 직접 수행하며 서브에이전트에게 위임하지 않는다.',
   ].join('\n'),
 };
 
@@ -306,6 +306,7 @@ export function composeLeadWorkflowPrompt(opts: {
   orchestrationMode: OrchestrationMode;
   availableSubagents: readonly WorkflowAgent[];
   exploreAvailable: boolean;
+  concurrency?: OrchestrationConcurrencyConfig;
 }): string {
   const parts: string[] = [];
   const conductor = opts.orchestrationMode === 'conductor';
@@ -313,16 +314,29 @@ export function composeLeadWorkflowPrompt(opts: {
     const body = conductor ? opts.workflow.body.replace('확인 가능한 사실은 직접 조사해 해결하고', '확인 가능한 사실은 위임해 조사·해결하고') : opts.workflow.body;
     parts.push(`# 작업 규칙 (${opts.workflow.name})\n\n${body.trim()}`);
   }
-  parts.push(LEAD_RULES_KO);
+  const solo = opts.orchestrationMode === 'none';
+  parts.push(solo
+    ? '# 리드 에이전트 규칙\n\n- 사용자의 최신 명시적 요청을 솔로 모드 안에서 끝까지 완수한다.\n- Git 스테이징과 커밋 권한은 리드 단독 소유다.'
+    : LEAD_RULES_KO);
   if (opts.leadAgent?.instructions?.trim()) {
     const instructions = conductor
       ? opts.leadAgent.instructions.replace('실제 검증 명령을 새로 실행해 전체 출력과 종료 코드를 직접 확인합니다.', '서브에이전트에게 최신 검증 명령을 실행하도록 위임하고 반환된 전체 출력과 종료 코드를 확인합니다.')
-      : opts.leadAgent.instructions;
+      : solo
+        ? opts.leadAgent.instructions
+          .replace('독립 스코프를 적절한 서브에이전트에게 간결히 브리핑하며 최종 통합·검수를 책임집니다.', '실행과 최종 검수를 직접 수행합니다.')
+          .replace(/^- 병렬 위임:.*\r?\n/m, '')
+          .replace('새 독립 리뷰어에게 스펙 준수와 코드 품질 검수를 의뢰하고', '스펙 준수와 코드 품질을 직접 검수하고')
+        : opts.leadAgent.instructions;
     parts.push(`# 리드 추가 지침\n\n${instructions.trim()}`);
   }
   const orchText = ORCHESTRATION_TEXTS_KO[opts.orchestrationMode] || ORCHESTRATION_TEXTS_KO.balanced;
   parts.push(orchText);
+  if (conductor || opts.orchestrationMode === 'swarm') {
+    const limit = resolveOrchestrationLimit(opts.orchestrationMode, opts.concurrency, Number(process.env.BDDEVCREW_MAX_SUBAGENTS));
+    parts.push(`최대 동시 실행은 ${limit}개다. 역할과 역량에 맞춰 조사·구현·검수를 배치하고, 남은 작업은 슬롯이 비면 위임한다.`);
+  }
   parts.push(SHARED_RULES_KO);
+  if (solo) return parts.join(PART_SEP);
   if (opts.availableSubagents.length > 0 || opts.exploreAvailable) {
     const rows = opts.availableSubagents.map(
       (a) => `- \`${a.id}\` (${a.name}${a.permission === 'read' ? ' · 읽기전용' : ''}): ${a.description || '지정된 전문 작업을 수행합니다.'}`

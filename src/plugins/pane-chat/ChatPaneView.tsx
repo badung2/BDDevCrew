@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowUp,
   ArrowRight,
   AtSign,
   Bot,
@@ -61,6 +62,7 @@ import { PinnedA2uiDock } from './a2ui/Answer';
 import { findActiveA2uiMessage, getAssistantA2uiText } from './a2ui/activeMessage';
 import { ChatPaneActiveContext, ComposerAttachmentStrip } from './AttachmentThumbnail';
 import { ModelPickerPopover } from './ModelPickerPopover';
+import { canValidateModelDefaults, rememberModel, resolveNewChatModel } from './modelDefaults';
 import { WorkflowRulePicker } from './WorkflowRulePicker';
 import { SUBAGENT_ACTIVITY_PANE, useSubagentStore } from '../pane-subagent-activity/subagentStore';
 import { QuestionPromptCard } from './QuestionPromptCard';
@@ -177,6 +179,11 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     (s) => s.availableModelsByAdapter[adapterId] ?? s.availableModels
   );
   const modelCatalog = useChatSessionStore((s) => s.modelCatalogByAdapter[adapterId]);
+  useEffect(() => {
+    if (state.pendingModelDefaults !== true || !canValidateModelDefaults(modelCatalog) || isRunning) return;
+    const selection = resolveNewChatModel(adapterId, modelCatalog.models, { ...state, hasMessages: messages.length > 0 });
+    if (selection) updateState({ ...selection, pendingModelDefaults: false });
+  }, [adapterId, isRunning, messages.length, modelCatalog, state, updateState]);
   const availableCommands = useChatSessionStore((s) => s.availableCommands);
   const refreshModels = useChatSessionStore((s) => s.refreshModels);
   const sendPrompt = useChatSessionStore((s) => s.sendPrompt);
@@ -730,6 +737,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     return () => observer.disconnect();
   }, [scheduleBottomAlignment]);
 
+  const mobileComposer = hostId === 'mobile-remote';
+
   useLayoutEffect(() => {
     // Older browsers measure before paint; Chromium sizes the field natively.
     if (CSS.supports('field-sizing', 'content')) return;
@@ -737,9 +746,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     if (!ta) return;
     const top = ta.scrollTop;
     ta.style.height = '0px';
-    ta.style.height = `${Math.min(160, Math.max(24, ta.scrollHeight))}px`;
+    ta.style.height = `${Math.min(mobileComposer ? 180 : 160, Math.max(mobileComposer ? 44 : 24, ta.scrollHeight))}px`;
     ta.scrollTop = top;
-  }, [input]);
+  }, [input, mobileComposer]);
 
   useEffect(() => {
     setSlashDismissed(false);
@@ -1077,7 +1086,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     const nextEffort = effort ?? 'default';
     const curEffort = state.effort || 'default';
     if (modelValue === state.model && nextEffort === curEffort) return;
-    const patch: Partial<ChatTabState> = { model: modelValue, effort: nextEffort };
+    const selection = { model: modelValue, effort: nextEffort };
+    const patch = { ...selection, pendingModelDefaults: false };
     const ctxTokens = metrics?.currentContext ?? 0;
     const modelChanged = modelValue !== state.model;
     if (cfg.warnOnCacheReset !== false && modelChanged && ctxTokens > 5000) {
@@ -1094,6 +1104,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
       setPendingSwitch({ patch, label });
     } else {
       updateState(patch);
+      rememberModel(adapterId, selection);
     }
   };
 
@@ -1107,11 +1118,15 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
   };
 
   const handleSwitchAdapter = (nextAdapterId: string) => {
-    if (nextAdapterId === adapterId) return;
+    if (nextAdapterId === adapterId || externalSessionId || messages.length || isRunning ||
+        (state.source && state.source !== 'new')) return;
+    const chat = useChatSessionStore.getState();
+    const canValidate = canValidateModelDefaults(chat.modelCatalogByAdapter[nextAdapterId]);
+    const selection = resolveNewChatModel(nextAdapterId, chat.availableModelsByAdapter[nextAdapterId] ?? [], state, canValidate);
     updateState({
       adapterId: nextAdapterId,
-      model: 'default',
-      effort: 'default',
+      ...(selection ?? { model: 'default', effort: 'default' }),
+      pendingModelDefaults: !selection || !canValidate,
       externalSessionId: null,
       agyConversationId: null,
       crewTitleManaged: undefined,
@@ -1668,6 +1683,39 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
     }
   }, [active, scheduleBottomAlignment]);
 
+  const projectAndWorkflow = (<>
+                <div className="relative shrink-0 crew-composer-project" ref={projectPickerRef}>
+                  <button type="button" onClick={handlePickCwd} aria-expanded={projectPickerOpen} aria-haspopup="dialog"
+                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer text-[11.5px] max-w-[130px]"
+                    style={{ color: 'var(--muted)' }} title={state.projectLabel ? state.cwd : '프로젝트 미지정'}>
+                    <FolderOpen size={12} aria-hidden />
+                    <span className="truncate">{state.projectLabel || '미지정'}</span>
+                  </button>
+                  {active && projectPickerOpen && <div role="dialog" aria-label="프로젝트 선택" className="absolute bottom-full left-0 mb-2 z-50 w-72 max-w-[75vw] rounded-xl border p-2 shadow-xl" style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--fg)' }}>
+                    <div className="px-2 py-1 text-xs font-semibold">프로젝트 선택</div>
+                    {projectError && <p role="alert" className="px-2 py-1 text-xs" style={{ color: 'var(--danger)' }}>{projectError}</p>}
+                    {!projects ? <p className="px-2 py-2 text-xs">불러오는 중...</p> : projects.length === 0 ? <p className="px-2 py-2 text-xs">등록된 프로젝트가 없습니다</p> : <div className="max-h-60 overflow-y-auto">{projects.map(project => <button key={project.id} type="button" disabled={projectBusy} onClick={() => void selectProject(project)} className="w-full text-left px-2 py-2 rounded-lg hover:bg-[var(--surface)] disabled:opacity-50">
+                      <span className="block text-sm truncate">{project.name}</span><span className="block text-xs truncate" style={{ color: 'var(--muted)' }}>{project.path}</span>
+                    </button>)}</div>}
+                  </div>}
+                </div>
+    <div className={mobileComposer ? 'crew-composer-workflow' : 'contents'}>
+      <WorkflowRulePicker projectKey={state.projectOwnerKey || state.cwd || 'default'} />
+    </div>
+  </>);
+  const contextRing = (
+                <div className="relative crew-composer-ring">
+                  <button type="button" className="p-1 rounded-full hover:bg-[var(--surface)] cursor-pointer flex items-center justify-center" aria-haspopup="dialog" aria-expanded={contextGaugeOpen}
+                    title={metrics && metrics.currentContext > 0 ? `컨텍스트 ${contextPct(metrics)}% (${fmtKo(metrics.currentContext)} / ${fmtKo(metrics.contextWindow)})` : '컨텍스트 미측정'}
+                    aria-label={metrics && metrics.currentContext > 0 ? `컨텍스트 ${contextPct(metrics)}% (${fmtKo(metrics.currentContext)} / ${fmtKo(metrics.contextWindow)})` : '컨텍스트 미측정'}
+                    onClick={(e) => { e.stopPropagation(); setPlusMenuOpen(false); setModelMenuOpen(false); setContextGaugeOpen((v) => !v); }}>
+                    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--muted)" strokeOpacity="0.35" strokeWidth="2" />{metrics && metrics.currentContext > 0 && <circle cx="10" cy="10" r="8" fill="none" stroke={contextColor(contextPct(metrics))} strokeWidth="2" strokeLinecap="round" strokeDasharray={`${Math.min(100, contextPct(metrics)) * 50.265 / 100} 50.265`} transform="rotate(-90 10 10)" />}</svg>
+                  </button>
+                  {active && contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} categories={contextCategories} compactDisabled={isRunning || !adapterAvailable || messages.length === 0} onClose={() => setContextGaugeOpen(false)} onDetail={() => { setContextGaugeOpen(false); setContextDetailOpen(true); }} onCompact={() => { if (isRunning || !adapterAvailable || messages.length === 0) return; setContextGaugeOpen(false); void sendPrompt(groupId, tab.id, state, '/compact'); }} />}
+                  {active && contextDetailOpen && <ContextDetailModal metrics={metrics} categories={contextCategories} onClose={() => setContextDetailOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
+                </div>
+  );
+
   return (
     <ChatPaneActiveContext.Provider value={active}>
     <div
@@ -1799,6 +1847,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                       <button
                         key={a.id}
                         type="button"
+                        disabled={Boolean(externalSessionId || isRunning || (state.source && state.source !== 'new'))}
                         onClick={() => handleSwitchAdapter(a.id)}
                         className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] cursor-pointer transition-all"
                         style={{
@@ -1916,7 +1965,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
 
       {/* 하단 플로팅 영역: 배너 + 동적 위젯 슬롯(chat:above-composer) + 대기 중인 메시지 카드 + 컴포저 */}
       <div ref={footerRef} className="shrink-0 w-full">
-        <div className={`${colMaxWidthClass} mx-auto w-full px-5 pb-4 pt-1 space-y-2.5`}>
+        <div className={`${colMaxWidthClass} mx-auto w-full px-5 pb-4 pt-1 space-y-2.5 crew-composer-dock`}>
           {pinnedSteps && (
             <StepsChecklistView
               items={pinnedSteps.items}
@@ -1956,6 +2005,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   type="button"
                   onClick={() => {
                     updateState(pendingSwitch.patch);
+                    const { model, effort } = pendingSwitch.patch;
+                    if (model && effort) rememberModel(adapterId, { model, effort });
                     setPendingSwitch(null);
                   }}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
@@ -2218,7 +2269,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               const liveAttachments = pending.fromQueue ? [...pending.attachments] : [...attachedImages];
               setPendingContextAdvice(null);
               if (!liveText && liveAttachments.length === 0) return;
-              const init = { cwd: state.cwd, addDirs: state.addDirs, projectLabel: state.projectLabel, projectOwnerKey: state.projectOwnerKey, adapterId, model: state.model, effort: state.effort, mode: state.mode };
+              const init = { cwd: state.cwd, addDirs: state.addDirs, projectLabel: state.projectLabel, projectOwnerKey: state.projectOwnerKey, adapterId, mode: state.mode };
               const newTabId = addTabToGroup(groupId, 'chat', init);
               if (!newTabId) return;
               const newTab = useLayoutStore.getState().groups[groupId]?.tabs.find(t => t.id === newTabId);
@@ -2235,13 +2286,15 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               void sendPrompt(groupId, newTabId, newTab.state as ChatTabState, liveText, liveAttachments, undefined, pending.a2uiEnabled);
             }} />}
           {/* 동적 플러그인 슬롯: chat:above-composer (hud-token-bar 등) */}
-          <SlotOutlet
-            slotId="pane.widget"
-            targetPaneType="chat"
-            anchor={PANE_WIDGET_ANCHORS.CHAT_ABOVE_COMPOSER}
-            groupId={groupId}
-            tab={tab}
-          />
+          {!mobileComposer && (
+            <SlotOutlet
+              slotId="pane.widget"
+              targetPaneType="chat"
+              anchor={PANE_WIDGET_ANCHORS.CHAT_ABOVE_COMPOSER}
+              groupId={groupId}
+              tab={tab}
+            />
+          )}
 
           {/* 순정 Antigravity 스타일 `대기 중인 메시지` 카드 */}
           {queuedPrompts.length > 0 && (
@@ -2364,8 +2417,9 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
 
           {/* 플로팅 컴포저 카드 */}
           <form
+            data-drag-over={isFileDragOver || undefined}
             onSubmit={(e) => void handleSubmit(e)}
-            className="relative rounded-[22px] border px-4 pt-3 pb-2.5 transition-all"
+            className="relative rounded-[22px] border px-4 pt-3 pb-2.5 transition-all crew-composer-card"
             style={{
               background: 'var(--card)',
               borderColor: isFileDragOver ? 'var(--accent)' : 'var(--border-strong)',
@@ -2645,8 +2699,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
             />
 
             {/* 컴포저 내부 하단 컨트롤 바 */}
-            <div className="mt-2 flex items-center justify-between gap-1.5 text-[12.5px] min-w-0">
-              <div className="flex items-center gap-1 min-w-0 flex-1 relative">
+            <div className="mt-2 flex items-center justify-between gap-1.5 text-[12.5px] min-w-0 crew-composer-controls">
+              <div className="flex items-center gap-1 min-w-0 flex-1 relative crew-composer-leading">
                 {/* + 컨텍스트 추가 메뉴 (순정 Antigravity 동일 구성) */}
                 <div className="relative shrink-0">
                   <button
@@ -2772,7 +2826,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                         return next;
                       });
                     }}
-                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors text-[12.5px] font-medium max-w-full min-w-0"
+                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer transition-colors text-[12.5px] font-medium max-w-full min-w-0 crew-composer-model"
                     style={{ color: 'var(--fg-soft)' }}
                   >
                     <span className="truncate min-w-0">
@@ -2809,24 +2863,8 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                   />
                 </div>
 
-                <div className="relative shrink-0" ref={projectPickerRef}>
-                  <button type="button" onClick={handlePickCwd} aria-expanded={projectPickerOpen} aria-haspopup="dialog"
-                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-[var(--surface)] cursor-pointer text-[11.5px] max-w-[130px]"
-                    style={{ color: 'var(--muted)' }} title={state.projectLabel ? state.cwd : '프로젝트 미지정'}>
-                    <FolderOpen size={12} aria-hidden />
-                    <span className="truncate">{state.projectLabel || '미지정'}</span>
-                  </button>
-                  {active && projectPickerOpen && <div role="dialog" aria-label="프로젝트 선택" className="absolute bottom-full left-0 mb-2 z-50 w-72 max-w-[75vw] rounded-xl border p-2 shadow-xl" style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--fg)' }}>
-                    <div className="px-2 py-1 text-xs font-semibold">프로젝트 선택</div>
-                    {projectError && <p role="alert" className="px-2 py-1 text-xs" style={{ color: 'var(--danger)' }}>{projectError}</p>}
-                    {!projects ? <p className="px-2 py-2 text-xs">불러오는 중...</p> : projects.length === 0 ? <p className="px-2 py-2 text-xs">등록된 프로젝트가 없습니다</p> : <div className="max-h-60 overflow-y-auto">{projects.map(project => <button key={project.id} type="button" disabled={projectBusy} onClick={() => void selectProject(project)} className="w-full text-left px-2 py-2 rounded-lg hover:bg-[var(--surface)] disabled:opacity-50">
-                      <span className="block text-sm truncate">{project.name}</span><span className="block text-xs truncate" style={{ color: 'var(--muted)' }}>{project.path}</span>
-                    </button>)}</div>}
-                  </div>}
-                </div>
-
-                {/* 워크플로우 작업 규칙 · 위임 모드 선택 + ? 기본값 안내 */} 
-                <WorkflowRulePicker projectKey={state.projectOwnerKey || state.cwd || 'default'} />
+                {!mobileComposer && projectAndWorkflow}
+                {mobileComposer && contextRing}
                 {hostId !== 'mobile-remote' && sessionSubagentRuns.length > 0 && (
                   <button
                     type="button"
@@ -2872,16 +2910,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
-                <div className="relative">
-                  <button type="button" className="p-1 rounded-full hover:bg-[var(--surface)] cursor-pointer flex items-center justify-center" aria-haspopup="dialog" aria-expanded={contextGaugeOpen}
-                    title={metrics && metrics.currentContext > 0 ? `컨텍스트 ${contextPct(metrics)}% (${fmtKo(metrics.currentContext)} / ${fmtKo(metrics.contextWindow)})` : '컨텍스트 미측정'}
-                    aria-label={metrics && metrics.currentContext > 0 ? `컨텍스트 ${contextPct(metrics)}% (${fmtKo(metrics.currentContext)} / ${fmtKo(metrics.contextWindow)})` : '컨텍스트 미측정'}
-                    onClick={(e) => { e.stopPropagation(); setPlusMenuOpen(false); setModelMenuOpen(false); setContextGaugeOpen((v) => !v); }}>
-                    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--muted)" strokeOpacity="0.35" strokeWidth="2" />{metrics && metrics.currentContext > 0 && <circle cx="10" cy="10" r="8" fill="none" stroke={contextColor(contextPct(metrics))} strokeWidth="2" strokeLinecap="round" strokeDasharray={`${Math.min(100, contextPct(metrics)) * 50.265 / 100} 50.265`} transform="rotate(-90 10 10)" />}</svg>
-                  </button>
-                  {active && contextGaugeOpen && <ContextGaugePopover metrics={metrics} adapterId={adapterId} categories={contextCategories} compactDisabled={isRunning || !adapterAvailable || messages.length === 0} onClose={() => setContextGaugeOpen(false)} onDetail={() => { setContextGaugeOpen(false); setContextDetailOpen(true); }} onCompact={() => { if (isRunning || !adapterAvailable || messages.length === 0) return; setContextGaugeOpen(false); void sendPrompt(groupId, tab.id, state, '/compact'); }} />}
-                  {active && contextDetailOpen && <ContextDetailModal metrics={metrics} categories={contextCategories} onClose={() => setContextDetailOpen(false)} execute={(id, args) => ctx.commands.execute(id, args)} />}
-                </div>
+                {!mobileComposer && contextRing}
                 {isRunning && !input.trim() && attachedImages.length === 0 ? (
                   <button
                     type="button"
@@ -2902,12 +2931,23 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
                     title={isRunning ? '대기열에 추가 (Enter · ⌥Enter 즉시 전송)' : '전송 (Enter)'}
                     aria-label={isRunning ? '대기열에 추가' : '전송'}
                   >
-                    <ArrowRight size={15} strokeWidth={2.2} />
+                    {mobileComposer ? <ArrowUp size={16} strokeWidth={1.75} /> : <ArrowRight size={15} strokeWidth={2.2} />}
                   </button>
                 )}
               </div>
             </div>
           </form>
+
+          {mobileComposer && (
+            <div className="crew-composer-meta">
+              <div className="crew-composer-usage">
+                {metrics?.tokPerSec != null && <span>{Math.round(metrics.tokPerSec)} tok/s</span>}
+                {metrics?.tokPerSec != null && metrics.lastCacheHitPct != null && <span aria-hidden>·</span>}
+                {metrics?.lastCacheHitPct != null && <span>캐시 히트 {Math.round(metrics.lastCacheHitPct)}%</span>}
+              </div>
+              {projectAndWorkflow}
+            </div>
+          )}
 
           {/* 동적 플러그인 슬롯: chat:footer */}
           <SlotOutlet

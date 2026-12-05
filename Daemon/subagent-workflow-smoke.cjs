@@ -248,11 +248,14 @@ async function run() {
     }
     legacyDb.close();
     let store = m.createWorkflowStore(dbPath);
-    assert.deepEqual(store.getOrchestrationConcurrency(), { balanced: 4, focused: 4, swarm: 10, conductor: 10, none: 4 });
+    assert.deepEqual(store.getOrchestrationConcurrency(), { balanced: 4, focused: 4, swarm: 10, conductor: 10, none: 0 });
     const workflowRpc = new Map();
     m.registerWorkflowRpc((name, fn) => workflowRpc.set(name, fn), () => {}, store);
     const updatedConcurrency = await workflowRpc.get(m.WORKFLOW_RPC.ORCHESTRATION_SETTINGS_UPDATE)({ hostId: 'local', swarm: 17 });
     assert.equal(updatedConcurrency.swarm, 17);
+    assert.equal(store.updateOrchestrationConcurrency({ none: 0 }).none, 0);
+    assert.throws(() => store.updateOrchestrationConcurrency({ none: 1 }), /0으로 고정/);
+    assert.throws(() => store.updateOrchestrationConcurrency({ balanced: 0 }), /1~20/);
     assert.equal(Object.hasOwn(updatedConcurrency, 'hostId'), false);
     assert.throws(() => store.updateOrchestrationConcurrency({ swarm: 3, focused: 21 }), /1~20/);
     assert.equal(store.deleteAgent('advisor').deleted, true);

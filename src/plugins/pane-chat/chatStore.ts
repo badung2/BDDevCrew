@@ -1,4 +1,5 @@
-import { mergeRemoteHistory, sanitizeChatHistory } from './remoteHistory';
+import { addClaudeRange, claudeBlockRanges, claudeRangeFields, isClaudeTurnId } from '../../shared/claudeResponse';
+import { mergeClaudeReply, mergeRemoteHistory, sanitizeChatHistory } from './remoteHistory';
 import { findActiveA2uiMessage } from './a2ui/activeMessage';
 import { formatA2uiActionPrompt, prepareA2uiPrompt, type A2uiAction } from '../../shared/a2ui';
 import { evaluateContextEfficiency, type ContextEfficiencyResult } from '../../shared/contextEfficiency';
@@ -37,6 +38,22 @@ function assistantEventIndex(list: ChatMessage[], providerTurnId?: string): numb
   if (!providerTurnId) return list.length - 1;
   const index = list.findIndex((m) => m.role === 'assistant' && m.providerTurnId === providerTurnId);
   return index < 0 ? list.length : index;
+}
+
+function completedReplyIndex(list: ChatMessage[], turnId: string | undefined, endedAt: number): number {
+  const ownPrompt = list.findIndex((m) => m.role === 'user' && m.providerTurnId === turnId);
+  const later = list.findIndex((m, i) => i > ownPrompt && (m.streaming || m.createdAt > endedAt));
+  if (later < 0) return list.length;
+  return later - 1 > ownPrompt && list[later - 1]?.role === 'user' &&
+    list[later - 1].providerTurnId === list[later].providerTurnId ? later - 1 : later;
+}
+
+function claudeBlockKey(id: string): ['claude', string, number] | undefined {
+  if (!id.startsWith('["claude",')) return undefined;
+  try {
+    const key = JSON.parse(id);
+    if (typeof key[1] === 'string' && Number.isSafeInteger(key[2])) return key;
+  } catch { /* legacy or malformed ID */ }
 }
 
 function closeOpenThinkingBlocks(blocks: ChatBlock[], now: number): ChatBlock[] {
@@ -144,7 +161,9 @@ export interface ChatSessionStoreState {
   refreshModels: (force?: boolean, adapterId?: string) => Promise<void>;
 
   hydrateSession: (tabSessionId: string, messages: ChatMessage[], metrics?: SessionMetrics | null) => void;
-  bindTurnAlias: (remoteTabSessionId: string, localTabSessionId: string) => void;
+  claudeCompletionCursor: () => number;
+  completedClaudeInventoryTurn: (remoteSid: string, providerTurnId: string | undefined, runId: string | undefined, after: number) => string | undefined;
+  bindTurnAlias: (remoteTabSessionId: string, localTabSessionId: string, providerTurnId?: string, completedOnly?: boolean) => void;
   reconcileRemoteSession: (tabSessionId: string, messages: ChatMessage[] | undefined, metrics: SessionMetrics | null | undefined, running: boolean, liveTurn?: { providerTurnId?: string; steps?: ChatStepItem[]; focus?: string }) => void;
   setSessionMetrics: (tabSessionId: string, metrics: SessionMetrics) => void;
   applyLoadedCrewTitle: (tabSessionId: string, adapterId: string, conversationId: string, title: string | null | undefined) => void;
@@ -198,6 +217,9 @@ function resolveAdapterForSession(
 const catalogRequests = new Map<string, number>();
 const remoteToLocalTurn = new Map<string, string>();
 const localToRemoteTurn = new Map<string, string>();
+// ponytail: bounded recent Claude completions, not a durable turn ledger.
+let claudeCompletionCursor = 0;
+const completedClaudeTurns = new Map<string, { sid: string; remoteSid: string; endedAt: number; runId?: string; cursor: number }>();
 
 function upsertSingleStepsBlock(blocks: ChatMessage['blocks'], steps: ChatStepItem[]): ChatBlock[] {
   const filtered: ChatBlock[] = (blocks || []).filter((b) => b.type !== 'steps');
@@ -370,15 +392,64 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     }));
   },
 
-  bindTurnAlias: (remoteTabSessionId, localTabSessionId) => {
+  claudeCompletionCursor: () => claudeCompletionCursor,
+
+  completedClaudeInventoryTurn: (remoteSid, providerTurnId, runId, after) => {
+    if (providerTurnId) return completedClaudeTurns.get(providerTurnId)?.remoteSid === remoteSid ? providerTurnId : undefined;
+    // Legacy daemons have no run ID. Only consider the first completion
+    // observed during this request, not earlier completions for the same SID.
+    for (const [id, completion] of completedClaudeTurns) {
+      if (completion.remoteSid === remoteSid && (runId ? completion.runId === runId : completion.cursor > after)) return id;
+    }
+  },
+
+  bindTurnAlias: (remoteTabSessionId, localTabSessionId, providerTurnId, completedOnly) => {
     if (!remoteTabSessionId || !localTabSessionId || remoteTabSessionId === localTabSessionId) return;
+    const completion = providerTurnId && completedClaudeTurns.get(providerTurnId);
+    if (completion && completion.remoteSid === remoteTabSessionId) {
+      if (completion.sid !== remoteTabSessionId) return;
+      completion.sid = localTabSessionId;
+      // A stale snapshot identifies this turn only, not the remote tab's next turn.
+      set((prev) => {
+        const remote = prev.messagesBySession[remoteTabSessionId] ?? [];
+        const reply = remote.find((m) => m.role === 'assistant' && m.providerTurnId === providerTurnId);
+        if (!reply) return prev;
+        const local = [...(prev.messagesBySession[localTabSessionId] ?? [])];
+        const index = assistantEventIndex(local, providerTurnId);
+        if (local[index]) local[index] = mergeClaudeReply(local[index], reply, false);
+        else local.splice(completedReplyIndex(local, providerTurnId, completion.endedAt), 0, reply);
+        return { messagesBySession: { ...prev.messagesBySession, [localTabSessionId]: local,
+          [remoteTabSessionId]: remote.filter((m) => m !== reply) } };
+      });
+      return;
+    }
+    if (completedOnly) return;
     const prevLocal = remoteToLocalTurn.get(remoteTabSessionId);
     if (prevLocal && prevLocal !== localTabSessionId) localToRemoteTurn.delete(prevLocal);
     remoteToLocalTurn.set(remoteTabSessionId, localTabSessionId);
+    const prevRemote = localToRemoteTurn.get(localTabSessionId);
+    if (prevRemote && prevRemote !== remoteTabSessionId) remoteToLocalTurn.delete(prevRemote);
     localToRemoteTurn.set(localTabSessionId, remoteTabSessionId);
+    if (!isClaudeTurnId(providerTurnId)) return;
+    set((prev) => {
+      const remote = prev.messagesBySession[remoteTabSessionId] ?? [];
+      const reply = remote.find((m) => m.role === 'assistant' && m.providerTurnId === providerTurnId);
+      if (!reply) return prev;
+      const local = [...(prev.messagesBySession[localTabSessionId] ?? [])];
+      const index = assistantEventIndex(local, providerTurnId);
+      local[index] = index < local.length ? mergeClaudeReply(local[index], reply, true) : reply;
+      const remaining = remote.filter((m) => m !== reply);
+      return {
+        messagesBySession: { ...prev.messagesBySession, [localTabSessionId]: local, [remoteTabSessionId]: remaining },
+        runningSessions: { ...prev.runningSessions, [remoteTabSessionId]: remaining.some((m) => m.streaming),
+          [localTabSessionId]: Boolean(prev.runningSessions[localTabSessionId] || reply.streaming) },
+      };
+    });
   },
 
   reconcileRemoteSession: (tabSessionId, messages, metrics, running, liveTurn) => {
+    const completed = liveTurn?.providerTurnId && completedClaudeTurns.get(liveTurn.providerTurnId);
+    if (running && completed && completed.sid === tabSessionId) return; // stale inventory, newer done already arrived
     if (!running) {
       const remoteId = localToRemoteTurn.get(tabSessionId);
       if (remoteId) { localToRemoteTurn.delete(tabSessionId); remoteToLocalTurn.delete(remoteId); }
@@ -417,7 +488,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             ...(blocks ? { blocks } : {}),
             ...(liveFocus ? { focus: liveFocus } : {}),
           };
-        } else if (liveSteps || liveFocus) {
+        } else if (liveSteps || liveFocus || isClaudeTurnId(providerTurnId)) {
           nextList.push({
             id: uid('a'),
             role: 'assistant',
@@ -977,7 +1048,12 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       return;
     }
 
-    const sid = remoteToLocalTurn.get(ev.tabSessionId) || ev.tabSessionId;
+    const turnId = 'providerTurnId' in ev ? ev.providerTurnId : undefined;
+    const completion = turnId ? completedClaudeTurns.get(turnId) : undefined;
+    const completedTurn = completion && (completion.sid === ev.tabSessionId || completion.remoteSid === ev.tabSessionId)
+      ? completion : undefined;
+    const sid = completedTurn?.sid ?? remoteToLocalTurn.get(ev.tabSessionId) ?? ev.tabSessionId;
+    if (completedTurn && (ev.type === 'focus_update' || ev.type === 'steps_update')) return;
 
     if (ev.type === 'task_notification') {
       set((prev) => {
@@ -991,9 +1067,11 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     }
 
     if (ev.type === 'turn_start') {
+      if (completedTurn) return;
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] ?? [])];
         const tail = list.at(-1);
+        if (isClaudeTurnId(ev.providerTurnId) && list.some((m) => m.providerTurnId === ev.providerTurnId)) return prev;
         if (tail?.role === 'assistant' && tail.streaming && !tail.providerTurnId) {
           list[list.length - 1] = { ...tail, providerTurnId: ev.providerTurnId };
         }
@@ -1262,6 +1340,54 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
       return;
     }
 
+    if ((ev.type === 'text_delta' || ev.type === 'thinking_delta') && isClaudeTurnId(ev.providerTurnId) &&
+        ((ev.blockId && ev.endOffset !== undefined) || completedTurn)) {
+      const kind = ev.type === 'text_delta' ? 'text' : 'thinking';
+      const blockId = ev.blockId ?? 'claude-result:' + kind;
+      const endOffset = ev.endOffset ?? ev.delta.length;
+      const now = Date.now();
+      set((prev) => {
+        const list = [...(prev.messagesBySession[sid] ?? [])];
+        const index = assistantEventIndex(list, ev.providerTurnId);
+        const existing = list[index];
+        const message = existing ?? { id: uid('a'), role: 'assistant' as const, text: '',
+          createdAt: completedTurn?.endedAt ?? now, providerTurnId: ev.providerTurnId };
+        let blocks = [...(message.blocks ?? [])];
+        const blockIndex = blocks.findIndex((b) => b.id === blockId);
+        const block = blocks[blockIndex];
+        if (block && block.type !== kind) return prev;
+        const start = endOffset - ev.delta.length;
+        if (!Number.isSafeInteger(endOffset) || start < 0) return prev;
+        const prior = claudeBlockRanges(block);
+        const ranges = addClaudeRange(prior, { start, text: ev.delta });
+        if (ranges === prior) return prev;
+        const endedAt = completedTurn?.endedAt ?? (!message.streaming ? message.endedAt : undefined);
+        if (kind === 'text' && endOffset > (block?.sourceEndOffset ?? 0)) blocks = closeOpenThinkingBlocks(blocks, now);
+        const value = { id: blockId, ...claudeRangeFields(ranges) };
+        const next: ChatBlock = kind === 'text' ? { ...value, type: 'text' } :
+          { ...value, type: 'thinking', startedAt: block?.type === 'thinking' ? block.startedAt : message.createdAt,
+            endedAt: (block?.type === 'thinking' ? block.endedAt : undefined) ?? endedAt ?? (blocks.some((b) => b.type === 'text') ? now : undefined) };
+        if (blockIndex === -1) {
+          // Replay can deliver a later block first. Order siblings by native index.
+          const key = claudeBlockKey(blockId);
+          const later = key && blocks.findIndex((b) => {
+            const peer = claudeBlockKey(b.id);
+            return peer && peer[1] === key[1] && peer[2] > key[2];
+          });
+          blocks.splice(later !== undefined && later >= 0 ? later : blocks.length, 0, next);
+        } else blocks[blockIndex] = next;
+        const updated = { ...message, blocks, streaming: endedAt === undefined, endedAt,
+          text: blocks.flatMap((b) => b.type === 'text' ? [b.text] : []).join('\n\n'),
+          thinking: blocks.flatMap((b) => b.type === 'thinking' ? [b.text] : []).join('') || undefined };
+        if (!existing && completedTurn) {
+          list.splice(completedReplyIndex(list, ev.providerTurnId, completedTurn.endedAt), 0, updated);
+        } else list[index] = updated;
+        return { messagesBySession: { ...prev.messagesBySession, [sid]: list },
+          runningSessions: endedAt !== undefined ? prev.runningSessions : { ...prev.runningSessions, [sid]: true } };
+      });
+      return;
+    }
+
     if (ev.type === 'thinking_delta') {
       const now = Date.now();
       set((prev) => {
@@ -1371,6 +1497,8 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
 
     if (ev.type === 'tool_use') {
       const now = Date.now();
+      const tool = completedTurn && ev.tool.status === 'running'
+        ? { ...ev.tool, status: 'done' as const, endedAt: completedTurn.endedAt } : ev.tool;
       set((prev) => {
         const list = [...(prev.messagesBySession[sid] || [])];
         const index = assistantEventIndex(list, ev.providerTurnId);
@@ -1381,22 +1509,24 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             role: 'assistant',
             providerTurnId: ev.providerTurnId,
             text: '',
-            tools: [ev.tool],
-            blocks: [{ id: `tb-${ev.tool.id}`, type: 'tool', tool: ev.tool }],
+            tools: [tool],
+            blocks: [{ id: `tb-${ev.tool.id}`, type: 'tool', tool }],
             createdAt: now,
-            streaming: true,
+            streaming: !completedTurn,
+            endedAt: completedTurn?.endedAt,
           };
-          list[ev.providerTurnId ? index : list.length] = last;
+          if (completedTurn) list.splice(completedReplyIndex(list, ev.providerTurnId, completedTurn.endedAt), 0, last);
+          else list[ev.providerTurnId ? index : list.length] = last;
         } else {
           const blocks = closeOpenThinkingBlocks([...(last.blocks || [])], now);
           if (!ev.providerTurnId || !blocks.some((b) => b.type === 'tool' && b.tool.id === ev.tool.id)) {
-            blocks.push({ id: `tb-${ev.tool.id}`, type: 'tool', tool: ev.tool });
+            blocks.push({ id: `tb-${ev.tool.id}`, type: 'tool', tool });
           }
           const tools = last.tools || [];
           list[index] = {
             ...last,
-            ...(ev.providerTurnId ? { streaming: true, endedAt: undefined } : {}),
-            tools: ev.providerTurnId && tools.some((t) => t.id === ev.tool.id) ? tools : [...tools, ev.tool],
+            ...(ev.providerTurnId && !completedTurn ? { streaming: true, endedAt: undefined } : {}),
+            tools: ev.providerTurnId && tools.some((t) => t.id === ev.tool.id) ? tools : [...tools, tool],
             blocks,
           };
         }
@@ -1458,14 +1588,21 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     }
 
     if (ev.type === 'done') {
-      if (remoteToLocalTurn.has(ev.tabSessionId)) {
+      if (completedTurn) return;
+      const now = Date.now();
+      if (turnId && isClaudeTurnId(turnId)) {
+        completedClaudeTurns.set(turnId, { sid, remoteSid: ev.tabSessionId, endedAt: now, runId: ev.runId, cursor: ++claudeCompletionCursor });
+        if (completedClaudeTurns.size > 512) completedClaudeTurns.delete(completedClaudeTurns.keys().next().value!);
+      }
+      const anotherClaudeTurnRunning = isClaudeTurnId(turnId) && (get().messagesBySession[sid] ?? [])
+        .some((m) => m.role === 'assistant' && m.streaming && isClaudeTurnId(m.providerTurnId) && m.providerTurnId !== turnId);
+      if (!anotherClaudeTurnRunning && remoteToLocalTurn.has(ev.tabSessionId)) {
         remoteToLocalTurn.delete(ev.tabSessionId);
         localToRemoteTurn.delete(sid);
       }
-      const now = Date.now();
       const queued = get().queuedPromptsBySession[sid] || [];
       const nextQueuedItem = queued[0];
-      const target = nextQueuedItem && !ev.error ? cbs?.findTabBySessionId(sid) : undefined;
+      const target = !anotherClaudeTurnRunning && nextQueuedItem && !ev.error ? cbs?.findTabBySessionId(sid) : undefined;
 
       set((prev) => {
         const list = (prev.messagesBySession[sid] || []).map((m) =>
@@ -1490,6 +1627,7 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
             : m
         ).map((m) => ev.unrecordedTurn && ev.providerTurnId && m.providerTurnId === ev.providerTurnId
           ? { ...m, providerTurnId: undefined } : m);
+        if (anotherClaudeTurnRunning) return { messagesBySession: { ...prev.messagesBySession, [sid]: list } };
         const nextAuth = { ...prev.authPrompts };
         delete nextAuth[sid];
         const nextPerms = { ...prev.permissionPrompts };
@@ -1543,6 +1681,12 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
   },
 
   cleanupSession: (tabSessionId) => {
+    for (const [id, turn] of completedClaudeTurns) {
+      if (turn.sid === tabSessionId || turn.remoteSid === tabSessionId) completedClaudeTurns.delete(id);
+    }
+    const remote = localToRemoteTurn.get(tabSessionId);
+    if (remote && remoteToLocalTurn.get(remote) === tabSessionId) remoteToLocalTurn.delete(remote);
+    localToRemoteTurn.delete(tabSessionId);
     set((prev) => {
       const messagesBySession = { ...prev.messagesBySession };
       const sentRequestsBySession = { ...prev.sentRequestsBySession };

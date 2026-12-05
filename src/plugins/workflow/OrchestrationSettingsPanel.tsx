@@ -30,7 +30,7 @@ function OrchestrationSettingsPanel() {
   }, []);
 
   const update = async (mode: OrchestrationMode, value: number) => {
-    if (!limits || saving || !Number.isInteger(value) || value < 1 || value > 20) return;
+    if (mode === 'none' || !limits || saving || !Number.isInteger(value) || value < 1 || value > 20) return;
     setSaving(true);
     setError('');
     try {
@@ -53,8 +53,8 @@ function OrchestrationSettingsPanel() {
             <label key={mode} className="flex items-center justify-between gap-3 text-sm">
               <span>{label} ({mode})</span>
               <select className="rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[var(--fg)]"
-                value={limits[mode]} onChange={(event) => void update(mode, Number(event.target.value))}>
-                {choices.map((value) => <option key={value} value={value}>{value}</option>)}
+                disabled={mode === 'none'} value={mode === 'none' ? 0 : limits[mode]} onChange={(event) => void update(mode, Number(event.target.value))}>
+                {(mode === 'none' ? [0] : choices).map((value) => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
           ))}

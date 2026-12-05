@@ -35,6 +35,7 @@ import {
   stripAnsi,
 } from '../../../src/shared/agentProtocol';
 import { FALLBACK_CLAUDE_MODELS, type ClaudePluginConfig } from '../../../src/plugins/agent-claude/types';
+import { advanceClaudeBlock, claudeTextBlock, claudeTurnId, ClaudeResponse } from '../../../src/shared/claudeResponse';
 import { TextDeltaCoalescer } from '../agent-core/textDeltaCoalescer';
 import { loadCachedAdapterModels, saveCachedAdapterModels } from '../shared/modelCache';
 import {
@@ -219,11 +220,12 @@ interface ClaudeWorkerSession {
   inTurn: boolean;
   currentTurnId: string;
   emittedAnyAssistantText: boolean;
-  streamedTextBlockIds: Set<string>;
-  streamedThinkingBlockIds: Set<string>;
+  providerTurnId?: string;
+  responses: Map<string, ClaudeResponse>;
+  seenFrames: Set<string>;
   emittedToolIds: Set<string>;
-  blockIndexToItemId: Map<number, { kind: 'text' | 'thinking'; itemId: string }>;
-  currentMessageId: string;
+  streamResponse?: ClaudeResponse;
+  blockOffsets: Map<number, number>;
   noticeTexts: Set<string>;
   streamUsage: {
     inputTokens: number;
@@ -289,19 +291,23 @@ export class ClaudePluginBridge {
 
     this.textCoalescer = new TextDeltaCoalescer({
       flushIntervalMs: 50,
-      onFlush: ({ turnId, delta }) => {
-        const tabSessionId = turnId.split('::')[0];
+      onFlush: ({ turnId, itemId, delta, endOffset }) => {
+        const separator = turnId.lastIndexOf('::');
+        const tabSessionId = turnId.slice(0, separator);
         if (tabSessionId && delta) {
-          this.emit({ type: 'text_delta', adapterId: ADAPTER_ID, tabSessionId, delta });
+          this.emit({ type: 'text_delta', adapterId: ADAPTER_ID, tabSessionId,
+            providerTurnId: claudeTurnId(turnId.slice(separator + 2)), blockId: itemId, endOffset, delta });
         }
       },
     });
     this.thinkingCoalescer = new TextDeltaCoalescer({
       flushIntervalMs: 50,
-      onFlush: ({ turnId, delta }) => {
-        const tabSessionId = turnId.split('::')[0];
+      onFlush: ({ turnId, itemId, delta, endOffset }) => {
+        const separator = turnId.lastIndexOf('::');
+        const tabSessionId = turnId.slice(0, separator);
         if (tabSessionId && delta) {
-          this.emit({ type: 'thinking_delta', adapterId: ADAPTER_ID, tabSessionId, delta });
+          this.emit({ type: 'thinking_delta', adapterId: ADAPTER_ID, tabSessionId,
+            providerTurnId: claudeTurnId(turnId.slice(separator + 2)), blockId: itemId, endOffset, delta });
         }
       },
     });
@@ -749,15 +755,18 @@ export class ClaudePluginBridge {
     worker.pendingToolNames = [];
     worker.currentTurnId = `${req.tabSessionId}::${turnUuid}`;
     worker.emittedAnyAssistantText = false;
-    worker.streamedTextBlockIds.clear();
-    worker.streamedThinkingBlockIds.clear();
+    worker.providerTurnId = claudeTurnId(turnUuid)!;
+    worker.responses.clear();
+    worker.seenFrames.clear();
+    worker.streamResponse = undefined;
     worker.emittedToolIds.clear();
-    worker.blockIndexToItemId.clear();
+    worker.blockOffsets.clear();
     worker.noticeTexts.clear();
 
     const finalText = this.formatPrompt(req);
     // Construct SDKUserMessage content blocks (skill slash commands at start of final text block)
     const contentBlocks: Array<Record<string, unknown>> = [{ type: 'text', text: finalText }];
+    this.emit({ type: 'turn_start', adapterId: ADAPTER_ID, tabSessionId: req.tabSessionId, providerTurnId: worker.providerTurnId });
     worker.inputQueue.push({
       type: 'user',
       uuid: turnUuid,
@@ -820,11 +829,10 @@ export class ClaudePluginBridge {
       inTurn: false,
       currentTurnId: `${opts.tabSessionId}::init`,
       emittedAnyAssistantText: false,
-      streamedTextBlockIds: new Set(),
-      streamedThinkingBlockIds: new Set(),
+      responses: new Map(),
+      seenFrames: new Set(),
       emittedToolIds: new Set(),
-      blockIndexToItemId: new Map(),
-      currentMessageId: '',
+      blockOffsets: new Map(),
       noticeTexts: new Set(),
       streamUsage: null,
       reportedContextWindows: new Map(),
@@ -1314,7 +1322,13 @@ export class ClaudePluginBridge {
       return;
     }
 
-    if (type === 'stream_event' && !isSubagent) {
+    if (worker.inTurn && (type === 'stream_event' || type === 'assistant') && typeof msg.uuid === 'string') {
+      const frame = type + ':' + msg.uuid;
+      if (worker.seenFrames.has(frame)) return;
+      worker.seenFrames.add(frame);
+    }
+
+    if (type === 'stream_event' && !isSubagent && worker.inTurn) {
       this.handleStreamEvent(worker, msg.event as Record<string, unknown> | undefined);
       return;
     }
@@ -1361,7 +1375,7 @@ export class ClaudePluginBridge {
       }
       if (status === 'compacting') {
         this.emit({
-          type: 'focus_update',
+          type: 'focus_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
           adapterId: ADAPTER_ID,
           tabSessionId: worker.tabSessionId,
           focus: '컨텍스트 자동 압축 중…',
@@ -1402,7 +1416,7 @@ export class ClaudePluginBridge {
         const agent: SubagentActivity = { ...previous, status, activity: activity?.slice(0, 500), updatedAt: Date.now() };
         worker.subagents.set(id, agent);
         if (agent.toolUseId) worker.subagents.set(agent.toolUseId, agent);
-        this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+        this.emit({ type: 'subagent_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined, adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
       }
       if (subtype === 'task_progress') return;
     }
@@ -1420,13 +1434,13 @@ export class ClaudePluginBridge {
           status: 'running', activity: '작업 실행 중', startedAt: previous?.startedAt || Date.now(), updatedAt: Date.now() };
         worker.subagents.set(taskId, agent);
         if (toolUseId) worker.subagents.set(toolUseId, agent);
-        this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+        this.emit({ type: 'subagent_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined, adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
       }
       if (taskType === 'local_bash' && msg.is_backgrounded !== true && taskId && toolUseId) {
         this.startBashOutputTail(worker, taskId, toolUseId);
       } else if (desc) {
         this.emit({
-          type: 'focus_update',
+          type: 'focus_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
           adapterId: ADAPTER_ID,
           tabSessionId: worker.tabSessionId,
           focus: `서브에이전트 작업 중: ${safeTruncateUtf16(desc, 48)}`,
@@ -1449,7 +1463,7 @@ export class ClaudePluginBridge {
       const attempt = Number(msg.attempt || 1);
       const max = Number(msg.max_retries || 3);
       this.emit({
-        type: 'focus_update',
+        type: 'focus_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
         adapterId: ADAPTER_ID,
         tabSessionId: worker.tabSessionId,
         focus: `API 일시 오류 재시도 중 (${attempt}/${max})…`,
@@ -1538,8 +1552,9 @@ export class ClaudePluginBridge {
 
     if (evType === 'message_start') {
       const m = ev.message as Record<string, unknown> | undefined;
-      worker.currentMessageId = String(m?.id || `msg-${Date.now()}`);
-      worker.blockIndexToItemId.clear();
+      const id = typeof m?.id === 'string' ? m.id : '';
+      worker.streamResponse = this.response(worker, id || undefined);
+      worker.blockOffsets.clear();
       const u = m?.usage as Record<string, unknown> | undefined;
       if (u) {
         const inp = Number(u.input_tokens || 0);
@@ -1587,52 +1602,63 @@ export class ClaudePluginBridge {
       return;
     }
 
+    if (evType === 'message_stop') {
+      this.closeResponseBlocks(worker, worker.streamResponse);
+      // Keep the response map for late final envelopes, not the active stream.
+      worker.streamResponse = undefined;
+      worker.blockOffsets.clear();
+      return;
+    }
+    if (evType !== 'content_block_start' && evType !== 'content_block_delta' && evType !== 'content_block_stop') return;
+    const index = typeof ev.index === 'number' ? ev.index : 0;
+    const response = worker.streamResponse ??= this.response(worker);
     if (evType === 'content_block_start') {
-      const idx = typeof ev.index === 'number' ? ev.index : -1;
       const block = ev.content_block as Record<string, unknown> | undefined;
-      if (!block || idx < 0) return;
-      const bType = String(block.type || '');
-      if (bType === 'text') {
-        const itemId = `${worker.currentMessageId}:text:${idx}`;
-        worker.blockIndexToItemId.set(idx, { kind: 'text', itemId });
-        worker.streamedTextBlockIds.add(itemId);
-        if (typeof block.text === 'string' && block.text) {
-          worker.emittedAnyAssistantText = true;
-          this.textCoalescer.append(worker.currentTurnId, itemId, block.text);
-        }
-      } else if (bType === 'thinking') {
-        const itemId = `${worker.currentMessageId}:thinking:${idx}`;
-        worker.blockIndexToItemId.set(idx, { kind: 'thinking', itemId });
-        worker.streamedThinkingBlockIds.add(itemId);
-        if (typeof block.thinking === 'string' && block.thinking) {
-          this.thinkingCoalescer.append(worker.currentTurnId, itemId, block.thinking);
-        }
-      }
-      return;
-    }
-
-    if (evType === 'content_block_delta') {
-      const idx = typeof ev.index === 'number' ? ev.index : -1;
+      if (!block) return;
+      const slot = response.stream(index, block.type);
+      const value = claudeTextBlock(block);
+      worker.blockOffsets.set(index, value?.text.length ?? 0);
+      if (value && slot.kind === value.kind) this.emitBlock(worker, value.kind, slot, value.text, 0);
+      response.reconcileStream(slot);
+    } else if (evType === 'content_block_delta') {
       const delta = ev.delta as Record<string, unknown> | undefined;
-      const mapped = worker.blockIndexToItemId.get(idx);
-      if (!delta || !mapped) return;
-      if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
-        worker.emittedAnyAssistantText = true;
-        this.textCoalescer.append(worker.currentTurnId, mapped.itemId, delta.text);
-      } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
-        this.thinkingCoalescer.append(worker.currentTurnId, mapped.itemId, delta.thinking);
-      }
-      return;
+      const kind = delta?.type === 'text_delta' ? 'text' : delta?.type === 'thinking_delta' ? 'thinking' : undefined;
+      if (!kind || typeof delta?.[kind] !== 'string') return;
+      const slot = response.stream(index, kind);
+      if (slot.kind !== kind) return;
+      const text = delta[kind];
+      const offset = worker.blockOffsets.get(index) ?? 0;
+      worker.blockOffsets.set(index, offset + text.length);
+      this.emitBlock(worker, kind, slot, text, offset);
+      response.reconcileStream(slot);
+    } else if (evType === 'content_block_stop') {
+      this.closeResponseBlocks(worker, response, index);
+      const slot = response.get(index);
+      if (slot?.kind === 'text') this.textCoalescer.complete(worker.currentTurnId, slot.id);
+      if (slot?.kind === 'thinking') this.thinkingCoalescer.complete(worker.currentTurnId, slot.id);
     }
+  }
 
-    if (evType === 'content_block_stop') {
-      const idx = typeof ev.index === 'number' ? ev.index : -1;
-      const mapped = worker.blockIndexToItemId.get(idx);
-      if (!mapped) return;
-      worker.blockIndexToItemId.delete(idx);
-      if (mapped.kind === 'text') this.textCoalescer.complete(worker.currentTurnId, mapped.itemId);
-      else this.thinkingCoalescer.complete(worker.currentTurnId, mapped.itemId);
+  private closeResponseBlocks(worker: ClaudeWorkerSession, response?: ClaudeResponse, index?: number): void {
+    for (const { slot, kind, text } of response?.close(index) ?? []) {
+      this.emitBlock(worker, kind, slot, text, 0, true);
     }
+  }
+
+  private response(worker: ClaudeWorkerSession, id?: string): ClaudeResponse {
+    const key = id || '<unidentified>';
+    let response = worker.responses.get(key);
+    if (!response) worker.responses.set(key, response = new ClaudeResponse(key));
+    return response;
+  }
+
+  private emitBlock(worker: ClaudeWorkerSession, kind: 'text' | 'thinking', slot: { id: string; text: string },
+    text: string, offset: number, completed = false): void {
+    const delta = advanceClaudeBlock(slot, text, offset);
+    if (kind === 'text' && delta) worker.emittedAnyAssistantText = true;
+    const coalescer = kind === 'text' ? this.textCoalescer : this.thinkingCoalescer;
+    if (completed) coalescer.complete(worker.currentTurnId, slot.id, delta, slot.text.length);
+    else if (delta) coalescer.append(worker.currentTurnId, slot.id, delta, slot.text.length);
   }
 
   private handleAssistantMessage(worker: ClaudeWorkerSession, msg: Record<string, unknown>, isSubagent: boolean): void {
@@ -1644,25 +1670,18 @@ export class ClaudePluginBridge {
       worker.model = model;
     }
 
-    const msgId = String(inner.id || '');
     const content = Array.isArray(inner.content) ? (inner.content as Array<Record<string, unknown>>) : [];
+    const response = !isSubagent && worker.inTurn && model !== '<synthetic>'
+      ? (typeof inner.id === 'string' && inner.id ? this.response(worker, inner.id)
+        : worker.streamResponse ?? this.response(worker, typeof msg.uuid === 'string' ? msg.uuid : undefined)) : undefined;
+    const slots = response?.confirm(content);
 
     content.forEach((b, idx) => {
-      const bType = String(b.type || '');
-      if (bType === 'text' && !isSubagent && typeof b.text === 'string' && b.text) {
-        const key = `${msgId}:text:${idx}`;
-        if (!worker.streamedTextBlockIds.has(key)) {
-          worker.streamedTextBlockIds.add(key);
-          worker.emittedAnyAssistantText = true;
-          this.textCoalescer.complete(worker.currentTurnId, key, b.text);
-        }
-      } else if (bType === 'thinking' && !isSubagent && typeof b.thinking === 'string' && b.thinking) {
-        const key = `${msgId}:thinking:${idx}`;
-        if (!worker.streamedThinkingBlockIds.has(key)) {
-          worker.streamedThinkingBlockIds.add(key);
-          this.thinkingCoalescer.complete(worker.currentTurnId, key, b.thinking);
-        }
-      } else if (bType === 'tool_use') {
+      const value = claudeTextBlock(b);
+      const slot = slots?.[idx];
+      if (value && slot) {
+        this.emitBlock(worker, value.kind, slot, value.text, 0, true);
+      } else if (b.type === 'tool_use') {
         const toolId = String(b.id || `tc-${Date.now()}-${idx}`);
         const name = String(b.name || 'tool');
         const input = b.input;
@@ -1680,7 +1699,7 @@ export class ClaudePluginBridge {
               };
             });
             this.emit({
-              type: 'steps_update',
+              type: 'steps_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
               adapterId: ADAPTER_ID,
               tabSessionId: worker.tabSessionId,
               steps,
@@ -1694,7 +1713,7 @@ export class ClaudePluginBridge {
           const agent = delegationActivity(toolId, name, input);
           if (agent) {
             worker.subagents.set(toolId, agent);
-            this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+            this.emit({ type: 'subagent_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined, adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
           }
           worker.pendingToolNames.push(isSubagent ? `sub:${name}` : name);
           this.textCoalescer.flushTurn(worker.currentTurnId);
@@ -1709,7 +1728,7 @@ export class ClaudePluginBridge {
             startedAt: Date.now(),
           };
           this.emit({
-            type: 'tool_use',
+            type: 'tool_use', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
             adapterId: ADAPTER_ID,
             tabSessionId: worker.tabSessionId,
             tool: item,
@@ -1735,10 +1754,10 @@ export class ClaudePluginBridge {
         const agent: SubagentActivity = { ...previous, status, updatedAt: Date.now(),
           activity: r.is_error === true ? '실행 요청 실패' : reported === 'completed' ? '작업 완료' : '호출 응답 수신. 작업 상태는 후속 이벤트로 확인합니다.' };
         worker.subagents.set(toolId, agent);
-        this.emit({ type: 'subagent_update', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
+        this.emit({ type: 'subagent_update', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined, adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, agent });
       }
       this.emit({
-        type: 'tool_result',
+        type: 'tool_result', providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
         adapterId: ADAPTER_ID,
         tabSessionId: worker.tabSessionId,
         toolId,
@@ -1756,6 +1775,7 @@ export class ClaudePluginBridge {
     }
 
     worker.hasCommittedTurn = true;
+    this.closeResponseBlocks(worker, worker.streamResponse);
     this.textCoalescer.flushTurn(worker.currentTurnId);
     this.thinkingCoalescer.flushTurn(worker.currentTurnId);
     this.clearWorkerBashTails(worker);
@@ -1874,7 +1894,8 @@ export class ClaudePluginBridge {
 
     if (!isError && !worker.emittedAnyAssistantText && resultText && !worker.noticeTexts.has(resultText)) {
       worker.emittedAnyAssistantText = true;
-      this.emit({ type: 'text_delta', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, delta: resultText });
+      this.emit({ type: 'text_delta', adapterId: ADAPTER_ID, tabSessionId: worker.tabSessionId, providerTurnId: worker.providerTurnId,
+        blockId: 'claude-result:text', endOffset: resultText.length, delta: resultText });
     }
 
     const errText = isError
@@ -1896,9 +1917,13 @@ export class ClaudePluginBridge {
 
   private finishTurn(worker: ClaudeWorkerSession, exitCode: number, error?: string): void {
     if (!worker.inTurn) return;
+    this.closeResponseBlocks(worker, worker.streamResponse);
+    this.textCoalescer.flushTurn(worker.currentTurnId);
+    this.thinkingCoalescer.flushTurn(worker.currentTurnId);
     worker.inTurn = false;
     this.emit({
       type: 'done',
+      providerTurnId: worker.inTurn ? worker.providerTurnId : undefined,
       adapterId: ADAPTER_ID,
       tabSessionId: worker.tabSessionId,
       exitCode,

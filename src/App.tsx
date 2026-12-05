@@ -6,6 +6,8 @@ import { SchedulesPane } from './plugins/schedules/SchedulesPane';
 import { WorkflowsPane } from './plugins/workflow/WorkflowsPane';
 import { PluginsPane } from './plugins/sidebar-plugins/PluginsPane';
 import './mixdog/shell.css';
+import { useDesktopSidebarResize } from './plugins/sidebar-workspace/useDesktopSidebarResize';
+import './plugins/sidebar-workspace/desktop-sidebar-resize.css';
 import { GlobalContextMenu } from './components/ContextMenu';
 import { SplitTree } from './components/SplitTree';
 import {
@@ -83,6 +85,7 @@ export const App: React.FC = () => {
   const sidebarEntries = useSlotRegistry((s) => s.bySlot['sidebar.section']);
   const [safeModeDismissed, setSafeModeDismissed] = useState(false);
   const [activeMenu, setActiveMenu] = useState<MenuId>('sessions');
+  const sidebarResize = useDesktopSidebarResize();
   const [pinnedMenus, setPinnedMenus] = useState<MenuId[]>(loadPinnedMenus);
   const [menuPickerOpen, setMenuPickerOpen] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
@@ -263,7 +266,9 @@ export const App: React.FC = () => {
         </div>}
         {showSidebar && (
           <aside
-            className="mixdog-session-panel flex flex-col select-none min-h-0"
+            className="mixdog-session-panel bdcrew-resizable-sidebar flex flex-col select-none min-h-0"
+            id="desktop-sessions-sidebar"
+            style={{ '--bdcrew-sidebar-width': `${sidebarResize.width}px` } as React.CSSProperties}
             data-active={activeMenu === 'sessions'}
             data-open={mobileSessionsOpen}
             data-desk-slot="sidebar.section"
@@ -291,6 +296,7 @@ export const App: React.FC = () => {
             </div>
           </aside>
         )}
+        {showSidebar && activeMenu === 'sessions' && <div {...sidebarResize.handleProps} />}
 
         <WorkflowsPane active={activeMenu === 'workflows'} mobileOpen={mobileSessionsOpen} />
         <PluginsPane active={activeMenu === 'plugins'} mobileOpen={mobileSessionsOpen} />

@@ -349,7 +349,7 @@ export const MobileShell: React.FC<{
         : location.host);
 
   return (
-    <div className="orca-shell">
+    <div className="orca-shell mobile-shell">
       {/* Backdrop for mobile drawers */}
       <div
         className={`orca-backdrop ${leftOpen || rightOpen ? 'open' : ''}`}

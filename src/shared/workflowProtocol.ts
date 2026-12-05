@@ -125,8 +125,18 @@ export interface SubagentRunRecord {
 
 export type OrchestrationConcurrencyConfig = Record<OrchestrationMode, number>;
 export const DEFAULT_ORCHESTRATION_CONCURRENCY: Readonly<OrchestrationConcurrencyConfig> = {
-  balanced: 4, focused: 4, swarm: 10, conductor: 10, none: 4,
+  balanced: 4, focused: 4, swarm: 10, conductor: 10, none: 0,
 };
+
+export function resolveOrchestrationLimit(
+  mode: string,
+  limits = DEFAULT_ORCHESTRATION_CONCURRENCY,
+  envCap = NaN,
+): number {
+  if (mode === 'none') return 0;
+  const configured = Object.hasOwn(limits, mode) ? limits[mode as OrchestrationMode] : limits.balanced;
+  return Number.isInteger(envCap) && envCap >= 1 ? Math.min(configured, envCap) : configured;
+}
 
 export const WORKFLOW_RPC = {
   ORCHESTRATION_SETTINGS_GET: 'workflow:orchestrationSettings.get',
@@ -205,7 +215,7 @@ export const ORCHESTRATION_MODE_GUIDES: readonly OrchestrationModeGuide[] = [
     id: 'none',
     label: 'Solo (단독)',
     shortLabel: '단독',
-    summary: '리드가 모든 작업을 직접 수행하며, 사용자가 명시적으로 위임을 지시할 때만 서브에이전트를 호출합니다.',
+    summary: '리드가 모든 작업을 직접 수행하며, 서브에이전트는 호출하지 않습니다.',
     whenToUse: '빠른 단건 수정이나 위임 없이 리드 단독으로 진행할 때',
   },
 ];

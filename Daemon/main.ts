@@ -1,7 +1,7 @@
 import http from 'node:http';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { portableServerPairing } from './portableRun';
-import { createRuntime } from './runtime';
+import { createRuntime, DaemonUserError } from './runtime';
 import { localIpcCaller, type RuntimeCaller } from './runtimeCaller';
 import { WorkspacePathError } from './projects';
 import { createRequestMemo } from './requestMemo';
@@ -86,24 +86,35 @@ async function main() {
     if (!msg || typeof msg.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(msg.id)
       || typeof msg.method !== 'string' || !/^[a-z][a-z0-9-]*:[a-zA-Z0-9.-]{1,65}$/.test(msg.method)) return;
     const { id, method } = msg as Required<Frame>;
+    const logMethod = runtime.hasMethod(method) ? method : '<unregistered>';
+    const fail = (stage: string, error: unknown, safeError?: { code: string; message: string }, message = safeError?.message) => {
+      const requestId = randomBytes(8).toString('hex');
+      writeError('daemon', logMethod, error, { requestId, stage, payload: msg.payload, safeError });
+      const reason = message ?? '서버에서 요청을 처리하지 못했습니다. 데몬 오류 로그를 확인해 주세요.';
+      return { id, requestId, errorCode: safeError?.code, error: `${reason} (요청 ID: ${requestId})` };
+    };
     // Authentication and OS dialogs stay local. Remote uses accounts already signed in on host.
     if (!trustedLocal && (method.includes(':auth.') || (
       method.endsWith('.toggle') && !/^(workflow|bot|schedule):/.test(method) && !remoteCrewPluginMethods.has(method)
     ))) {
-      emit({ id, error: '이 설정은 서버에서 직접 변경해야 합니다.' });
+      emit(fail('policy', undefined, { code: 'LOCAL_ONLY', message: '이 설정은 서버에서 직접 변경해야 합니다.' }));
       return;
     }
-    trace('RX', method);
+    trace('RX', logMethod);
     const connectionBound = method === 'pane-artifact:watch' || method === 'pane-artifact:unwatch'
       || method.startsWith('pane-chat:remoteUpload');
     const key = (connectionBound ? caller.connectionId : caller.clientId) + ':' + id;
-    const response = await requests.run(key, () =>
-      runtime.invoke(method, msg.payload, caller).then((value) => ({ id, value }), (error) => {
-        writeError('daemon', method, error);
-        return { id, error: (trustedLocal || error instanceof WorkspacePathError || error instanceof McpProbeError) ? String(error?.message || '요청 실패').slice(0, 240) : '서버에서 요청을 처리하지 못했습니다. 데몬 오류 로그를 확인해 주세요.' };
-      }),
-      () => ({ id, error: '서버에 처리 중인 요청이 너무 많습니다.' }));
-    trace('TX', method, 'error' in response ? 'error' : 'ok');
+    const response = await requests.run(key, async () => {
+      let stage = 'validation';
+      try {
+        return { id, value: await runtime.invoke(method, msg.payload, caller, () => { stage = 'handler'; }) };
+      } catch (error) {
+        if (error instanceof DaemonUserError) return fail('validation', error, { code: error.code, message: error.message });
+        const message = error instanceof WorkspacePathError || error instanceof McpProbeError ? error.message.slice(0, 240) : undefined;
+        return fail(stage, error, undefined, message);
+      }
+    }, () => fail('capacity', undefined, { code: 'SERVER_BUSY', message: '서버에 처리 중인 요청이 너무 많습니다.' }));
+    trace('TX', logMethod, 'error' in response ? 'error' : 'ok');
     emit(response);
   };
   let close = () => {};
@@ -203,7 +214,7 @@ async function main() {
     }
     const supplied = Buffer.from(req.headers.authorization || '');
     const localPath = req.url === LOCAL_SERV_PATH;
-    const trustedLocal = localPath && req.headers.host === '127.0.0.1:' + port &&
+    const trustedLocal = localPath && socket.remoteAddress === '127.0.0.1' && req.headers.host === '127.0.0.1:' + port &&
       !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'] && equals(supplied, localExpected);
     const remoteAuthorized = () => {
       const authorization = req.headers.authorization;

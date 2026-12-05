@@ -22,6 +22,7 @@ import type { AgentEvent, ChatMode, SessionSummary } from '../../shared/types';
 import { projectSessionKey } from '../../shared/projectProtocol';
 import { sessionHasUnread, useSessionReadState, useWindowForeground } from '../../shared/sessionReadState';
 import { ChatPaneView } from './ChatPaneView';
+import { canValidateModelDefaults, rememberModel, resolveNewChatModel } from './modelDefaults';
 import { useChatSessionStore, type ChatTabState } from './chatStore';
 import { PANE_CHAT_MANIFEST, type PaneChatConfig } from './manifest';
 import { CommandGuardSettingsPanel } from '../workflow/CommandGuardSettingsPanel';
@@ -76,11 +77,10 @@ function normalizeChatState(raw: Record<string, unknown>, ctx: DeskClientContext
 
   const model = typeof raw.model === 'string' && raw.model ? raw.model : adapterCfg.defaultModel || 'default';
   const modelHasEmbeddedTier = adapterId !== BUILTIN_PLUGIN_IDS.AGENT_CLAUDE && /-(low|medium|high|xhigh|max)$/i.test(model);
-  const effort = modelHasEmbeddedTier
-    ? 'default'
-    : typeof raw.effort === 'string' && raw.effort
-      ? raw.effort
-      : adapterId === BUILTIN_PLUGIN_IDS.AGENT_CLAUDE ? 'default' : adapterCfg.defaultEffort || 'default';
+  const effort = typeof raw.effort === 'string' && raw.effort
+    ? raw.effort
+    : modelHasEmbeddedTier || adapterId === BUILTIN_PLUGIN_IDS.AGENT_CLAUDE
+      ? 'default' : adapterCfg.defaultEffort || 'default';
 
   return {
     sessionId: typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : uid('sess'),
@@ -96,6 +96,7 @@ function normalizeChatState(raw: Record<string, unknown>, ctx: DeskClientContext
     mode,
     source: raw.source === 'cli' || raw.source === 'app' || raw.source === 'new' ? raw.source : 'new',
     initialPrompt,
+    ...(raw.pendingModelDefaults === true ? { pendingModelDefaults: true } : {}),
     ...(raw.crewTitleManaged === true ? { crewTitleManaged: true as const } : {}),
   };
 }
@@ -105,7 +106,15 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
     const store = useChatSessionStore.getState();
 
     store.setCallbacks({
-      invokeRpc: (method, payload) => ctx.rpc.invoke(method, payload),
+      invokeRpc: (method, payload) => {
+        // This boundary sees actual sends, including queued prompts and auth retries.
+        const adapter = useChatSessionStore.getState().availableAdapters.find(a => method === agentRpc(a.id, 'prompt.send'));
+        if (adapter && payload && typeof payload === 'object' && 'model' in payload && 'effort' in payload &&
+            typeof payload.model === 'string' && typeof payload.effort === 'string') {
+          rememberModel(adapter.id, { model: payload.model, effort: payload.effort });
+        }
+        return ctx.rpc.invoke(method, payload);
+      },
       getPendingMessageMode: () => ctx.config.get().pendingMessageMode || 'queue',
       getA2uiEnabled: () => ctx.config.get().a2uiEnabled === true,
       updateTabStateBySession: (tabSessionId, patch) => {
@@ -255,6 +264,14 @@ export const paneChatClientPlugin: ClientPluginModule<PaneChatConfig> = {
       order: 10,
       createDefaultState: (init) => {
         const state = normalizeChatState(init?.projectLabel ? (init || {}) : { ...init, projectOwnerKey: undefined }, ctx);
+        if (!init?.model && !init?.effort && !init?.sessionId && !state.externalSessionId && state.source === 'new') {
+          const chat = useChatSessionStore.getState();
+          const canValidate = canValidateModelDefaults(chat.modelCatalogByAdapter[state.adapterId]);
+          const selection = resolveNewChatModel(state.adapterId, chat.availableModelsByAdapter[state.adapterId] ?? [], state, canValidate);
+          Object.assign(state, selection ?? { model: 'default', effort: 'default' }, {
+            pendingModelDefaults: !selection || !canValidate,
+          });
+        }
         const title = typeof init?.title === 'string' && init.title ? init.title : '새 채팅';
         return { title, state };
       },

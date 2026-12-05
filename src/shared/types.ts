@@ -97,10 +97,13 @@ export interface ChatStepItem {
   status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
 }
 
+export type ClaudeBlockRange = { start: number; text: string };
+type ClaudeBlockOffsets = { sourceEndOffset?: number; sourceRanges?: ClaudeBlockRange[] };
+
 export type ChatBlock =
-  | { id: string; type: 'thinking'; text: string; startedAt: number; endedAt?: number }
+  | ({ id: string; type: 'thinking'; text: string; startedAt: number; endedAt?: number } & ClaudeBlockOffsets)
   | { id: string; type: 'tool'; tool: ToolCallItem }
-  | { id: string; type: 'text'; text: string }
+  | ({ id: string; type: 'text'; text: string } & ClaudeBlockOffsets)
   | { id: string; type: 'steps'; items: ChatStepItem[] }
   | { id: string; type: 'plan'; text: string };
 
@@ -267,8 +270,8 @@ export type AgyEvent =
   | { type: 'session_init'; adapterId?: string; tabSessionId: string; agyConversationId: string; model?: string }
   | { type: 'session_title'; adapterId?: string; tabSessionId: string; title: string; crewGenerated?: true }
   | { type: 'commands_update'; adapterId?: string; commands: Array<{ name: string; description: string }> }
-  | { type: 'text_delta'; adapterId?: string; tabSessionId: string; providerTurnId?: string; delta: string }
-  | { type: 'thinking_delta'; adapterId?: string; tabSessionId: string; providerTurnId?: string; delta: string }
+  | { type: 'text_delta'; adapterId?: string; tabSessionId: string; providerTurnId?: string; blockId?: string; endOffset?: number; delta: string }
+  | { type: 'thinking_delta'; adapterId?: string; tabSessionId: string; providerTurnId?: string; blockId?: string; endOffset?: number; delta: string }
   | { type: 'focus_update'; adapterId?: string; tabSessionId: string; providerTurnId?: string; focus: string }
   | { type: 'subagent_update'; adapterId?: string; tabSessionId: string; providerTurnId?: string; agent: SubagentActivity }
   | { type: 'task_notification'; adapterId?: string; tabSessionId: string; id: string; text: string; createdAt: number }
@@ -295,7 +298,7 @@ export type AgyEvent =
     }
   | { type: 'auth_cleared'; adapterId?: string; tabSessionId?: string }
   | { type: 'metrics'; adapterId?: string; tabSessionId: string; metrics: SessionMetrics }
-  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; unrecordedTurn?: true; exitCode: number; error?: string; hasActiveSubagents?: true };
+  | { type: 'done'; adapterId?: string; tabSessionId: string; providerTurnId?: string; runId?: string; unrecordedTurn?: true; exitCode: number; error?: string; hasActiveSubagents?: true };
 
 export type AgentEvent = AgyEvent;
 

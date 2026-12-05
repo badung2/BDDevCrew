@@ -9,6 +9,7 @@ import type {
   SessionSummary,
   ToolCallItem,
 } from '../../../src/shared/types';
+import { advanceClaudeBlock, claudeTextBlock, claudeTurnId, ClaudeResponse } from '../../../src/shared/claudeResponse';
 import { safeTruncateUtf16 } from '../../../src/shared/agentProtocol';
 import { resolveClaudeConfigDir } from './env';
 import { projectPathContains } from '../../../src/shared/projectProtocol';
@@ -317,6 +318,12 @@ export function loadClaudeTranscript(
   }
 
   const messages: ChatMessage[] = [];
+  const responses = new Map<string, ClaudeResponse>();
+  const seenRecords = new Set<string>();
+  const seenUsage = new Set<string>();
+  const textBlocks = new Map<string, Extract<ChatBlock, { type: 'text' | 'thinking' }>>();
+  let providerTurnId: string | undefined;
+  let recordOrdinal = 0;
   const toolIndex = new Map<string, ToolCallItem>();
   let latestModel = '';
   let invocations = 0;
@@ -377,7 +384,9 @@ export function loadClaudeTranscript(
 
       const txt = extractTextFromContent(content).trim();
       if (!txt || txt.startsWith('<local-command-stdout>')) continue;
+      providerTurnId = claudeTurnId(obj.uuid);
       messages.push({
+        providerTurnId,
         id: String(obj.uuid || `u-${messages.length}`),
         role: 'user',
         text: txt,
@@ -388,15 +397,24 @@ export function loadClaudeTranscript(
       const model = typeof msg?.model === 'string' ? msg.model : '';
       if (model === '<synthetic>') continue;
       if (model) latestModel = model;
+      if (typeof obj.uuid === 'string') {
+        if (seenRecords.has(obj.uuid)) continue;
+        seenRecords.add(obj.uuid);
+      }
+      const id = typeof msg?.id === 'string' && msg.id ? msg.id : String(obj.uuid || 'legacy-' + ++recordOrdinal);
+      let response = responses.get(id);
+      if (!response) responses.set(id, response = new ClaudeResponse(id));
+      providerTurnId = claudeTurnId(obj.user_message_uuid) ?? providerTurnId;
 
       const u = msg?.usage as Record<string, unknown> | undefined;
-      if (u) {
+      if (u && !seenUsage.has(id)) {
         const inp = Number(u.input_tokens || 0);
         const cw = Number(u.cache_creation_input_tokens || 0);
         const cr = Number(u.cache_read_input_tokens || 0);
         const out = Number(u.output_tokens || 0);
         const ctx = inp + cw + cr;
         if (ctx > 0) {
+          seenUsage.add(id);
           invocations += 1;
           totalInput += inp + cw;
           totalDirectInput += inp;
@@ -416,28 +434,29 @@ export function loadClaudeTranscript(
       const content = Array.isArray(msg?.content) ? (msg.content as Array<Record<string, unknown>>) : [];
       const blocks: ChatBlock[] = [];
       const tools: ToolCallItem[] = [];
-      let textAccum = '';
-      let thinkingAccum = '';
-
-      for (const b of content) {
-        if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) {
-          thinkingAccum += b.thinking;
-          blocks.push({
-            id: `th-${safeTs}-${blocks.length}`,
-            type: 'thinking',
-            text: b.thinking,
-            startedAt: safeTs,
-            endedAt: safeTs,
-          });
-        } else if (b.type === 'text' && typeof b.text === 'string' && b.text) {
-          textAccum += b.text;
-          blocks.push({
-            id: `tx-${safeTs}-${blocks.length}`,
-            type: 'text',
-            text: b.text,
-          });
+      // Native JSONL can stamp end_turn on multiple single-block rows of the
+      // same response. Without raw stream indices, preserve distinct row UUIDs.
+      const slots = response.confirm(content);
+      for (const [i, b] of content.entries()) {
+        const slot = slots[i];
+        const value = claudeTextBlock(b);
+        if (value) {
+          if (!slot || !advanceClaudeBlock(slot, value.text)) continue;
+          const prev = textBlocks.get(slot.id);
+          if (prev) {
+            prev.text = slot.text;
+            prev.sourceEndOffset = slot.text.length;
+            continue;
+          }
+          const block = { id: slot.id, text: slot.text, sourceEndOffset: slot.text.length };
+          const saved = value.kind === 'thinking'
+            ? { ...block, type: 'thinking' as const, startedAt: safeTs, endedAt: safeTs }
+            : { ...block, type: 'text' as const };
+          textBlocks.set(slot.id, saved);
+          blocks.push(saved);
         } else if (b.type === 'tool_use') {
           const id = String(b.id || `tc-${safeTs}-${blocks.length}`);
+          if (toolIndex.has(id)) continue;
           const name = String(b.name || 'tool');
           const item: ToolCallItem = {
             id,
@@ -455,18 +474,17 @@ export function loadClaudeTranscript(
 
       if (blocks.length === 0) continue;
       const prev = messages[messages.length - 1];
-      if (prev && prev.role === 'assistant') {
+      const turnId = providerTurnId;
+      if (prev?.role === 'assistant' && prev.providerTurnId === turnId) {
         prev.blocks = [...(prev.blocks || []), ...blocks];
         prev.tools = [...(prev.tools || []), ...tools];
-        if (textAccum) prev.text = prev.text ? `${prev.text}\n\n${textAccum}` : textAccum;
-        if (thinkingAccum) prev.thinking = prev.thinking ? `${prev.thinking}\n${thinkingAccum}` : thinkingAccum;
         prev.endedAt = safeTs;
       } else {
         messages.push({
           id: String(obj.uuid || `a-${messages.length}`),
           role: 'assistant',
-          text: textAccum,
-          thinking: thinkingAccum || undefined,
+          providerTurnId: turnId,
+          text: '',
           tools: tools.length > 0 ? tools : undefined,
           blocks,
           createdAt: safeTs,
@@ -474,6 +492,12 @@ export function loadClaudeTranscript(
         });
       }
     }
+  }
+
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue;
+    message.text = message.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n\n') ?? '';
+    message.thinking = message.blocks?.flatMap((block) => block.type === 'thinking' ? [block.text] : []).join('') || undefined;
   }
 
   const contextWindow = inferClaudeContextWindow(latestModel || 'claude');

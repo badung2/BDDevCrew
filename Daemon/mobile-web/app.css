@@ -614,55 +614,134 @@ body,
   overflow: hidden;
 }
 
-/* Polish ChatPaneView inside Mobile Shell to match Orca Native Chat */
-html[data-crew-mobile="true"] .orca-pane-stage form:has(> textarea) {
-  border-radius: var(--radius-floating) !important;
-  background: var(--orca-composer-surface) !important;
-  border-color: var(--orca-composer-border) !important;
-  padding: 10px 12px !important;
+/* Mixdog 15-composer.css + 07-mobile-chrome.css: mobile card, controls and readout. */
+.mobile-shell .crew-composer-dock {
+  --crew-compose-surface: color-mix(in srgb, #222225 87.5%, #2a2a2d);
+  --crew-compose-ink: #e9e9e9;
+  --crew-compose-muted: #a8a8a8;
+  --crew-compose-sheet: #111;
+  --crew-compose-stop: #5c5c5c;
+  --crew-compose-edge: inset 0 0 0 0.5px rgb(255 255 255 / 12.5%),
+    0 2px 4px rgb(0 0 0 / 30%), 0 1px 2px rgb(0 0 0 / 30%),
+    0 0 0 0.5px rgb(255 255 255 / 16%), 0 -0.5px 0 rgb(255 255 255 / 6%),
+    0 12px 24px -4px rgb(0 0 0 / 16%);
+  padding-inline: 12px;
+  padding-bottom: max(2px, env(safe-area-inset-bottom, 0px));
 }
-
-html[data-crew-mobile="true"] .orca-pane-stage form:has(> textarea) > textarea {
-  font-size: 16px !important;
-  line-height: 22px !important;
-  min-height: 28px;
+[data-theme="light"] .mobile-shell .crew-composer-dock {
+  --crew-compose-surface: #fff;
+  --crew-compose-ink: #222;
+  --crew-compose-muted: #606060;
+  --crew-compose-sheet: #fff;
+  --crew-compose-stop: #222;
+  --crew-compose-edge: inset 0 0 0 0.5px rgb(20 20 20 / 15%),
+    0 1px 2px rgb(0 0 0 / 3%), 0 0 0 0.5px rgb(0 0 0 / 10%),
+    0 2px 8px -2px rgb(0 0 0 / 4%);
 }
-
-/* Ensure bottom composer sits comfortably above home indicator */
-html[data-crew-mobile="true"] .orca-pane-stage div:has(> form > textarea) {
-  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+[data-bdcrew-keyboard-open] .mobile-shell .crew-composer-dock { padding-bottom: 2px; }
+.mobile-shell .crew-composer-card {
+  min-height: 88px;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: var(--crew-compose-surface) !important;
+  contain: layout style;
 }
-
-/* Keep permission mode label visible on phones >= 320px */
-html[data-crew-mobile="true"] .orca-pane-stage button[title^="실행 모드"] span {
-  display: inline !important;
+.mobile-shell .crew-composer-card:not([data-drag-over]) { box-shadow: var(--crew-compose-edge) !important; }
+.mobile-shell .crew-composer-card > textarea {
+  display: block;
+  min-height: 44px;
+  max-height: 180px;
+  padding: 10px 12px;
+  field-sizing: content;
+  contain: paint;
+  scrollbar-width: none;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--crew-compose-ink) !important;
 }
-
-html[data-crew-mobile="true"] .orca-pane-stage button[title^="실행 모드"] {
-  background: var(--orca-composer-control);
+[data-bdcrew-ios] .mobile-shell .crew-composer-card > textarea { font-size: 16px; }
+.mobile-shell .crew-composer-card > textarea::placeholder { color: var(--crew-compose-muted); }
+.mobile-shell .crew-composer-controls {
+  position: relative;
+  height: 44px;
+  margin-top: 0;
+  padding-inline: 4px;
+  gap: 0;
+}
+.mobile-shell .crew-composer-leading { position: static; gap: 0; }
+.mobile-shell .crew-composer-model {
+  height: 44px;
+  padding-inline: 6px 4px;
+  font-size: 14px;
+  color: var(--crew-compose-ink) !important;
+}
+.mobile-shell .crew-composer-ring { position: static; width: 28px; flex: 0 0 28px; }
+.mobile-shell .crew-composer-ring > button { width: 44px; height: 44px; margin-inline: -8px; }
+.mobile-shell .crew-composer-ring > button > svg { width: calc(36px * 15 / 28); height: calc(36px * 15 / 28); }
+.mobile-shell .crew-composer-ring > div.absolute { right: auto; left: 0; }
+.mobile-shell .crew-composer-controls :is([aria-label="컨텍스트 추가"], [type="submit"], [aria-label^="응답 중지"]) {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 4px;
   border-radius: 999px;
-  padding: 6px 10px;
-  color: var(--orca-text-primary) !important;
-  font-size: 12px;
-  font-weight: 500;
 }
-
-/* Touch-sized round + and send/stop controls inside composer */
-html[data-crew-mobile="true"] .orca-pane-stage button[aria-label="컨텍스트 추가"] {
-  width: 34px;
-  height: 34px;
-  display: inline-flex;
+.mobile-shell .crew-composer-controls [aria-label="컨텍스트 추가"] {
+  color: var(--crew-compose-ink) !important;
+  background: transparent;
+}
+.mobile-shell .crew-composer-controls [aria-label="컨텍스트 추가"] > svg { stroke-width: calc(1px * 36 / 28); }
+.mobile-shell .crew-composer-controls :is([aria-label="컨텍스트 추가"], [type="submit"]) > svg {
+  width: calc(36px * 16 / 28);
+  height: calc(36px * 16 / 28);
+}
+.mobile-shell .crew-composer-controls :is([type="submit"], [aria-label^="응답 중지"]) {
+  background: var(--crew-compose-ink) !important;
+  background-clip: content-box !important;
+  color: var(--crew-compose-sheet) !important;
+}
+.mobile-shell .crew-composer-controls [type="submit"] > svg { stroke-width: calc(1.75px * 36 / 28); }
+.mobile-shell .crew-composer-controls [type="submit"]:disabled { opacity: 0.6; }
+.mobile-shell .crew-composer-controls [aria-label^="응답 중지"] { background-color: var(--crew-compose-stop) !important; }
+.mobile-shell .crew-composer-controls [aria-label^="응답 중지"] > span { background: #e9e9e9 !important; }
+.mobile-shell .crew-composer-meta {
+  position: relative;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  background: var(--orca-composer-control);
-  color: var(--orca-text-primary) !important;
+  min-height: 36px;
+  margin-top: 4px;
+  padding-inline: 6px;
+}
+.mobile-shell .crew-composer-usage {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--crew-compose-muted);
+}
+.mobile-shell .crew-composer-meta > .crew-composer-project { position: static; }
+.mobile-shell .crew-composer-meta > .crew-composer-project > [role="dialog"] {
+  left: auto;
+  right: 0;
+  max-width: 100%;
 }
 
-html[data-crew-mobile="true"] .orca-pane-stage button[type="submit"],
-html[data-crew-mobile="true"] .orca-pane-stage button[aria-label^="응답 중지"] {
-  width: 34px !important;
-  height: 34px !important;
+.mobile-shell .crew-composer-workflow > div > div.absolute {
+  left: auto;
+  right: 0;
+  max-width: calc(100vw - 36px);
 }
+.mobile-shell .crew-composer-meta button[aria-haspopup="dialog"] > svg { flex: none; }
+.mobile-shell .crew-composer-meta > div:has(> button[aria-haspopup="dialog"]) { min-width: 0; flex-shrink: 1; }
+.mobile-shell .crew-composer-meta > div > button[aria-haspopup="dialog"] { max-width: min(130px, 100%); }
+.mobile-shell .crew-composer-usage:has(> span) { flex: 1 0 max-content; }
 
 /* Keep user message bubble matching Orca chatUserSurface */
 html[data-crew-mobile="true"] .orca-pane-stage [data-crew-transcript] {

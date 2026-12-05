@@ -1,6 +1,7 @@
 import { parseA2uiActionPrompt, stripA2uiPromptPrefix } from '../../shared/a2ui';
+import { addClaudeRange, claudeBlockRanges, claudeRangeFields, isClaudeTurnId } from '../../shared/claudeResponse';
 import { isAgyTurnId } from '../../shared/agyTurnKey';
-import type { ChatMessage } from '../../shared/types';
+import type { ChatBlock, ChatMessage } from '../../shared/types';
 
 const delegationNoticeStart = /^\[작업 규칙 · 위임 모드 변경 알림\]\r?\n이전 턴의 작업 규칙과 위임 모드는 무시하고, 지금 턴부터 아래 새로운 지침으로 완전히 덮어써서 작업하세요\.\r?\n\r?\n/;
 const delegationAgentsSection = /(?:^|\r?\n\r?\n---\r?\n\r?\n)# 사용 가능한 서브에이전트 \(Available Agents\)\r?\n\r?\n/;
@@ -157,6 +158,33 @@ function hasSavedReplySuffix(saved: ChatMessage, liveText: string, savedReply: s
   return false;
 }
 
+export function mergeClaudeReply(live: ChatMessage, saved: ChatMessage, running: boolean): ChatMessage {
+  if (!saved.blocks?.length) return live;
+  if (!live.blocks?.length && (live.text || live.thinking) &&
+      (live.text.length > saved.text.length || (running && live.streaming))) return live;
+  const liveBlocks = new Map((live.blocks ?? []).map((b) => [b.id, b]));
+  const savedToolIds = new Set((saved.tools ?? []).map((t) => t.id));
+  const blocks: ChatBlock[] = saved.blocks.map((block) => {
+    const previous = liveBlocks.get(block.id);
+    liveBlocks.delete(block.id);
+    if ((block.type === 'text' || block.type === 'thinking') && previous?.type === block.type) {
+      const ranges = claudeBlockRanges(previous).reduce(addClaudeRange, claudeBlockRanges(block));
+      const fields = claudeRangeFields(ranges);
+      if (block.type === 'thinking' && previous.type === 'thinking') return { ...block, ...fields,
+        startedAt: previous.startedAt, endedAt: previous.endedAt ?? block.endedAt };
+      return { ...block, ...fields };
+    }
+    return block;
+  });
+  blocks.push(...[...liveBlocks.values()].filter((block) => block.type !== 'tool' || !savedToolIds.has(block.tool.id)));
+  const streaming = running && Boolean(live.streaming || saved.streaming);
+  return { ...live, ...saved, id: live.id, blocks, streaming, createdAt: live.createdAt,
+    endedAt: streaming ? undefined : Math.max(live.endedAt ?? 0, saved.endedAt ?? 0) || undefined,
+    text: blocks.flatMap((b) => b.type === 'text' ? [b.text] : []).join('\n\n'),
+    thinking: blocks.flatMap((b) => b.type === 'thinking' ? [b.text] : []).join('') || undefined,
+    tools: [...(saved.tools ?? []), ...(live.tools ?? []).filter((t) => !savedToolIds.has(t.id))] };
+}
+
 export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMessage[], running = false): ChatMessage[] {
   const local = sanitizeChatHistory(rawLocal);
   const history = sanitizeChatHistory(rawHistory);
@@ -176,6 +204,9 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   const hasSavedAgyCopy = (m: ChatMessage) => m.providerTurnId
     ? isAgyTurnId(m.providerTurnId) && savedAgyTurns.has(JSON.stringify([m.role, m.providerTurnId]))
     : savedAgyMessageIds.get(m.id) === m.role;
+  const savedClaudeTurns = new Set(history.flatMap((m) => isClaudeTurnId(m.providerTurnId) ? [JSON.stringify([m.role, m.providerTurnId])] : []));
+  const hasSavedCopy = (m: ChatMessage) => hasSavedAgyCopy(m) ||
+    (isClaudeTurnId(m.providerTurnId) && savedClaudeTurns.has(JSON.stringify([m.role, m.providerTurnId])));
   const represented = new Set<ChatMessage>();
   const recent = local.slice(-256).reverse().map((message) => ({ message, text: comparableText(message) }));
   const localBoundaries = userBoundaries(local);
@@ -271,6 +302,9 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
       })?.message);
     if (!existing) return saved;
     represented.add(existing);
+    if (saved.role === 'assistant' && isClaudeTurnId(saved.providerTurnId) && saved.providerTurnId === existing.providerTurnId) {
+      return mergeClaudeReply(existing, saved, running);
+    }
     if (saved.role === 'assistant' && isAgyTurnId(saved.providerTurnId) && saved.providerTurnId === existing.providerTurnId) {
       // No finality marker in AGY history. Use the key for identity, not text.
       // Keep the live stream or a reply whose saved snapshot is still partial.
@@ -342,7 +376,7 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
   const turnExtras = new Map<number, ChatMessage[]>();
   const placed = new Set<ChatMessage>();
   for (const message of local) {
-    if (hasSavedAgyCopy(message) || represented.has(message) || message.role !== 'assistant' || message.streaming || !message.providerTurnId) continue;
+    if (hasSavedCopy(message) || represented.has(message) || message.role !== 'assistant' || message.streaming || !message.providerTurnId) continue;
     const localUser = localBoundaries.get(message);
     if (!localUser) continue;
     const index = turnEnds.get(localUser);
@@ -362,13 +396,14 @@ export function mergeRemoteHistory(rawLocal: ChatMessage[], rawHistory: ChatMess
     // A local reply can share its user's optimistic timestamp. Once the saved
     // history matches a local message, nothing after that anchor is prehistory.
     ...local.filter((message, index) => (firstLocalMatch === -1 || index < firstLocalMatch) &&
-      !represented.has(message) && !placed.has(message) && !hasSavedAgyCopy(message) &&
+      !represented.has(message) && !placed.has(message) && !hasSavedCopy(message) &&
       !message.streaming && message.createdAt < firstSaved),
     ...combined.flatMap((message, index) => [message, ...(turnExtras.get(index) ?? [])]),
     ...local.filter((message, index) =>
       !represented.has(message) && !placed.has(message) &&
-      !hasSavedAgyCopy(message) &&
+      !hasSavedCopy(message) &&
       (message.streaming || isAgyTurnId(message.providerTurnId) ||
+        (isClaudeTurnId(message.providerTurnId) && (message.role !== 'assistant' || message.text || message.thinking || message.tools?.length)) ||
         (index > lastLocalMatch && message.createdAt > lastSaved))),
   ];
 }

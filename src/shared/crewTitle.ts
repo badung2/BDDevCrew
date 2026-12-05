@@ -114,7 +114,12 @@ export function hideCrewTitleInHistory(history: ChatMessage[], savedTitle: strin
       const keepBefore = block.text.slice(0, Math.max(0, removeStart - blockStart));
       const keepAfter = block.text.slice(Math.min(block.text.length, removeEnd - blockStart));
       const body = keepBefore + keepAfter;
-      return body ? [{ ...block, text: body }] : [];
+      if (!body) return [];
+      if (block.sourceEndOffset === undefined) return [{ ...block, text: body }];
+      const offset = block.sourceEndOffset - block.text.length;
+      const afterStart = block.sourceEndOffset - keepAfter.length;
+      return [{ ...block, text: body, sourceEndOffset: keepAfter ? block.sourceEndOffset : offset + keepBefore.length,
+        sourceRanges: keepBefore && keepAfter ? [{ start: offset, text: keepBefore }, { start: afterStart, text: keepAfter }] : undefined }];
     });
     result[i] = { ...item, text: item.text.slice(0, matched.start) + item.text.slice(matched.end), ...(blocks ? { blocks } : {}) };
     break;

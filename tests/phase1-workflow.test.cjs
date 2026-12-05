@@ -111,3 +111,23 @@ test('workflows.sqlite seeds Mixdog Korean defaults, persists CRUD + project pre
   s3.close();
   fs.rmSync(temp, { recursive: true, force: true });
 });
+
+test('parallel modes alone report the effective limit', () => {
+  const opts = { workflow: null, leadAgent: m.DEFAULT_AGENTS.find((agent) => agent.id === 'lead'), availableSubagents: [], exploreAvailable: true };
+  for (const mode of ['swarm', 'conductor', 'balanced', 'focused', 'none']) {
+    const prompt = m.composeLeadWorkflowPrompt({ ...opts, orchestrationMode: mode, concurrency: { ...m.DEFAULT_ORCHESTRATION_CONCURRENCY, [mode]: 1 } });
+    assert.equal(prompt.includes('최대 동시 실행은 1개'), ['swarm', 'conductor'].includes(mode));
+    if (mode === 'none') {
+      assert.doesNotMatch(prompt, /Available Agents|새 독립|병렬 위임|`reviewer`/);
+      assert.match(prompt, /스펙 준수와 코드 품질을 직접 검수/);
+    } else {
+      assert.match(prompt, /새 독립 `reviewer`/);
+    }
+    if (mode === 'swarm' || mode === 'conductor') {
+      assert.match(prompt, /한 턴에 가용 슬롯 범위에서[^\n]*디스패치/);
+      assert.match(prompt, /남은 작업은 슬롯이 비면 위임/);
+    }
+  }
+  assert.equal(m.resolveOrchestrationLimit('swarm', undefined, 2), 2);
+  assert.equal(m.resolveOrchestrationLimit('none', undefined, 2), 0);
+});

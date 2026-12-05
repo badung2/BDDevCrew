@@ -8,13 +8,14 @@ export interface CoalescedFlushEntry {
   readonly turnId: string;
   readonly itemId: string;
   readonly delta: string;
+  readonly endOffset?: number;
   readonly completed: boolean;
 }
 
 export class TextDeltaCoalescer {
   private readonly flushIntervalMs: number;
   private readonly onFlush: (entry: CoalescedFlushEntry) => void;
-  private readonly pending = new Map<string, { turnId: string; itemId: string; pendingDelta: string }>();
+  private readonly pending = new Map<string, { turnId: string; itemId: string; pendingDelta: string; endOffset?: number }>();
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: { flushIntervalMs?: number; onFlush: (entry: CoalescedFlushEntry) => void }) {
@@ -26,14 +27,15 @@ export class TextDeltaCoalescer {
     return `${turnId}\0${itemId}`;
   }
 
-  append(turnId: string, itemId: string, delta: string): void {
+  append(turnId: string, itemId: string, delta: string, endOffset?: number): void {
     if (!delta) return;
     const k = this.key(turnId, itemId);
     const existing = this.pending.get(k);
     if (existing) {
       existing.pendingDelta += delta;
+      existing.endOffset = endOffset;
     } else {
-      this.pending.set(k, { turnId, itemId, pendingDelta: delta });
+      this.pending.set(k, { turnId, itemId, pendingDelta: delta, endOffset });
     }
     if (!this.timer) {
       this.timer = setTimeout(() => {
@@ -53,13 +55,14 @@ export class TextDeltaCoalescer {
           turnId: entry.turnId,
           itemId: entry.itemId,
           delta: entry.pendingDelta,
+          endOffset: entry.endOffset,
           completed: false,
         });
       }
     }
   }
 
-  complete(turnId: string, itemId: string, trailingDelta = ''): void {
+  complete(turnId: string, itemId: string, trailingDelta = '', endOffset?: number): void {
     const k = this.key(turnId, itemId);
     const existing = this.pending.get(k);
     this.pending.delete(k);
@@ -69,6 +72,7 @@ export class TextDeltaCoalescer {
         turnId,
         itemId,
         delta: combined,
+        endOffset: endOffset ?? existing?.endOffset,
         completed: true,
       });
     }
@@ -83,6 +87,7 @@ export class TextDeltaCoalescer {
           turnId: entry.turnId,
           itemId: entry.itemId,
           delta: entry.pendingDelta,
+          endOffset: entry.endOffset,
           completed: true,
         });
       }

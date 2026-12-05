@@ -31,7 +31,7 @@ test('A2UI is default-off; only opted in natural prompts change and originals ro
   const packed = prepareA2uiPrompt(user, true);
   assert.ok(packed.prompt.includes(DEFAULT_WORKFLOW_RULES));
   assert.equal(packed.a2uiEnabled, true);
-  assert.match(packed.prompt, /\[BDDevCrew A2UI v0\.9\.1\]/);
+  assert.match(packed.prompt, /\[BDDevCrew A2UI host compatibility\]/);
   assert.equal(stripA2uiPromptPrefix(packed.prompt), user);
   assert.equal(stripA2uiPromptPrefix('unrelated text'), 'unrelated text');
 });
@@ -40,7 +40,7 @@ test('renders a valid tree without using user-provided markup, preserves exact s
   const fence = frame();
   const output = parseA2uiFences('Hello\n\n' + fence + '\n\nDone');
   assert.deepEqual(output, [{ type: 'text', text: 'Hello\n\n' }, {
-    type: 'surface', surfaceId: 'example', root: { ...root, child: title }, source: fence,
+    type: 'surface', surfaceId: 'example', root: { ...root, child: title }, data: new Map(), source: fence,
   }, { type: 'text', text: '\n\nDone' }]);
   const two = parseA2uiFences(fence + '\n\n' + fence);
   assert.equal(two.filter((part) => part.type === 'surface').length, 1);
@@ -61,7 +61,7 @@ test('official tagged format is accepted verbatim, including legacy 0.9 wire ver
   for (const raw of ['<a2ui-json>bad</a2ui-json>', '<a2ui-json>incomplete', '</a2ui-json>']) {
     assert.deepEqual(parseA2uiFences(raw), [{ type: 'text', text: raw, verbatim: true }]);
   }
-  const vendor = readFileSync('src/shared/vendor/a2ui-direct-json-constants.ts');
+  const vendor = Buffer.from(readFileSync('src/shared/vendor/a2ui-direct-json-constants.ts', 'utf8').replace(/\r\n/g, '\n'));
   assert.equal(createHash('sha1').update('blob ' + vendor.length + '\0').update(vendor).digest('hex'),
     '65379666c15a52f2f5ac82053630d49a18ecca16');
 });
@@ -73,7 +73,7 @@ test('blocks unsafe, malformed and out-of-bounds content without discarding orig
   plain(frame([{ ...root, child: 'root' }, title]));
   plain(frame([root, title, title]));
   plain(frame([root, title, { id: 'unreachable', component: 'Divider' }]));
-  plain(frame([{ id: 'root', component: 'Text', text: { path: '/secrets' } }]));
+  plain(frame([{ id: 'root', component: 'Text', text: { path: '/__proto__/secret' } }]));
   plain(frame([{ id: 'root', component: 'Text', text: 'a'.repeat(2050) }]));
   plain(frame([root, title], 'https://example.com/malicious'));
   plain(frame().replaceAll(A2UI_VERSION, 'v1.0'));
@@ -82,6 +82,7 @@ test('blocks unsafe, malformed and out-of-bounds content without discarding orig
 });
 
 test('existing adapters share the flag while raw bubbles, queues and historical outputs stay independent', async () => {
+  (globalThis as typeof globalThis & { window: unknown }).window = { deskKernel: { env: {} } };
   const captured: { method: string; payload: unknown }[] = [];
   let enabled = false;
   const store = useChatSessionStore.getState;

@@ -5,7 +5,7 @@ const { join } = require('node:path');
 const { transformSync } = require('esbuild');
 const api = { exports: {} };
 new Function('module', 'exports', transformSync(readFileSync(join(__dirname, 'chatSearch.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code)(api, api.exports);
-const { findChatMatches, cycleChatMatch, scrollChatMatchIntoView } = api.exports;
+const { findChatMatches, cycleChatMatch, collectChatRanges, scrollChatMatchIntoView } = api.exports;
 
 test('finds literal case-insensitive matches with UTF-16 offsets', () => {
   assert.deepEqual(findChatMatches('😀a+b A+B ab', 'A+B'), [{ start: 2, end: 5 }, { start: 6, end: 9 }]);
@@ -16,6 +16,30 @@ test('cycles both directions and handles zero matches', () => {
   assert.equal(cycleChatMatch(2, 1, 3), 0);
   assert.equal(cycleChatMatch(0, -1, 3), 2);
   assert.equal(cycleChatMatch(0, -1, 0), 0);
+});
+
+test('collects matches bottom-up across messages and within a message', () => {
+  const previousDocument = global.document;
+  const previousNodeFilter = global.NodeFilter;
+  const bodies = ['match old', 'match middle match', 'match new'].map((data) => ({ node: { data, length: data.length } }));
+  global.NodeFilter = { SHOW_TEXT: 4 };
+  global.document = {
+    createTreeWalker: (body) => { let node = body.node; return { nextNode: () => { const result = node; node = null; return result; } }; },
+    createRange: () => ({ setStart(node, offset) { this.node = node; this.start = offset; }, setEnd(node, offset) { this.end = offset; } }),
+  };
+  try {
+    const transcript = { querySelectorAll: () => bodies };
+    const ranges = collectChatRanges(transcript, 'match');
+    assert.deepEqual(ranges.map((range) => [bodies.findIndex((body) => body.node === range.node), range.start]), [[2, 0], [1, 13], [1, 0], [0, 0]]);
+    assert.equal(cycleChatMatch(0, 1, ranges.length), 1);
+    assert.equal(cycleChatMatch(3, 1, ranges.length), 0);
+    assert.equal(cycleChatMatch(0, -1, ranges.length), 3);
+    assert.deepEqual(collectChatRanges(transcript, 'missing'), []);
+    assert.equal(cycleChatMatch(0, 1, 0), 0);
+  } finally {
+    global.document = previousDocument;
+    global.NodeFilter = previousNodeFilter;
+  }
 });
 
 test('reveals the range in nested horizontal and vertical scrollers', () => {

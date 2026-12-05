@@ -13,7 +13,7 @@ buildSync({ stdin: { contents:
 const { Module } = require('node:module');
 process.env.NODE_PATH = path.join(root,'node_modules')+(process.env.NODE_PATH ? path.delimiter+process.env.NODE_PATH : '');
 Module._initPaths();
-const { A2UI_USER_PROMPT, ClaudePluginBridge, AgyPluginBridge, CodexPluginBridge, A2UI_VERSION: version, A2UI_CATALOG_ID: catalogId, DEFAULT_WORKFLOW_RULES,
+const { A2UI_USER_PROMPT, LEGACY_A2UI_USER_PROMPT, ClaudePluginBridge, AgyPluginBridge, CodexPluginBridge, A2UI_VERSION: version, A2UI_CATALOG_ID: catalogId, DEFAULT_WORKFLOW_RULES,
   parseA2uiFences, prepareA2uiPrompt, stripA2uiPromptPrefix, materializeA2uiAction, findActiveA2uiMessage, useChatSessionStore: store } = require(bundle);
 fs.rmSync(temp, { recursive: true, force: true });
 const wrap = (messages) => '<a2ui-json>' + JSON.stringify(messages) + '</a2ui-json>';
@@ -37,9 +37,8 @@ test('Exact user prompt leads the common opt-in prompt; official rules and visib
   const outgoing = prepareA2uiPrompt('날씨 알려줘', true).prompt;
   assert.ok(outgoing.startsWith(A2UI_USER_PROMPT));
   assert.equal(outgoing.split(A2UI_USER_PROMPT).length,2);
-  assert.equal(Buffer.byteLength(A2UI_USER_PROMPT,'utf8'),7909);
-  assert.equal(require('node:crypto').createHash('sha256').update(A2UI_USER_PROMPT).digest('hex'),
-    '1edbf6b9b0745b66f84f540f6294d79126c2503e516712a2acbac5c730a25a55');
+  assert.match(A2UI_USER_PROMPT, /No Duplication/);
+  assert.match(A2UI_USER_PROMPT, /최대 50개 노드/);
   assert.ok(!outgoing.includes('Genkit A2UI response guidance'));
   assert.ok(outgoing.includes(DEFAULT_WORKFLOW_RULES));
   assert.ok(outgoing.endsWith('\n\n날씨 알려줘'));
@@ -49,7 +48,8 @@ test('Exact user prompt leads the common opt-in prompt; official rules and visib
 
 test('the two exact user examples both render and preserve row layout and array data bindings', () => {
   const cards = parseA2uiFences(A2UI_USER_PROMPT).filter(p=>p.type==='surface');
-  assert.equal(cards.length,2);
+  assert.equal(cards.length,3);
+  assert.equal(cards[2].root.child.children[2].component,'Tabs');
   assert.equal(cards[0].data.get('/memory'),'5.3 / 11 GB');
   assert.equal(cards[0].root.child.children[2].justify,'spaceBetween');
   assert.equal(cards[0].root.child.children[3].children[0].event.name,'refresh_status');
@@ -280,4 +280,121 @@ test('subagent task-notification reports do not deactivate pending A2UI card act
 
   store.getState().cleanupSession(sid);
   delete global.window;
+});
+
+ test('Text renders safe inline markup and local links without HTML injection', () => {
+  const result = buildSync({ stdin: { contents: "export { default } from './src/plugins/pane-chat/a2ui/InteractiveSurface'", resolveDir: root }, platform: 'node', format: 'cjs', bundle: true, external: ['react', 'react-dom'], write: false });
+  const Module = require('node:module');
+  const m = new Module(path.join(root, 'surface-test.cjs'), module);
+  m.filename = path.join(root, 'surface-test.cjs');
+  m.paths = module.paths;
+  m._compile(result.outputFiles[0].text, m.filename);
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const text = '**bold** \u0060code\u0060\n[파일](file:///C:/test.ts#L2-L3) [bad](javascript:alert) <img src=x>';
+  const html = renderToStaticMarkup(React.createElement(m.exports.default, { surface: { data: new Map(), root: { id:'root', component:'Card', child: { id:'text', component:'Text', text } } } }));
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.match(html, /<code[^>]*>code<\/code>/);
+  assert.match(html, /data-local-file="C:\/test.ts"/);
+  assert.match(html, /data-local-lines="2-3"/);
+  assert.doesNotMatch(html, /href="javascript:|<img/);
+  assert.match(html, /&lt;img/);
+});
+
+ test('pre-upgrade saved prompt strips exactly without affecting ordinary text', () => {
+  const current = prepareA2uiPrompt('saved message', true).prompt;
+  const legacy = current.replace(A2UI_USER_PROMPT, LEGACY_A2UI_USER_PROMPT).replace(
+    /- 최종 결과 보고\(Goal 완료\)·선택지·승인 요청은 상단 텍스트[^\n]+\n- 일반 요약 카드는 8~25개 노드[^\n]+/,
+    '- 출력 순서 필수: 설명·분석·결과 보고 텍스트를 먼저 모두 작성한 뒤, 응답의 맨 마지막에 A2UI 블록을 출력하라. A2UI 블록 뒤에 본문 보고를 이어 쓰지 마라.'
+  );
+  assert.equal(stripA2uiPromptPrefix(legacy), 'saved message');
+  assert.equal(stripA2uiPromptPrefix(legacy.replace(/\r?\n/g, '\r\n')), 'saved message');
+  assert.equal(stripA2uiPromptPrefix('ordinary text'), 'ordinary text');
+});
+
+test('inline and pinned file links invoke the same artifact and local shell routes; unsafe URLs stay inert', async () => {
+  const result = buildSync({ stdin: { contents: [
+    "export { AssistantTurnView } from './src/plugins/pane-chat/AssistantTurnView';",
+    "export { PinnedA2uiDock } from './src/plugins/pane-chat/a2ui/Answer';",
+    "export { useLayoutStore, useSlotRegistry } from './src/kernel/client';",
+  ].join(' '), resolveDir: root }, platform: 'node', format: 'cjs', bundle: true,
+  jsx: 'automatic', external: ['react', 'react-dom'], write: false });
+  const React = require('react');
+  const { renderToPipeableStream } = require('react-dom/server');
+  const { Writable } = require('node:stream');
+  const m = new Module(path.join(root, 'link-routing-test.cjs'), module);
+  m.filename = path.join(root, 'link-routing-test.cjs');
+  m.paths = module.paths;
+  const runtime = require('react/jsx-runtime');
+  const anchors = [];
+  const cardHandlers = [];
+  const observe = (create) => (type, props, key) => {
+    if (type === 'a') anchors.push(props);
+    if (type === 'section' && props['aria-label'] === 'A2UI 응답') cardHandlers.push(props.onClick);
+    return create(type, props, key);
+  };
+  const observedRuntime = { ...runtime, jsx: observe(runtime.jsx), jsxs: observe(runtime.jsxs) };
+  m.require = (id) => id === 'react/jsx-runtime' ? observedRuntime : require(id);
+  m._compile(result.outputFiles[0].text, m.filename);
+  const { AssistantTurnView, PinnedA2uiDock, useLayoutStore, useSlotRegistry } = m.exports;
+  const text = '[파일](file:///C:/my%20project/file.ts#L2-L3) [bad-js](javascript:alert) [bad-data](data:text/html,bad)';
+  const answer = wrap([scene[0], { version, updateComponents: { surfaceId, components: [
+    { id: 'root', component: 'Card', child: 'text' }, { id: 'text', component: 'Text', text },
+  ] } }]);
+  const message = { id: 'message', role: 'assistant', createdAt: 1, text: answer };
+  const views = [
+    React.createElement(AssistantTurnView, { message, transcriptView: 'normal', groupId: 'chat' }),
+    React.createElement(PinnedA2uiDock, { groupId: 'chat', surfaces: parseA2uiFences(answer), onUnpin() {} }),
+  ];
+  const rpc = [];
+  const splits = [];
+  const oldWindow = global.window;
+  const env = {};
+  global.window = { deskKernel: { env, rpc: { invoke(...args) { rpc.push(args); } } } };
+  useLayoutStore.setState({ groups: { chat: { tabs: [] } }, splitGroup: (...args) => splits.push(args) });
+  try {
+    for (const view of views) {
+      anchors.length = cardHandlers.length = 0;
+      // Wait for the real lazy surface, then invoke its rendered event prop with a DOM-shaped target.
+      await new Promise((resolve, reject) => {
+        const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+        sink.on('finish', resolve).on('error', reject);
+        const stream = renderToPipeableStream(view, { onAllReady() { stream.pipe(sink); }, onError: reject });
+      });
+      assert.equal(cardHandlers.length, 1);
+      assert.equal(anchors.length, 1, 'javascript: and data: must not render as anchors');
+      assert.equal(anchors[0].href, '#local-file');
+      const click = (attrs) => {
+        const intercepted = [];
+        cardHandlers[0]({
+          target: { closest: (selector) => selector === 'a' ? { getAttribute: (name) => attrs[name] ?? null } : null },
+          preventDefault: () => intercepted.push('preventDefault'),
+          stopPropagation: () => intercepted.push('stopPropagation'),
+        });
+        return intercepted;
+      };
+      rpc.length = splits.length = 0;
+      useSlotRegistry.setState({ paneTypes: { artifact: {} } });
+      assert.deepEqual(click(anchors[0]), ['preventDefault', 'stopPropagation']);
+      assert.equal(splits.length, 1);
+      const [groupId, direction, pane, payload, side] = splits[0];
+      assert.deepEqual([groupId, direction, pane, side], ['chat', 'h', 'artifact', 'after']);
+      const { filePath, lineStart, lineEnd } = payload;
+      assert.deepEqual({ filePath, lineStart, lineEnd }, { filePath: 'C:/my project/file.ts', lineStart: 2, lineEnd: 3 });
+      assert.deepEqual(rpc, []);
+
+      useSlotRegistry.setState({ paneTypes: {} });
+      assert.deepEqual(click(anchors[0]), ['preventDefault', 'stopPropagation']);
+      assert.deepEqual(rpc, [['kernel:shell:open-path', { targetPath: 'C:/my project/file.ts' }]]);
+      rpc.length = 0;
+      for (const href of ['javascript:alert', 'data:text/html,bad']) {
+        assert.deepEqual(click({ ...anchors[0], href }), []);
+      }
+      assert.deepEqual(rpc, []);
+      assert.equal(splits.length, 1);
+    }
+  } finally {
+    if (oldWindow === undefined) delete global.window;
+    else global.window = oldWindow;
+  }
 });

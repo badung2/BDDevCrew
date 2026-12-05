@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { ChevronDown, ChevronUp, Loader2, X } from 'lucide-react';
 import { isA2uiBinding, parseA2uiFences, resolveA2uiValue, type A2uiAction, type A2uiNode, type A2uiSegment } from '../../../shared/a2ui';
 import { renderSanitizedMarkdown } from '../sanitizeMarkdown';
+import { getDeskKernelBridge } from '../../../kernel/client';
+import { InlineImageLightbox, useProseLinks } from '../proseLinks';
 
 const InteractiveSurface = lazy(() => import('./InteractiveSurface'));
 
@@ -194,7 +196,7 @@ export function AssistantAnswer({ text: rawText, canRenderA2ui, streaming = fals
   browser?: boolean;
   onPin?: () => void;
   onA2uiAction?: (action: A2uiAction) => void;
-  onClick: React.MouseEventHandler<HTMLDivElement>;
+  onClick: React.MouseEventHandler<HTMLElement>;
 }) {
   const text = useMemo(() => stripVisibleCrewTitle(rawText), [rawText]);
   const segments = useMemo(() => /a2ui/i.test(text)
@@ -230,7 +232,7 @@ export function AssistantAnswer({ text: rawText, canRenderA2ui, streaming = fals
     if (!canRenderA2ui) return streaming ? <A2uiLoadingCard key={segment.surfaceId + ':' + index} /> : <React.Fragment key={index}>{fallback}</React.Fragment>;
     return <SurfaceBoundary key={segment.surfaceId + ':' + index} fallback={fallback}>
       <Suspense fallback={<A2uiLoadingCard />}>
-        <InteractiveSurface surface={segment} onAction={onA2uiAction} onPin={onPin} />
+        <InteractiveSurface surface={segment} onAction={onA2uiAction} onPin={onPin} onClick={onClick} />
       </Suspense>
     </SurfaceBoundary>;
   })}</>;
@@ -275,11 +277,14 @@ function extractSurfaceTitle(surface: SurfaceSegment): string {
   return found.split(/\r?\n/)[0].trim();
 }
 
-export function PinnedA2uiDock({ surfaces, onAction, onUnpin }: {
+export function PinnedA2uiDock({ surfaces, onAction, onUnpin, groupId }: {
+  groupId: string;
   surfaces: SurfaceSegment[];
   onAction?: (action: A2uiAction) => void;
   onUnpin: () => void;
 }) {
+  const remote = Boolean(getDeskKernelBridge()?.env.workspaceHostId);
+  const { handleProseClick, lightbox, closeLightbox } = useProseLinks(remote, groupId);
   const signature = surfaces.map((s) => s.surfaceId + ':' + s.source.length).join('|');
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
@@ -352,12 +357,13 @@ export function PinnedA2uiDock({ surfaces, onAction, onUnpin }: {
               fallback={<pre className="md-prose max-w-full overflow-auto whitespace-pre-wrap break-words"><code className="language-a2ui">{segment.source}</code></pre>}
             >
               <Suspense fallback={<A2uiLoadingCard />}>
-                <InteractiveSurface surface={segment} onAction={handleAction} />
+                <InteractiveSurface surface={segment} onAction={handleAction} onClick={handleProseClick} />
               </Suspense>
             </SurfaceBoundary>
           ))}
         </div>
       )}
+      {lightbox && <InlineImageLightbox {...lightbox} onClose={closeLightbox} />}
     </div>
   );
 }

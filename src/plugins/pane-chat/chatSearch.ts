@@ -32,7 +32,7 @@ export function collectChatRanges(transcript: HTMLElement, query: string): Range
       ranges.push(range);
     }
   }
-  return ranges;
+  return ranges.reverse();
 }
 
 function revealDelta(start: number, end: number, min: number, max: number) {

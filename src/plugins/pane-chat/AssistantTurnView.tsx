@@ -1,5 +1,4 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -10,7 +9,6 @@ import {
   Circle,
   Copy,
   FileText,
-  FolderOpen,
   Loader2,
   MinusCircle,
   Pencil,
@@ -26,10 +24,12 @@ import { AssistantAnswer, useSmoothStreamingText } from './a2ui/Answer';
 import { findA2uiActionLabel, parseA2uiActionPrompt, type A2uiAction } from '../../shared/a2ui';
 import type { ChatBlock, ChatMessage, ChatStepItem, ToolCallItem } from '../../shared/types';
 import { fmtAgo } from '../../utils/formatKo';
-import { isRenderableLocalImagePath, renderSanitizedMarkdown } from './sanitizeMarkdown';
-import { ChatPaneActiveContext, MessageAttachmentGrid } from './AttachmentThumbnail';
+import { renderSanitizedMarkdown } from './sanitizeMarkdown';
+import { MessageAttachmentGrid } from './AttachmentThumbnail';
 import { parseTaskNotifications, stripInternalUserPrefixes, type ParsedTaskNotification } from './remoteHistory';
-import { isArtifactPreviewablePath, openLocalArtifactInPane, parseLineRange } from '../pane-artifact/openArtifact';
+import { InlineImageLightbox, useProseLinks } from './proseLinks';
+
+export { InlineImageLightbox } from './proseLinks';
 
 function formatElapsedKo(ms: number): string {
   const sec = Math.max(1, Math.round(ms / 1000));
@@ -507,90 +507,6 @@ export const StepsChecklistView: React.FC<{
   );
 };
 
-export const InlineImageLightbox: React.FC<{
-  src: string;
-  alt?: string;
-  localPath?: string;
-  onClose: () => void;
-}> = ({ src, alt, localPath, onClose }) => {
-  const paneActive = useContext(ChatPaneActiveContext);
-  useEffect(() => {
-    if (!paneActive) onClose();
-  }, [paneActive, onClose]);
-
-  useEffect(() => {
-    if (!paneActive) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [paneActive, onClose]);
-
-  if (!paneActive) return null;
-
-  const fileName = localPath ? localPath.split('/').pop() || localPath : alt || '이미지 미리보기';
-
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[200] flex items-center justify-center p-6"
-      style={{ background: 'rgba(0, 0, 0, 0.76)', backdropFilter: 'blur(4px)' }}
-      onClick={onClose}
-    >
-      <div
-        className="relative max-w-[90vw] max-h-[88vh] flex flex-col items-center gap-2.5"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute -top-3 -right-3 w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
-          style={{
-            background: 'var(--card)',
-            color: 'var(--fg)',
-            border: '1px solid var(--border-strong)',
-            boxShadow: 'var(--shadow-popover)',
-          }}
-          title="닫기 (Esc)"
-          aria-label="이미지 미리보기 닫기"
-        >
-          <X size={14} />
-        </button>
-        <img
-          src={src}
-          alt={alt || fileName}
-          className="max-w-[88vw] max-h-[78vh] rounded-xl object-contain"
-          style={{ background: 'var(--card)', boxShadow: '0 20px 60px rgba(0, 0, 0, 0.45)' }}
-        />
-        <div
-          className="px-3 py-1.5 rounded-full text-[11.5px] flex items-center gap-2.5 max-w-[84vw]"
-          style={{ background: 'rgba(18, 20, 24, 0.86)', color: '#f4f4f5' }}
-        >
-          <span className="truncate font-mono">{fileName}</span>
-          {localPath && (
-            <button
-              type="button"
-              onClick={() => {
-                void getDeskKernelBridge()?.rpc.invoke('kernel:shell:show-in-finder', { targetPath: localPath });
-              }}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] cursor-pointer hover:bg-white/15 shrink-0"
-              style={{ color: '#93c5fd' }}
-              title={localPath}
-            >
-              <FolderOpen size={11} />
-              <span>Finder</span>
-            </button>
-          )}
-        </div>
-      </div>
-    </div>,
-    document.body
-  );
-};
-
 export interface AssistantTurnViewProps {
   message: ChatMessage;
   transcriptView: 'normal' | 'thinking' | 'detailed';
@@ -635,7 +551,6 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
   const [workExpanded, setWorkExpanded] = useState(defaultWorkOpen);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [lightbox, setLightbox] = useState<{ src: string; alt?: string; localPath?: string } | null>(null);
 
   useEffect(() => {
     setWorkExpanded(defaultWorkOpen);
@@ -648,6 +563,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
   }, [message.streaming]);
 
   const remoteWorkspace = browser || Boolean(getDeskKernelBridge()?.env.workspaceHostId);
+  const { handleProseClick, lightbox, closeLightbox } = useProseLinks(remoteWorkspace, groupId);
   // The setting controls prompt instructions, not how completed assistant answers are displayed.
   const isStreamingTurn = Boolean(message.streaming || isSessionRunning);
   const canRenderA2ui = message.role === 'assistant' && !isStreamingTurn;
@@ -676,62 +592,6 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
       finalTextBlock: null,
     };
   }, [blocks]);
-
-  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-
-    const img = target.closest('img.md-chat-img') as HTMLImageElement | null;
-    if (img) {
-      e.preventDefault();
-      e.stopPropagation();
-      const src = img.getAttribute('src');
-      if (src) {
-        setLightbox({
-          src,
-          alt: img.getAttribute('alt') || undefined,
-          localPath: img.getAttribute('data-local-path') || undefined,
-        });
-      }
-      return;
-    }
-
-    const link = target.closest('a') as HTMLAnchorElement | null;
-    if (!link) return;
-
-    const localFile = link.getAttribute('data-local-file');
-    if (localFile) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!remoteWorkspace && isRenderableLocalImagePath(localFile)) {
-        setLightbox({
-          src: `desk-app://local-media?path=${encodeURIComponent(localFile)}`,
-          alt: link.textContent || undefined,
-          localPath: localFile,
-        });
-      } else if (remoteWorkspace || isArtifactPreviewablePath(localFile)) {
-        const range = parseLineRange(link.getAttribute('data-local-lines'));
-        const opened = openLocalArtifactInPane({
-          filePath: localFile,
-          sourceGroupId: groupId,
-          ...range,
-        });
-        if (!opened && !remoteWorkspace) {
-          void getDeskKernelBridge()?.rpc.invoke('kernel:shell:open-path', { targetPath: localFile });
-        }
-      } else {
-        void getDeskKernelBridge()?.rpc.invoke('kernel:shell:open-path', { targetPath: localFile });
-      }
-      return;
-    }
-
-    const href = link.getAttribute('href') || '';
-    if (/^https?:\/\//i.test(href)) {
-      e.preventDefault();
-      e.stopPropagation();
-      void getDeskKernelBridge()?.rpc.invoke('kernel:shell:open-external', { url: href });
-    }
-  };
 
   const toolCount = useMemo(
     () => workBlocks.filter((b) => b.type === 'tool').length,
@@ -898,7 +758,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = ({
           src={lightbox.src}
           alt={lightbox.alt}
           localPath={lightbox.localPath}
-          onClose={() => setLightbox(null)}
+          onClose={closeLightbox}
         />
       )}
 

@@ -1992,6 +1992,7 @@ export const ChatPaneView: React.FC<ChatPaneViewProps> = ({ groupId, tab, active
           )}
           {pinnedA2ui && (
             <PinnedA2uiDock
+              groupId={groupId}
               surfaces={pinnedA2ui.surfaces}
               onUnpin={() => setA2uiPin({ sessionId, messageId: pinnedA2ui.messageId, pinned: false })}
               onAction={externalSessionId && adapterAvailable && !isRunning && !authPrompt && !permissionPrompt && !questionPrompt

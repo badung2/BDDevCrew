@@ -108,8 +108,8 @@ export function ChatSearchBar({ active, groupId, transcriptRef, onQueryActive, o
           move(event.shiftKey ? -1 : 1);
         }} />
       <output aria-live="polite">{ranges.length ? current + 1 : 0} / {ranges.length}</output>
-      <button type="button" aria-label="이전 결과" title="이전 결과 (Shift+Enter)" disabled={!ranges.length} onClick={() => move(-1)}><ChevronUp size={16} /></button>
-      <button type="button" aria-label="다음 결과" title="다음 결과 (Enter)" disabled={!ranges.length} onClick={() => move(1)}><ChevronDown size={16} /></button>
+      <button type="button" aria-label="위쪽 결과" title="위쪽 결과 (Enter)" disabled={!ranges.length} onClick={() => move(1)}><ChevronUp size={16} /></button>
+      <button type="button" aria-label="아래쪽 결과" title="아래쪽 결과 (Shift+Enter)" disabled={!ranges.length} onClick={() => move(-1)}><ChevronDown size={16} /></button>
       <button type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" onClick={() => {
         setOpen(false); setQuery(''); onQueryActive(false); onClose();
       }}><X size={16} /></button>

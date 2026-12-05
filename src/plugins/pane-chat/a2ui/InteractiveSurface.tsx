@@ -45,20 +45,50 @@ function useField<T extends Value>(value: Dynamic<T> | undefined, controls: Cont
   return [valueOf(value, controls.data, fallback), (next) => controls.setValue(value.path, next)];
 }
 
+// ponytail: Inline subset only; use the full markdown renderer if nested syntax is needed.
+function inlineMarkdown(text: string, links: boolean): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index;
+    parts.push(text.slice(last, index));
+    if (match[1]) parts.push(<code key={index} className="rounded bg-black/10 px-1">{match[1]}</code>);
+    else if (match[2]) parts.push(<strong key={index}>{match[2]}</strong>);
+    else {
+      let file: string | undefined;
+      let lines: string | undefined;
+      try {
+        const url = new URL(match[4]);
+        if (links && /^file:\/\/\//i.test(match[4]) && url.protocol === 'file:' && !url.hostname && !/[\u0000-\u001f\u007f]/.test(match[4])) {
+          file = decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:\/)/, '$1');
+          const anchor = url.hash.match(/^#L?(\d+)(?:-L?(\d+))?$/i);
+          if (anchor) lines = anchor[2] ? anchor[1] + '-' + anchor[2] : anchor[1];
+        }
+      } catch { /* Invalid URLs remain text. */ }
+      parts.push(file ? <a key={index} href="#local-file" data-local-file={file} data-local-lines={lines} className="underline" style={{ color: 'var(--accent-fg)' }}>{match[3]}</a> : match[0]);
+    }
+    last = index + match[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts;
+}
+
 function TextNode({ node, data, inline }: { node: Extract<A2uiNode, { component: 'Text' }>; data: Data; inline?: boolean }) {
   const bound = isA2uiBinding(node.text) ? resolveA2uiValue(data, node.text.path) : node.text;
   const text = typeof bound === 'string' || typeof bound === 'number' || typeof bound === 'boolean' ? String(bound) : '';
   const variant = node.variant;
-  if (inline) return <span className="whitespace-pre-wrap break-words">{text}</span>;
+  const content = inlineMarkdown(text, !inline);
+  if (inline) return <span className="whitespace-pre-wrap break-words">{content}</span>;
   if (variant && variant !== 'body' && variant !== 'caption') {
     const Tag = variant;
     const sizeClass = variant === 'h1' || variant === 'h2'
       ? 'text-[15px] tracking-tight leading-snug'
       : 'text-[13.5px] tracking-tight leading-snug';
-    return <Tag className={`m-0 whitespace-pre-wrap break-words font-semibold ${sizeClass}`}>{text}</Tag>;
+    return <Tag className={`m-0 whitespace-pre-wrap break-words font-semibold ${sizeClass}`}>{content}</Tag>;
   }
   return <p className={`m-0 whitespace-pre-wrap break-words ${variant === 'caption' ? 'text-[11.5px] leading-normal' : 'text-[13px] leading-relaxed'}`}
-    style={variant === 'caption' ? { color: 'var(--muted)' } : undefined}>{text}</p>;
+    style={variant === 'caption' ? { color: 'var(--muted)' } : undefined}>{content}</p>;
 }
 
 function Tabs({ node, controls }: { node: Extract<A2uiNode, { component: 'Tabs' }>; controls: Controls }) {
@@ -212,7 +242,8 @@ function Node({ node, controls, inRow = false, isRoot = false }: { node: A2uiNod
   }
 }
 
-export default function InteractiveSurface({ surface, onAction, onPin }: {
+export default function InteractiveSurface({ surface, onAction, onPin, onClick }: {
+  onClick: React.MouseEventHandler<HTMLElement>;
   surface: Surface;
   onPin?: () => void;
   onAction?: (action: A2uiAction) => void;
@@ -231,7 +262,7 @@ export default function InteractiveSurface({ surface, onAction, onPin }: {
     setFailed(!action);
     if (action) onAction(action);
   } : undefined;
-  return <section aria-label="A2UI 응답" className={"relative my-2 min-w-0 max-w-full overflow-auto rounded-xl border px-4 py-3.5 md-stream-fade" + (onPin ? " pr-20" : "")} style={surfaceStyle}>
+  return <section aria-label="A2UI 응답" onClick={onClick} className={"relative my-2 min-w-0 max-w-full overflow-auto rounded-xl border px-4 py-3.5 md-stream-fade" + (onPin ? " pr-20" : "")} style={surfaceStyle}>
     {onPin && <button type="button" className={buttonClass + " absolute right-3 top-2.5"} style={buttonStyle} onClick={onPin}>고정</button>}
     <Node node={surface.root} controls={{ data, setValue, send }} isRoot />
     {failed && <p role="status" className="text-xs">카드에 보낼 입력이 너무 길어.</p>}

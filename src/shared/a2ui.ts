@@ -1,4 +1,4 @@
-import { A2UI_USER_PROMPT } from './a2uiUserPrompt';
+import { A2UI_USER_PROMPT, LEGACY_A2UI_USER_PROMPT } from './a2uiUserPrompt';
 import {
   A2UI_OPEN_TAG, A2UI_CLOSE_TAG, DEFAULT_WORKFLOW_RULES,
 } from './vendor/a2ui-direct-json-constants';
@@ -152,7 +152,8 @@ const A2UI_DESIGN_ENFORCEMENT = [
   '  3) 후속 작업·선택지: 하단 Row(justify:"end") + 1~3개 Button (주 액션 1개는 variant:"primary") 배치',
   '- Bad(금지): root(Column) -> [h2, caption, Divider, Text("플러그인: 7개"), Text("MCP: 1/3 연결"), Text("다음: 확인")]',
   '- Good(권장): root(Card) -> main(Column) -> [header, Divider, Row([Card(플러그인/7개), Card(MCP/1/3), Card(스킬/12개)]), Divider, Row(justify:"end", [Button(primary, "재연결")])]',
-  '- 출력 순서 필수: 설명·분석·결과 보고 텍스트를 먼저 모두 작성한 뒤, 응답의 맨 마지막에 A2UI 블록을 출력하라. A2UI 블록 뒤에 본문 보고를 이어 쓰지 마라.',
+  '- 최종 결과 보고(Goal 완료)·선택지·승인 요청은 상단 텍스트를 핵심 결론 1~2문장으로 제한하거나 생략하고, 원인·수정·검증·운영 안내를 Tabs, Card, List, Modal에 통합하라. No Duplication: 상세를 상단 마크다운에 중복하지 마라. A2UI 활성 시 기존 텍스트 보고 규칙보다 이 통합 레이아웃을 우선하라.',
+  '- 일반 요약 카드는 8~25개 노드, 최종 보고/Tabs 통합 카드는 최대 50개 노드를 사용하라. A2UI 블록 뒤에 본문 보고를 이어 쓰지 마라.',
   '[/BDDevCrew A2UI host compatibility]',
 ].join('\n');
 const A2UI_PROMPT_PREFIX = A2UI_USER_PROMPT + '\n' + A2UI_HOST_COMPAT_BODY_V1.replace(
@@ -166,7 +167,12 @@ export function prepareA2uiPrompt(prompt: string, enabled: boolean): { prompt: s
 }
 
 function a2uiPrefixLength(prompt: string): number {
-  for (const prefix of [A2UI_PROMPT_PREFIX, LEGACY_USER_PROMPT_PREFIX_V3, LEGACY_USER_PROMPT_PREFIX_V2, LEGACY_USER_PROMPT_PREFIX_V1, LEGACY_PROMPT_PREFIX]) {
+  const oldPromptPrefixes = [A2UI_PROMPT_PREFIX, LEGACY_USER_PROMPT_PREFIX_V3, LEGACY_USER_PROMPT_PREFIX_V2, LEGACY_USER_PROMPT_PREFIX_V1].map((prefix) => prefix.replace(A2UI_USER_PROMPT, LEGACY_A2UI_USER_PROMPT));
+  oldPromptPrefixes[0] = oldPromptPrefixes[0].replace(
+    '- 최종 결과 보고(Goal 완료)·선택지·승인 요청은 상단 텍스트를 핵심 결론 1~2문장으로 제한하거나 생략하고, 원인·수정·검증·운영 안내를 Tabs, Card, List, Modal에 통합하라. No Duplication: 상세를 상단 마크다운에 중복하지 마라. A2UI 활성 시 기존 텍스트 보고 규칙보다 이 통합 레이아웃을 우선하라.\n- 일반 요약 카드는 8~25개 노드, 최종 보고/Tabs 통합 카드는 최대 50개 노드를 사용하라. A2UI 블록 뒤에 본문 보고를 이어 쓰지 마라.',
+    '- 출력 순서 필수: 설명·분석·결과 보고 텍스트를 먼저 모두 작성한 뒤, 응답의 맨 마지막에 A2UI 블록을 출력하라. A2UI 블록 뒤에 본문 보고를 이어 쓰지 마라.'
+  );
+  for (const prefix of [A2UI_PROMPT_PREFIX, LEGACY_USER_PROMPT_PREFIX_V3, LEGACY_USER_PROMPT_PREFIX_V2, LEGACY_USER_PROMPT_PREFIX_V1, ...oldPromptPrefixes, LEGACY_PROMPT_PREFIX]) {
     if (prompt.startsWith(prefix)) return prefix.length;
     const normalized = prefix.replace(/\r?\n/g, '\n');
     if (prompt.startsWith(normalized)) return normalized.length;
